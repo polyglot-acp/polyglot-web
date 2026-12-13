@@ -1,0 +1,122 @@
+/* ============================================================================
+ * Polyglot Aerospace / Flight Manual Design Tokens
+ * Exact 1:1 parity with polyglot-client/app/lib/ui/design/polyglot_theme.dart
+ * ============================================================================ */
+
+:root {
+  --font-display: "Newsreader", "PingFang SC", "Microsoft YaHei UI", "Noto Sans CJK SC", Georgia, serif;
+  --font-ui: "Inter", "PingFang SC", "Microsoft YaHei UI", "Noto Sans CJK SC", -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-mono: "JetBrains Mono", "Cascadia Code", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+
+  --sidebar-width: 236px;
+  --context-width: 300px;
+  --topbar-height: 44px;
+  --column-max-width: 740px;
+
+  --radius-xs: 6px;
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius-lg: 14px;
+  --radius-pill: 999px;
+
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --dur-fast: 120ms;
+  --dur-normal: 180ms;
+
+  /* Default to Dark ("Deep Field") + Supernova */
+  --bg-canvas: #0b0d14;
+  --bg-subtle: #111520;
+  --bg-elevated: #171c2a;
+  --bg-hover: #1f2536;
+  --bg-user-card: #141926;
+  --bg-accent-subtle: #2c1914;
+  --border-subtle: #21273a;
+  --border-strong: #333c54;
+  --text-primary: #f3efe6;
+  --text-secondary: #a3abb9;
+  --text-muted: #687085;
+  --accent-primary: #f06428;
+  --accent-secondary: #d9a45b;
+  --accent-on-primary: #fffdf8;
+  --status-ok: #22c55e;
+  --status-ok-subtle: #11281b;
+  --status-danger: #ef4444;
+  --status-danger-subtle: rgba(239, 68, 68, 0.14);
+  --shadow-elevated: 0 12px 32px -12px rgba(0, 0, 0, 0.55), 0 2px 6px rgba(0, 0, 0, 0.28);
+  --shadow-overlay: 0 24px 64px -16px rgba(0, 0, 0, 0.7);
+}
+
+/* Light ("Flight Manual") */
+:root[data-theme="light"] {
+  --bg-canvas: #f8f5ee;
+  --bg-subtle: #efece3;
+  --bg-elevated: #fffdf9;
+  --bg-hover: #e6e1d5;
+  --bg-user-card: #f2efe6;
+  --bg-accent-subtle: #fceae3;
+  --border-subtle: #e0dacd;
+  --border-strong: #c8c0b0;
+  --text-primary: #181b22;
+  --text-secondary: #555963;
+  --text-muted: #86837a;
+  --accent-primary: #d94e18;
+  --accent-secondary: #b58030;
+  --accent-on-primary: #fffdf9;
+  --status-ok: #16803c;
+  --status-ok-subtle: #e2f5e9;
+  --status-danger: #dc2626;
+  --status-danger-subtle: rgba(220, 38, 38, 0.1);
+  --shadow-elevated: 0 10px 28px -12px rgba(24, 27, 34, 0.14), 0 2px 6px rgba(24, 27, 34, 0.06);
+  --shadow-overlay: 0 24px 64px -16px rgba(24, 27, 34, 0.22);
+}
+
+/* Status-safe Aerospace Accent Presets (Dark) */
+:root[data-theme="dark"][data-accent="supernova"] {
+  --accent-primary: #f06428;
+  --bg-accent-subtle: #2c1914;
+}
+:root[data-theme="dark"][data-accent="kapton"] {
+  --accent-primary: #d9a45b;
+  --bg-accent-subtle: #2b2214;
+}
+:root[data-theme="dark"][data-accent="orbit"] {
+  --accent-primary: #4b8bf5;
+  --bg-accent-subtle: #14213b;
+}
+:root[data-theme="dark"][data-accent="ion"] {
+  --accent-primary: #38bdf8;
+  --bg-accent-subtle: #112533;
+}
+:root[data-theme="dark"][data-accent="nebula"] {
+  --accent-primary: #9b7bff;
+  --bg-accent-subtle: #1e1836;
+}
+
+/* Status-safe Aerospace Accent Presets (Light) */
+:root[data-theme="light"][data-accent="supernova"] {
+  --accent-primary: #d94e18;
+  --bg-accent-subtle: #fceae3;
+}
+:root[data-theme="light"][data-accent="kapton"] {
+  --accent-primary: #b57e28;
+  --bg-accent-subtle: #faf0de;
+}
+:root[data-theme="light"][data-accent="orbit"] {
+  --accent-primary: #1b56c4;
+  --bg-accent-subtle: #e5eefc;
+}
+:root[data-theme="light"][data-accent="ion"] {
+  --accent-primary: #0277bd;
+  --bg-accent-subtle: #e2f3fc;
+}
+:root[data-theme="light"][data-accent="nebula"] {
+  --accent-primary: #6b46e5;
+  --bg-accent-subtle: #eee9fc;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --dur-fast: 0ms;
+    --dur-normal: 0ms;
+  }
+}

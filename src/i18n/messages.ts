@@ -1,0 +1,218 @@
+export type Locale = "zh" | "en";
+
+export interface Messages {
+  appName: string;
+  newSession: string;
+  searchSessions: string;
+  cloudSessions: string;
+  c2cNodes: string;
+  noSessionsYet: string;
+  noNodesOnline: string;
+  workbench: string;
+  adminConsole: string;
+  settings: string;
+  commandPalette: string;
+  heroTitle: string;
+  heroSubtitle: string;
+  composerPlaceholder: string;
+  composerHint: string;
+  send: string;
+  stop: string;
+  googleSearch: string;
+  trackAuto: string;
+  trackDirect: string;
+  trackWorker: string;
+  trackC2C: string;
+  switchTrack: string;
+  upgradeToWorker: string;
+  handoffToDesktop: string;
+  downgradeToDirect: string;
+  copyCode: string;
+  copied: string;
+  groundingSources: string;
+  connectTitle: string;
+  connectSubtitle: string;
+  hubUrlLabel: string;
+  pairCodeTab: string;
+  tokenTab: string;
+  pairCodeLabel: string;
+  deviceNameLabel: string;
+  tokenLabel: string;
+  connectAction: string;
+  enterDemoMode: string;
+  disconnect: string;
+  hubConnected: string;
+  demoModeBadge: string;
+  sqliteBadge: string;
+  vaultActive: string;
+  vaultUnconfigured: string;
+  onlineNodesCount: (n: number) => string;
+  contextTabSession: string;
+  contextTabNodes: string;
+  contextTabTelemetry: string;
+  appearance: string;
+  themeMode: string;
+  themeSystem: string;
+  themeDark: string;
+  themeLight: string;
+  accentPreset: string;
+  language: string;
+  hubConnection: string;
+  profilesAndVault: string;
+  usersAndInvites: string;
+  rolesAndPolicy: string;
+  devices: string;
+  addProfile: string;
+  bindCredential: string;
+  createUser: string;
+  mintPairingCode: string;
+  revoke: string;
+  save: string;
+  cancel: string;
+  demoBanner: string;
+}
+
+export const MESSAGES: Record<Locale, Messages> = {
+  zh: {
+    appName: "Polyglot",
+    newSession: "新建会话",
+    searchSessions: "筛选会话…",
+    cloudSessions: "云端会话",
+    c2cNodes: "在线 C2C 节点",
+    noSessionsYet: "暂无云端会话",
+    noNodesOnline: "暂无在线桌面节点",
+    workbench: "对话工作台",
+    adminConsole: "管理与凭证",
+    settings: "偏好设置",
+    commandPalette: "命令面板",
+    heroTitle: "今天想一起做什么？",
+    heroSubtitle: "无沙箱直连官方 API 亚秒响应，随时一键升级至隔离 Worker 或家中桌面节点。",
+    composerPlaceholder: "输入问题或任务…（Enter 发送，Shift+Enter 换行）",
+    composerHint: "支持官方 API 直连与 Google Search 联网引用",
+    send: "发送",
+    stop: "停止",
+    googleSearch: "联网搜索",
+    trackAuto: "自动路由",
+    trackDirect: "直连 · 无沙箱",
+    trackWorker: "隔离 Worker",
+    trackC2C: "个人电脑 C2C",
+    switchTrack: "切换执行轨",
+    upgradeToWorker: "升级至隔离 Worker",
+    handoffToDesktop: "交接给桌面 C2C",
+    downgradeToDirect: "切回直连省成本",
+    copyCode: "复制",
+    copied: "已复制",
+    groundingSources: "搜索来源",
+    connectTitle: "连接到 Polyglot Hub",
+    connectSubtitle: "输入你的自托管 Hub 地址，通过 12 位配对码或已有设备 Token 完成接入。",
+    hubUrlLabel: "Hub 地址",
+    pairCodeTab: "使用配对码",
+    tokenTab: "已有 Token",
+    pairCodeLabel: "12 位配对码",
+    deviceNameLabel: "设备名称",
+    tokenLabel: "Bearer Token (pgt_...)",
+    connectAction: "连接 Hub",
+    enterDemoMode: "本地预览模式（无需后端）",
+    disconnect: "断开连接",
+    hubConnected: "Hub 已连接",
+    demoModeBadge: "本地预览",
+    sqliteBadge: "SQLite",
+    vaultActive: "Vault 就绪",
+    vaultUnconfigured: "Vault 未配置",
+    onlineNodesCount: (n) => `${n} 个在线节点`,
+    contextTabSession: "会话",
+    contextTabNodes: "节点",
+    contextTabTelemetry: "用量",
+    appearance: "外观与语言",
+    themeMode: "主题模式",
+    themeSystem: "跟随系统",
+    themeDark: "深空 Deep Field",
+    themeLight: "飞行手册 Flight Manual",
+    accentPreset: "航天强调色",
+    language: "界面语言",
+    hubConnection: "Hub 连接",
+    profilesAndVault: "Profile 与密钥金库",
+    usersAndInvites: "用户与邀请码",
+    rolesAndPolicy: "角色与能力边界",
+    devices: "已配对设备",
+    addProfile: "新建 Profile",
+    bindCredential: "绑定 API Key",
+    createUser: "新建成员",
+    mintPairingCode: "签发配对码",
+    revoke: "吊销",
+    save: "保存",
+    cancel: "取消",
+    demoBanner: "当前处于本地预览模式，所有对话与管理操作均为本地模拟数据；随时可在设置中接入真实 Hub。",
+  },
+  en: {
+    appName: "Polyglot",
+    newSession: "New session",
+    searchSessions: "Filter sessions…",
+    cloudSessions: "Cloud Sessions",
+    c2cNodes: "Online C2C Nodes",
+    noSessionsYet: "No cloud sessions yet",
+    noNodesOnline: "No desktop nodes online",
+    workbench: "Workbench",
+    adminConsole: "Admin & Vault",
+    settings: "Settings",
+    commandPalette: "Command Palette",
+    heroTitle: "What shall we build?",
+    heroSubtitle: "Sub-second direct API streaming with one-click upgrade to isolated workers or personal C2C nodes.",
+    composerPlaceholder: "Ask anything or assign a task… (Enter to send, Shift+Enter for newline)",
+    composerHint: "Direct official API streaming with optional Google Search grounding",
+    send: "Send",
+    stop: "Stop",
+    googleSearch: "Web Search",
+    trackAuto: "Auto Route",
+    trackDirect: "Direct · Sandbox-Free",
+    trackWorker: "Isolated Worker",
+    trackC2C: "Desktop C2C",
+    switchTrack: "Switch track",
+    upgradeToWorker: "Upgrade to Worker",
+    handoffToDesktop: "Hand off to Desktop",
+    downgradeToDirect: "Switch to Direct",
+    copyCode: "Copy",
+    copied: "Copied",
+    groundingSources: "Sources",
+    connectTitle: "Connect to Polyglot Hub",
+    connectSubtitle: "Enter your self-hosted Hub origin and authenticate via a 12-character pairing code or existing device token.",
+    hubUrlLabel: "Hub Origin URL",
+    pairCodeTab: "Pairing Code",
+    tokenTab: "Bearer Token",
+    pairCodeLabel: "12-char Pairing Code",
+    deviceNameLabel: "Device Name",
+    tokenLabel: "Bearer Token (pgt_...)",
+    connectAction: "Connect Hub",
+    enterDemoMode: "Preview Locally (Demo Mode)",
+    disconnect: "Disconnect",
+    hubConnected: "Hub Online",
+    demoModeBadge: "Local Preview",
+    sqliteBadge: "SQLite",
+    vaultActive: "Vault Active",
+    vaultUnconfigured: "Vault Unset",
+    onlineNodesCount: (n) => `${n} online ${n === 1 ? "node" : "nodes"}`,
+    contextTabSession: "Session",
+    contextTabNodes: "Nodes",
+    contextTabTelemetry: "Usage",
+    appearance: "Appearance & Language",
+    themeMode: "Theme Mode",
+    themeSystem: "System",
+    themeDark: "Deep Field (Dark)",
+    themeLight: "Flight Manual (Light)",
+    accentPreset: "Aerospace Accent",
+    language: "Language",
+    hubConnection: "Hub Connection",
+    profilesAndVault: "Profiles & Vault",
+    usersAndInvites: "Users & Invites",
+    rolesAndPolicy: "Roles & Policies",
+    devices: "Paired Devices",
+    addProfile: "New Profile",
+    bindCredential: "Bind API Key",
+    createUser: "New Member",
+    mintPairingCode: "Mint Pairing Code",
+    revoke: "Revoke",
+    save: "Save",
+    cancel: "Cancel",
+    demoBanner: "Previewing in local demo mode with simulated responses. Connect your live Hub anytime from Settings.",
+  },
+};

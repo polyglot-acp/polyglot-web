@@ -1,0 +1,185 @@
+import { LogOut, Monitor, Moon, Sun } from "lucide-react";
+
+import type { ConnectionConfig, HealthResponse, MeResponse } from "../api/types";
+import type { Locale, Messages } from "../i18n/messages";
+import {
+  ACCENT_PRESETS,
+  type AccentId,
+  type ResolvedTheme,
+  type ThemeMode,
+} from "../theme/presets";
+
+export interface SettingsViewProps {
+  themeMode: ThemeMode;
+  resolvedTheme: ResolvedTheme;
+  accent: AccentId;
+  locale: Locale;
+  connection: ConnectionConfig;
+  health: HealthResponse | null;
+  me: MeResponse | null;
+  messages: Messages;
+  onChangeTheme: (mode: ThemeMode) => void;
+  onChangeAccent: (accent: AccentId) => void;
+  onChangeLocale: (locale: Locale) => void;
+  onDisconnect: () => void;
+}
+
+export function SettingsView({
+  themeMode,
+  resolvedTheme,
+  accent,
+  locale,
+  connection,
+  health,
+  me,
+  messages,
+  onChangeTheme,
+  onChangeAccent,
+  onChangeLocale,
+  onDisconnect,
+}: SettingsViewProps) {
+  return (
+    <div className="page-scroll">
+      <div className="page-container">
+        <div className="page-header">
+          <h2>{messages.settings}</h2>
+          <span className="pill mono">Aerospace / Flight Manual v1.1</span>
+        </div>
+
+        <div className="tonal-card">
+          <div className="tonal-card-title">{messages.appearance}</div>
+
+          <div className="field">
+            <label>{messages.themeMode}</label>
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+              <button
+                type="button"
+                className={`quiet-toggle ${themeMode === "system" ? "active" : ""}`}
+                onClick={() => onChangeTheme("system")}
+              >
+                <Monitor size={13} />
+                <span>{messages.themeSystem}</span>
+              </button>
+              <button
+                type="button"
+                className={`quiet-toggle ${themeMode === "dark" ? "active" : ""}`}
+                onClick={() => onChangeTheme("dark")}
+              >
+                <Moon size={13} />
+                <span>{messages.themeDark}</span>
+              </button>
+              <button
+                type="button"
+                className={`quiet-toggle ${themeMode === "light" ? "active" : ""}`}
+                onClick={() => onChangeTheme("light")}
+              >
+                <Sun size={13} />
+                <span>{messages.themeLight}</span>
+              </button>
+            </div>
+          </div>
+
+          <div className="field">
+            <label>{messages.accentPreset}</label>
+            <div className="accent-grid">
+              {ACCENT_PRESETS.map((preset) => (
+                <button
+                  key={preset.id}
+                  type="button"
+                  className={`accent-tile ${accent === preset.id ? "active" : ""}`}
+                  onClick={() => onChangeAccent(preset.id)}
+                >
+                  <span
+                    className="accent-swatch"
+                    style={{
+                      background:
+                        resolvedTheme === "light" ? preset.lightColor : preset.darkColor,
+                    }}
+                  />
+                  <div style={{ minWidth: 0 }}>
+                    <div style={{ fontSize: 12.5, fontWeight: 600 }}>{preset.name}</div>
+                    <div
+                      style={{
+                        fontSize: 10.5,
+                        color: "var(--text-muted)",
+                        whiteSpace: "nowrap",
+                        overflow: "hidden",
+                        textOverflow: "ellipsis",
+                      }}
+                    >
+                      {preset.reference}
+                    </div>
+                  </div>
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="field">
+            <label>{messages.language}</label>
+            <div style={{ display: "flex", gap: 8 }}>
+              <button
+                type="button"
+                className={`quiet-toggle ${locale === "zh" ? "active" : ""}`}
+                onClick={() => onChangeLocale("zh")}
+              >
+                简体中文
+              </button>
+              <button
+                type="button"
+                className={`quiet-toggle ${locale === "en" ? "active" : ""}`}
+                onClick={() => onChangeLocale("en")}
+              >
+                English
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div className="tonal-card">
+          <div className="tonal-card-title">{messages.hubConnection}</div>
+          <div className="kv-row">
+            <span className="kv-key">Mode</span>
+            <span className={`pill mono ${connection.demoMode ? "accent" : "ok"}`}>
+              {connection.demoMode ? messages.demoModeBadge : messages.hubConnected}
+            </span>
+          </div>
+          {!connection.demoMode && (
+            <div className="kv-row">
+              <span className="kv-key">Hub Origin</span>
+              <span className="kv-val">{connection.hubUrl}</span>
+            </div>
+          )}
+          {health && (
+            <>
+              <div className="kv-row">
+                <span className="kv-key">Server Version</span>
+                <span className="kv-val">{health.version}</span>
+              </div>
+              <div className="kv-row">
+                <span className="kv-key">Storage / Vault</span>
+                <span className="kv-val">
+                  {health.storageDriver ?? "file"} · vault={String(Boolean(health.vaultConfigured))}
+                </span>
+              </div>
+            </>
+          )}
+          {me && (
+            <div className="kv-row">
+              <span className="kv-key">Identity</span>
+              <span className="kv-val">
+                {me.user.displayName} ({me.role.baseTier}) · {me.device.id}
+              </span>
+            </div>
+          )}
+          <div style={{ paddingTop: 6 }}>
+            <button type="button" className="btn-secondary" onClick={onDisconnect}>
+              <LogOut size={13} />
+              <span>{messages.disconnect}</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

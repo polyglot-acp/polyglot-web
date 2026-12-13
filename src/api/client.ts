@@ -1,0 +1,355 @@
+import type {
+  CapabilityPolicy,
+  CloudSessionRecord,
+  CredentialBindingView,
+  DeviceView,
+  ExecutionTrack,
+  HealthResponse,
+  HubNodeInfo,
+  MeResponse,
+  ModePreference,
+  ProfileRecord,
+  RoleRecord,
+  TurnResult,
+  UserRecord,
+} from "./types";
+
+export class ApiError extends Error {
+  readonly status: number;
+
+  constructor(status: number, message: string) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+  }
+}
+
+export interface StreamTurnCallbacks {
+  onDelta?: (chunk: string) => void;
+  onDone?: (result: TurnResult, session: CloudSessionRecord) => void;
+}
+
+export class PolyglotClient {
+  readonly baseUrl: string;
+  readonly token: string;
+
+  constructor(baseUrl: string, token: string) {
+    this.baseUrl = baseUrl.trim().replace(/\/+$/, "");
+    this.token = token.trim();
+  }
+
+  private async request<T>(path: string, init?: RequestInit): Promise<T> {
+    const headers = new Headers(init?.headers);
+    if (this.token) {
+      headers.set("Authorization", `Bearer ${this.token}`);
+    }
+    if (init?.body && !headers.has("Content-Type")) {
+      headers.set("Content-Type", "application/json");
+    }
+
+    const resp = await fetch(`${this.baseUrl}${path}`, {
+      ...init,
+      headers,
+    });
+
+    const text = await resp.text();
+    let parsed: Record<string, unknown> = {};
+    if (text.trim().length > 0) {
+      try {
+        parsed = JSON.parse(text) as Record<string, unknown>;
+      } catch {
+        parsed = { error: text.slice(0, 240) };
+      }
+    }
+
+    if (!resp.ok) {
+      const msg =
+        typeof parsed.error === "string" && parsed.error.length > 0
+          ? parsed.error
+          : `HTTP ${resp.status}`;
+      throw new ApiError(resp.status, msg);
+    }
+
+    return parsed as unknown as T;
+  }
+
+  health(): Promise<HealthResponse> {
+    return this.request<HealthResponse>("/v1/health");
+  }
+
+  async pair(
+    pairingCode: string,
+    deviceName: string,
+    role: "client" | "dual" = "client",
+  ): Promise<{ deviceId: string; deviceName: string; role: string; token: string }> {
+    return this.request("/v1/pair", {
+      method: "POST",
+      body: JSON.stringify({ pairingCode, deviceName, role }),
+    });
+  }
+
+  me(): Promise<MeResponse> {
+    return this.request<MeResponse>("/v1/me");
+  }
+
+  async listNodes(): Promise<HubNodeInfo[]> {
+    const res = await this.request<{ ok: boolean; nodes: HubNodeInfo[] }>("/v1/nodes");
+    return res.nodes ?? [];
+  }
+
+  async listCloudSessions(): Promise<{ sessions: CloudSessionRecord[]; providers: string[] }> {
+    const res = await this.request<{
+      ok: boolean;
+      sessions: CloudSessionRecord[];
+      providers: string[];
+    }>("/v1/cloud-sessions");
+    return { sessions: res.sessions ?? [], providers: res.providers ?? [] };
+  }
+
+  async createCloudSession(input: {
+    profileId?: string;
+    title?: string;
+    mode?: ModePreference;
+    providerId?: string;
+    model?: string;
+    systemPrompt?: string;
+    enableGoogleSearch?: boolean;
+    targetNodeId?: string;
+    requirements?: {
+      needShell?: boolean;
+      needFileWrite?: boolean;
+      needComputerUse?: boolean;
+    };
+  }): Promise<CloudSessionRecord> {
+    const res = await this.request<{ ok: boolean; session: CloudSessionRecord }>(
+      "/v1/cloud-sessions",
+      {
+        method: "POST",
+        body: JSON.stringify(input),
+      },
+    );
+    return res.session;
+  }
+
+  async switchCloudSessionTrack(
+    sessionId: string,
+    input: {
+      targetTrack: ExecutionTrack;
+      targetNodeId?: string;
+      targetProvider?: string;
+      targetModel?: string;
+      workspacePath?: string;
+      requirements?: {
+        needShell?: boolean;
+        needFileWrite?: boolean;
+        needComputerUse?: boolean;
+      };
+    },
+  ): Promise<CloudSessionRecord> {
+    const res = await this.request<{ ok: boolean; session: CloudSessionRecord }>(
+      `/v1/cloud-sessions/${encodeURIComponent(sessionId)}/switch`,
+      {
+        method: "POST",
+        body: JSON.stringify(input),
+      },
+    );
+    return res.session;
+  }
+
+  /**
+   * Executes a sandbox-free direct turn with true incremental SSE streaming over fetch().
+   */
+  async streamDirectTurn(
+    sessionId: string,
+    input: {
+      prompt: string;
+      model?: string;
+      enableGoogleSearch?: boolean;
+      maxOutputTokens?: number;
+    },
+    callbacks: StreamTurnCallbacks,
+    signal?: AbortSignal,
+  ): Promise<{ result: TurnResult; session: CloudSessionRecord }> {
+    const resp = await fetch(
+      `${this.baseUrl}/v1/cloud-sessions/${encodeURIComponent(sessionId)}/turns`,
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${this.token}`,
+          "Content-Type": "application/json",
+          Accept: "text/event-stream",
+        },
+        body: JSON.stringify(input),
+        signal,
+      },
+    );
+
+    if (!resp.ok) {
+      const errText = await resp.text();
+      let msg = `HTTP ${resp.status}`;
+      try {
+        const parsed = JSON.parse(errText) as { error?: string };
+        if (parsed.error) msg = parsed.error;
+      } catch {
+        if (errText.trim()) msg = errText.trim().slice(0, 240);
+      }
+      throw new ApiError(resp.status, msg);
+    }
+
+    const contentType = resp.headers.get("Content-Type") ?? "";
+    if (!contentType.includes("text/event-stream") || !resp.body) {
+      const data = (await resp.json()) as {
+        result: TurnResult;
+        session: CloudSessionRecord;
+      };
+      callbacks.onDone?.(data.result, data.session);
+      return data;
+    }
+
+    const reader = resp.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    let finalResult: TurnResult | null = null;
+    let finalSession: CloudSessionRecord | null = null;
+
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+
+      const frames = buffer.split(/\r?\n\r?\n/);
+      buffer = frames.pop() ?? "";
+
+      for (const frame of frames) {
+        const lines = frame.split(/\r?\n/);
+        for (const line of lines) {
+          if (!line.startsWith("data:")) continue;
+          const payloadStr = line.slice(5).trim();
+          if (!payloadStr) continue;
+          const ev = JSON.parse(payloadStr) as {
+            type?: string;
+            text?: string;
+            error?: string;
+            result?: TurnResult;
+            session?: CloudSessionRecord;
+          };
+          if (ev.type === "delta" && typeof ev.text === "string") {
+            callbacks.onDelta?.(ev.text);
+          } else if (ev.type === "error") {
+            throw new ApiError(500, ev.error ?? "Direct stream error");
+          } else if (ev.type === "done" && ev.result && ev.session) {
+            finalResult = ev.result;
+            finalSession = ev.session;
+            callbacks.onDone?.(ev.result, ev.session);
+          }
+        }
+      }
+    }
+
+    if (!finalResult || !finalSession) {
+      throw new ApiError(500, "Stream ended before completion event");
+    }
+    return { result: finalResult, session: finalSession };
+  }
+
+  // ---- Profiles & Vault Credentials ----
+
+  async listProfiles(userId?: string): Promise<ProfileRecord[]> {
+    const query = userId ? `?userId=${encodeURIComponent(userId)}` : "";
+    const res = await this.request<{ ok: boolean; profiles: ProfileRecord[] }>(
+      `/v1/profiles${query}`,
+    );
+    return res.profiles ?? [];
+  }
+
+  async createProfile(input: {
+    name: string;
+    isDefault?: boolean;
+    capabilityPolicy: CapabilityPolicy;
+  }): Promise<ProfileRecord> {
+    const res = await this.request<{ ok: boolean; profile: ProfileRecord }>("/v1/profiles", {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
+    return res.profile;
+  }
+
+  async listCredentials(profileId: string): Promise<CredentialBindingView[]> {
+    const res = await this.request<{ ok: boolean; credentials: CredentialBindingView[] }>(
+      `/v1/profiles/${encodeURIComponent(profileId)}/credentials`,
+    );
+    return res.credentials ?? [];
+  }
+
+  async putCredential(
+    profileId: string,
+    providerId: string,
+    input: {
+      mode: "api_key" | "oauth_home" | "remote_node";
+      secret?: string;
+      nodeId?: string;
+      meta?: Record<string, unknown>;
+    },
+  ): Promise<CredentialBindingView> {
+    const res = await this.request<{ ok: boolean; credential: CredentialBindingView }>(
+      `/v1/profiles/${encodeURIComponent(profileId)}/credentials/${encodeURIComponent(providerId)}`,
+      {
+        method: "PUT",
+        body: JSON.stringify(input),
+      },
+    );
+    return res.credential;
+  }
+
+  async deleteCredential(profileId: string, providerId: string): Promise<void> {
+    await this.request(
+      `/v1/profiles/${encodeURIComponent(profileId)}/credentials/${encodeURIComponent(providerId)}`,
+      { method: "DELETE" },
+    );
+  }
+
+  // ---- Admin APIs (SA / A) ----
+
+  async listRoles(): Promise<RoleRecord[]> {
+    const res = await this.request<{ ok: boolean; roles: RoleRecord[] }>("/v1/admin/roles");
+    return res.roles ?? [];
+  }
+
+  async listUsers(): Promise<UserRecord[]> {
+    const res = await this.request<{ ok: boolean; users: UserRecord[] }>("/v1/admin/users");
+    return res.users ?? [];
+  }
+
+  async createUser(input: {
+    username: string;
+    displayName: string;
+    roleId: string;
+  }): Promise<UserRecord> {
+    const res = await this.request<{ ok: boolean; user: UserRecord }>("/v1/admin/users", {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
+    return res.user;
+  }
+
+  async mintUserPairingCode(
+    userId: string,
+    label?: string,
+  ): Promise<{ pairingCode: string; expiresAt: string }> {
+    return this.request(`/v1/admin/users/${encodeURIComponent(userId)}/pairing-codes`, {
+      method: "POST",
+      body: JSON.stringify({ label }),
+    });
+  }
+
+  async listDevices(): Promise<DeviceView[]> {
+    const res = await this.request<{ ok: boolean; devices: DeviceView[] }>("/v1/admin/devices");
+    return res.devices ?? [];
+  }
+
+  async revokeDevice(deviceId: string): Promise<void> {
+    await this.request(`/v1/admin/devices/${encodeURIComponent(deviceId)}/revoke`, {
+      method: "POST",
+    });
+  }
+}
