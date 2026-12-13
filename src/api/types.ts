@@ -85,7 +85,8 @@ export interface MeResponse {
   device: DeviceView;
   user: UserRecord;
   role: RoleRecord;
-  profiles: ProfileRecord[];
+  profiles?: ProfileRecord[];
+  storageDriver?: string;
   vaultConfigured: boolean;
 }
 

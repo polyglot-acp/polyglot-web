@@ -1,5 +1,5 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { App } from "./App";
 
@@ -90,5 +90,104 @@ describe("Polyglot Web Aerospace Shell", () => {
     fireEvent.click(screen.getByRole("button", { name: /管理与凭证/ }));
     expect(await screen.findByRole("heading", { name: "管理与凭证" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Profile 与密钥金库/ })).toBeInTheDocument();
+
+    // Create a new Profile inside Admin Console
+    const profileInput = screen.getByLabelText("新建 Profile");
+    fireEvent.change(profileInput, { target: { value: "Family Gemini" } });
+    fireEvent.click(screen.getByRole("button", { name: /新建 Profile/ }));
+    expect(await screen.findByRole("button", { name: /Family Gemini/ })).toBeInTheDocument();
+  });
+
+  it("handles real Hub /v1/me payloads without embedded profiles and loads /v1/profiles separately", async () => {
+    const now = new Date().toISOString();
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.endsWith("/v1/health")) {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            service: "polyglot-server",
+            version: "test-1",
+            protocolVersion: 1,
+            onlineNodes: 0,
+            storageDriver: "sqlite",
+            vaultConfigured: true,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.endsWith("/v1/me")) {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            vaultConfigured: true,
+            device: { id: "dev_1", userId: "usr_admin", name: "Web", role: "client", createdAt: now },
+            user: {
+              id: "usr_admin",
+              username: "admin",
+              displayName: "Super Admin",
+              roleId: "role_sa",
+              createdAt: now,
+              updatedAt: now,
+            },
+            role: {
+              id: "role_sa",
+              name: "Super Account",
+              baseTier: "SA",
+              isPreset: true,
+              permissions: ["system:manage"],
+              capabilityPolicy: {
+                allowShell: true,
+                allowFileWrite: true,
+                allowNetwork: true,
+                allowComputerUse: true,
+                monthlyBudgetCents: 0,
+              },
+              createdAt: now,
+              updatedAt: now,
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.endsWith("/v1/profiles")) {
+        return new Response(JSON.stringify({ ok: true, profiles: [] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.endsWith("/v1/nodes")) {
+        return new Response(JSON.stringify({ ok: true, nodes: [] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.endsWith("/v1/cloud-sessions")) {
+        return new Response(JSON.stringify({ ok: true, sessions: [], providers: ["gemini"] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response(JSON.stringify({ ok: false, error: "not found" }), { status: 404 });
+    });
+
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      localStorage.setItem(
+        "polyglot_web_connection_v1",
+        JSON.stringify({ hubUrl: "http://localhost:5173", token: "pgt_test", demoMode: false }),
+      );
+
+      render(<App />);
+      expect(await screen.findByText("Hub 已连接")).toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole("button", { name: /管理与凭证/ }));
+      expect(await screen.findByRole("heading", { name: "管理与凭证" })).toBeInTheDocument();
+      expect(
+        await screen.findByText(/Create your first Profile below/),
+      ).toBeInTheDocument();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

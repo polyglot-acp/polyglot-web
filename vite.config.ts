@@ -1,8 +1,21 @@
 import { defineConfig } from "vitest/config";
 import react from "@vitejs/plugin-react";
 
+const devProxyTarget = process.env.VITE_DEV_PROXY_TARGET?.trim();
+
 export default defineConfig({
   plugins: [react()],
+  server: devProxyTarget
+    ? {
+        proxy: {
+          "/v1": {
+            target: devProxyTarget,
+            changeOrigin: true,
+            secure: true,
+          },
+        },
+      }
+    : undefined,
   build: {
     target: "es2022",
     sourcemap: false,

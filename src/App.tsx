@@ -18,6 +18,7 @@ import type {
   HubNodeInfo,
   MeResponse,
   ModePreference,
+  ProfileRecord,
   SessionTelemetry,
 } from "./api/types";
 import { CommandPalette, type PaletteCommand } from "./components/CommandPalette";
@@ -194,6 +195,7 @@ export function App() {
 
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [me, setMe] = useState<MeResponse | null>(null);
+  const [profiles, setProfiles] = useState<ProfileRecord[]>([]);
   const [nodes, setNodes] = useState<HubNodeInfo[]>([]);
   const [sessions, setSessions] = useState<CloudSessionRecord[]>([]);
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
@@ -254,21 +256,25 @@ export function App() {
   const refreshHubState = useCallback(async () => {
     if (!connection) return;
     if (connection.demoMode) {
+      const demoMe = buildDemoMe();
       setHealth(buildDemoHealth());
-      setMe(buildDemoMe());
+      setMe(demoMe);
+      setProfiles(demoMe.profiles ?? []);
       setNodes(buildDemoNodes());
       return;
     }
     if (!client) return;
     try {
-      const [h, m, n, cs] = await Promise.all([
+      const [h, m, p, n, cs] = await Promise.all([
         client.health(),
         client.me(),
+        client.listProfiles(),
         client.listNodes(),
         client.listCloudSessions(),
       ]);
       setHealth(h);
       setMe(m);
+      setProfiles(p);
       setNodes(n);
       setSessions(cs.sessions);
     } catch (err) {
@@ -314,6 +320,7 @@ export function App() {
     setActiveSessionId(null);
     setHealth(null);
     setMe(null);
+    setProfiles([]);
     setNodes([]);
     setErrorBanner(null);
     try {
@@ -389,7 +396,7 @@ export function App() {
       if (!targetSession) {
         const title = prompt.length > 42 ? `${prompt.slice(0, 42)}…` : prompt;
         targetSession = await client.createCloudSession({
-          profileId: me?.profiles.find((p) => p.isDefault)?.id ?? me?.profiles[0]?.id,
+          profileId: profiles.find((p) => p.isDefault)?.id ?? profiles[0]?.id,
           title,
           mode: modePreference,
           providerId,

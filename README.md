@@ -7,7 +7,7 @@ Aerospace-styled React + TypeScript + Vite web client for [Polyglot](https://git
 ## Capabilities
 
 - **Family Chat & Direct LLM Streaming**: Sub-second Server-Sent Events (`SSE`) streaming over `POST /v1/cloud-sessions/{id}/turns` targeting `polyglot-server`'s sandbox-free direct track (`gemini-4-hydrogen` default with optional Google Search grounding, plus OpenAI and Anthropic providers).
-- **Seamless Execution Track Switching**: Inspect session routing telemetry in the collapsible right **Context Panel** (`Ctrl+J` / `⌘J`) and upgrade/switch active sessions between `direct`, isolated `worker`, and paired personal desktop `c2c` nodes via `POST /v1/cloud-sessions/{id}/track`.
+- **Seamless Execution Track Switching**: Inspect session routing telemetry in the collapsible right **Context Panel** (`Ctrl+J` / `⌘J`) and upgrade/switch active sessions between `direct`, isolated `worker`, and paired personal desktop `c2c` nodes via `POST /v1/cloud-sessions/{id}/switch`.
 - **C2C Remote Node Awareness**: Live sidebar & context view of online desktop nodes paired to the same Hub.
 - **Admin & Vault Console**: Manage Profiles, bind encrypted AES-256-GCM provider credentials (`api_key`), create member accounts, mint 12-character single-use pairing codes, inspect Roles & Capability Policies, and revoke paired devices.
 - **Keyboard-First Flight Deck**:
@@ -36,6 +36,7 @@ Open the local Vite URL printed in the terminal. You can either:
 | Environment Variable | Description |
 | --- | --- |
 | `VITE_DEFAULT_HUB_URL` | Optional default Hub origin pre-filled on the Connect screen. When omitted, defaults to `window.location.origin` (ideal for same-origin hosting behind Caddy or a reverse proxy). |
+| `VITE_DEV_PROXY_TARGET` | Optional target Hub URL for `vite` dev server (`/v1/*` proxy). Lets you test locally against a remote HTTPS Hub without adding `http://localhost:5173` to production `POLYGLOT_CORS_ALLOWED_ORIGINS`. |
 
 ## Scripts
 

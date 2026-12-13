@@ -31,7 +31,7 @@ export function AdminView({
   const [tab, setTab] = useState<"profiles" | "users" | "roles" | "devices">("profiles");
   const [profiles, setProfiles] = useState<ProfileRecord[]>(me?.profiles ?? []);
   const [selectedProfileId, setSelectedProfileId] = useState<string>(
-    me?.profiles[0]?.id ?? "",
+    me?.profiles?.[0]?.id ?? "",
   );
   const [credentials, setCredentials] = useState<CredentialBindingView[]>([]);
   const [roles, setRoles] = useState<RoleRecord[]>([]);
@@ -41,6 +41,7 @@ export function AdminView({
   const [notice, setNotice] = useState<string | null>(null);
 
   // Forms
+  const [newProfileName, setNewProfileName] = useState("");
   const [credProvider, setCredProvider] = useState("gemini");
   const [credMode, setCredMode] = useState<"api_key" | "oauth_home" | "remote_node">("api_key");
   const [credSecret, setCredSecret] = useState("");
@@ -53,31 +54,40 @@ export function AdminView({
 
   const loadProfilesAndCreds = useCallback(async () => {
     if (demoMode || !client) {
-      setProfiles(me?.profiles ?? []);
-      setCredentials([
-        {
-          id: "cred_demo_gemini",
-          profileId: me?.profiles[0]?.id ?? "prof_demo",
-          providerId: "gemini",
-          mode: "api_key",
-          keyVersion: 1,
-          hasSecret: true,
-          meta: { secretHint: "AIza...9f2e" },
-          createdAt: new Date().toISOString(),
-          updatedAt: new Date().toISOString(),
-        },
-      ]);
+      setProfiles((prev) => (prev.length > 0 ? prev : me?.profiles ?? []));
+      setCredentials((prev) =>
+        prev.length > 0
+          ? prev
+          : [
+              {
+                id: "cred_demo_gemini",
+                profileId: me?.profiles?.[0]?.id ?? "prof_demo",
+                providerId: "gemini",
+                mode: "api_key",
+                keyVersion: 1,
+                hasSecret: true,
+                meta: { masked: "AIza...9f2e" },
+                createdAt: new Date().toISOString(),
+                updatedAt: new Date().toISOString(),
+              },
+            ],
+      );
       return;
     }
     try {
       const list = await client.listProfiles();
       setProfiles(list);
-      const targetId = selectedProfileId || list[0]?.id || "";
-      if (targetId && targetId !== selectedProfileId) {
+      const targetId =
+        (selectedProfileId && list.some((p) => p.id === selectedProfileId)
+          ? selectedProfileId
+          : list.find((p) => p.isDefault)?.id ?? list[0]?.id) ?? "";
+      if (targetId !== selectedProfileId) {
         setSelectedProfileId(targetId);
       }
       if (targetId) {
         setCredentials(await client.listCredentials(targetId));
+      } else {
+        setCredentials([]);
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load profiles");
@@ -115,6 +125,55 @@ export function AdminView({
       void loadAdminTables();
     }
   }, [tab, loadAdminTables]);
+
+  async function handleCreateProfile(e: React.FormEvent) {
+    e.preventDefault();
+    setError(null);
+    setNotice(null);
+    const trimmed = newProfileName.trim();
+    if (!trimmed) return;
+
+    const policy = me?.role.capabilityPolicy ?? {
+      allowShell: false,
+      allowFileWrite: false,
+      allowNetwork: true,
+      allowComputerUse: false,
+      monthlyBudgetCents: 0,
+    };
+
+    if (demoMode || !client) {
+      const now = new Date().toISOString();
+      const created: ProfileRecord = {
+        id: `prof_demo_${Date.now()}`,
+        userId: me?.user.id ?? "usr_admin",
+        name: trimmed,
+        isDefault: profiles.length === 0,
+        capabilityPolicy: policy,
+        createdAt: now,
+        updatedAt: now,
+      };
+      setProfiles((prev) => [...prev, created]);
+      setSelectedProfileId(created.id);
+      setNewProfileName("");
+      setNotice(`Created profile "${created.name}" (demo preview).`);
+      return;
+    }
+
+    try {
+      const created = await client.createProfile({
+        name: trimmed,
+        isDefault: profiles.length === 0,
+        capabilityPolicy: policy,
+      });
+      setNewProfileName("");
+      setSelectedProfileId(created.id);
+      setNotice(`Created profile "${created.name}".`);
+      await loadProfilesAndCreds();
+      await onRefreshMe();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to create profile");
+    }
+  }
 
   async function handleSaveCredential(e: React.FormEvent) {
     e.preventDefault();
@@ -311,7 +370,7 @@ export function AdminView({
           <>
             <div className="tonal-card">
               <div className="tonal-card-title">{messages.profilesAndVault}</div>
-              <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+              <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
                 {profiles.map((p) => (
                   <button
                     key={p.id}
@@ -323,7 +382,32 @@ export function AdminView({
                     {p.isDefault && <span className="kbd-chip">default</span>}
                   </button>
                 ))}
+                {profiles.length === 0 && (
+                  <span style={{ fontSize: 12.5, color: "var(--text-muted)" }}>
+                    Create your first Profile below before binding an API key.
+                  </span>
+                )}
               </div>
+
+              <form
+                onSubmit={handleCreateProfile}
+                style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}
+              >
+                <input
+                  className="text-input"
+                  style={{ flex: "1 1 220px" }}
+                  placeholder="Default · Gemini 4 Hydrogen"
+                  aria-label={messages.addProfile}
+                  value={newProfileName}
+                  onChange={(e) => setNewProfileName(e.target.value)}
+                  maxLength={64}
+                  required
+                />
+                <button type="submit" className="btn-secondary">
+                  <Plus size={13} />
+                  {messages.addProfile}
+                </button>
+              </form>
 
               <table className="data-table">
                 <thead>
@@ -353,7 +437,13 @@ export function AdminView({
                         </td>
                         <td>
                           <span className={`pill mono ${c.hasSecret ? "ok" : ""}`}>
-                            {c.hasSecret ? `AES-256-GCM v${c.keyVersion}` : "node-ref"}
+                            {c.hasSecret
+                              ? `AES-256-GCM v${c.keyVersion}${
+                                  typeof c.meta?.masked === "string" && c.meta.masked
+                                    ? ` · ${c.meta.masked}`
+                                    : ""
+                                }`
+                              : "node-ref"}
                           </span>
                         </td>
                         <td style={{ textAlign: "right" }}>
