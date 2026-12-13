@@ -1,0 +1,281 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import { ApiError } from "./client";
+import {
+  DEFAULT_RECONNECT_BACKOFF_MS,
+  HubSocket,
+  deriveHubWebSocketUrl,
+} from "./hubSocket";
+import type { HubEnvelope } from "./types";
+
+class FakeWebSocket {
+  static instances: FakeWebSocket[] = [];
+  readonly url: string;
+  readyState = 0; // CONNECTING
+  sent: string[] = [];
+  onopen: ((ev: Event) => void) | null = null;
+  onmessage: ((ev: MessageEvent) => void) | null = null;
+  onerror: ((ev: Event) => void) | null = null;
+  onclose: ((ev: CloseEvent) => void) | null = null;
+
+  constructor(url: string) {
+    this.url = url;
+    FakeWebSocket.instances.push(this);
+  }
+
+  send(data: string): void {
+    this.sent.push(data);
+  }
+
+  close(): void {
+    this.readyState = 3;
+    this.onclose?.({} as CloseEvent);
+  }
+
+  simulateOpen(): void {
+    this.readyState = 1;
+    this.onopen?.(new Event("open"));
+  }
+
+  simulateMessage(envelope: Partial<HubEnvelope>): void {
+    const full = {
+      version: 1,
+      id: envelope.id ?? "srv_1",
+      type: envelope.type ?? "ack",
+      timestamp: envelope.timestamp ?? new Date().toISOString(),
+      ...(envelope.nodeId ? { nodeId: envelope.nodeId } : {}),
+      ...(envelope.correlationId ? { correlationId: envelope.correlationId } : {}),
+      payload: envelope.payload ?? {},
+    };
+    this.onmessage?.({ data: JSON.stringify(full) } as MessageEvent);
+  }
+
+  simulateDrop(): void {
+    this.readyState = 3;
+    this.onclose?.({} as CloseEvent);
+  }
+
+  parsedSent(): HubEnvelope[] {
+    return this.sent.map((raw) => JSON.parse(raw) as HubEnvelope);
+  }
+}
+
+describe("HubSocket", () => {
+  afterEach(() => {
+    FakeWebSocket.instances = [];
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it("derives ws:// and wss:// URLs from http(s) Hub base URLs", () => {
+    expect(deriveHubWebSocketUrl("https://hub.example.com/", "pgtkt_abc")).toBe(
+      "wss://hub.example.com/v1/ws?ticket=pgtkt_abc",
+    );
+    expect(deriveHubWebSocketUrl("http://localhost:8787", "pgtkt_123")).toBe(
+      "ws://localhost:8787/v1/ws?ticket=pgtkt_123",
+    );
+  });
+
+  it("mints a ticket, opens /v1/ws?ticket=..., reconnects with exponential backoff, and preserves fromSeq", async () => {
+    vi.useFakeTimers();
+
+    let ticketSeq = 0;
+    const issueWSTicket = vi.fn(async () => {
+      ticketSeq += 1;
+      return {
+        ok: true,
+        ticket: `pgtkt_${ticketSeq}`,
+        expiresAt: new Date(Date.now() + 30_000).toISOString(),
+        ttlSeconds: 30,
+      };
+    });
+
+    const snapshots: number[] = [];
+    const deltas: number[] = [];
+    const statuses: string[] = [];
+
+    const sock = new HubSocket(
+      { baseUrl: "https://hub.example.com", issueWSTicket },
+      {
+        onStatusChange: (s) => statuses.push(s),
+        onSessionSnapshot: (_nodeId, snap) => snapshots.push(snap.seq),
+        onSessionDelta: (_nodeId, delta) => deltas.push(delta.seq),
+      },
+      { WebSocketImpl: FakeWebSocket as unknown as typeof WebSocket },
+    );
+
+    sock.connect();
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(issueWSTicket).toHaveBeenCalledTimes(1);
+    expect(FakeWebSocket.instances).toHaveLength(1);
+    expect(FakeWebSocket.instances[0].url).toBe(
+      "wss://hub.example.com/v1/ws?ticket=pgtkt_1",
+    );
+
+    // Subscribe before open -> automatically flushed on open
+    sock.subscribeSession("node-1", "sess-1");
+    FakeWebSocket.instances[0].simulateOpen();
+    expect(sock.getStatus()).toBe("connected");
+
+    const firstSub = FakeWebSocket.instances[0].parsedSent()[0];
+    expect(firstSub.type).toBe("session.subscribe");
+    expect(firstSub.payload).toEqual({
+      nodeId: "node-1",
+      sessionId: "sess-1",
+      includeThoughts: true,
+    });
+
+    // Deliver snapshot seq 3 and delta seq 5
+    FakeWebSocket.instances[0].simulateMessage({
+      type: "session.snapshot",
+      nodeId: "node-1",
+      payload: {
+        header: { id: "sess-1", title: "Demo" },
+        seq: 3,
+        entries: [],
+      },
+    });
+    FakeWebSocket.instances[0].simulateMessage({
+      type: "session.delta",
+      nodeId: "node-1",
+      payload: {
+        nodeId: "node-1",
+        sessionId: "sess-1",
+        seq: 5,
+        ops: [],
+      },
+    });
+    expect(snapshots).toEqual([3]);
+    expect(deltas).toEqual([5]);
+
+    // Drop connection -> verify exponential backoff: 2s, 4s, 8s, 16s, 30s
+    FakeWebSocket.instances[0].simulateDrop();
+    expect(sock.getStatus()).toBe("reconnecting");
+
+    for (let i = 0; i < DEFAULT_RECONNECT_BACKOFF_MS.length; i += 1) {
+      const delay = DEFAULT_RECONNECT_BACKOFF_MS[i];
+      const beforeCount = FakeWebSocket.instances.length;
+
+      // Just before delay -> not yet reconnected
+      await vi.advanceTimersByTimeAsync(delay - 10);
+      expect(FakeWebSocket.instances).toHaveLength(beforeCount);
+
+      // At delay -> mints a fresh ticket and opens new WS
+      await vi.advanceTimersByTimeAsync(10);
+      expect(FakeWebSocket.instances).toHaveLength(beforeCount + 1);
+      expect(FakeWebSocket.instances[beforeCount].url).toBe(
+        `wss://hub.example.com/v1/ws?ticket=pgtkt_${beforeCount + 1}`,
+      );
+
+      // Keep failing until the last step so we traverse full 2s->4s->8s->16s->30s curve
+      if (i < DEFAULT_RECONNECT_BACKOFF_MS.length - 1) {
+        FakeWebSocket.instances[beforeCount].simulateDrop();
+      }
+    }
+
+    // Reconnect succeeds -> re-subscribes with preserved fromSeq = 5
+    const recoveredWs = FakeWebSocket.instances[FakeWebSocket.instances.length - 1];
+    recoveredWs.simulateOpen();
+    expect(sock.getStatus()).toBe("connected");
+
+    const resub = recoveredWs.parsedSent()[0];
+    expect(resub.type).toBe("session.subscribe");
+    expect(resub.payload).toEqual({
+      nodeId: "node-1",
+      sessionId: "sess-1",
+      fromSeq: 5,
+      includeThoughts: true,
+    });
+
+    // Clean close stops all reconnect timers permanently
+    const totalTicketsBeforeClose = issueWSTicket.mock.calls.length;
+    sock.close();
+    expect(sock.getStatus()).toBe("closed");
+
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(issueWSTicket).toHaveBeenCalledTimes(totalTicketsBeforeClose);
+    expect(statuses[statuses.length - 1]).toBe("closed");
+  });
+
+  it("correlates session.create RPC ack and stops retrying on 401 auth errors", async () => {
+    const issueWSTicket = vi.fn(async () => ({
+      ok: true,
+      ticket: "pgtkt_rpc",
+      expiresAt: new Date(Date.now() + 30_000).toISOString(),
+      ttlSeconds: 30,
+    }));
+
+    const sock = new HubSocket(
+      { baseUrl: "http://localhost:8787", issueWSTicket },
+      {},
+      { WebSocketImpl: FakeWebSocket as unknown as typeof WebSocket },
+    );
+
+    sock.connect();
+    await Promise.resolve();
+    const ws = FakeWebSocket.instances[0];
+    ws.simulateOpen();
+
+    const createPromise = sock.createSession({
+      nodeId: "node-a",
+      projectId: "proj-1",
+      workspacePath: "/workspace/demo",
+      agentId: "codex",
+      title: "Fix bug",
+    });
+
+    const sent = ws.parsedSent();
+    expect(sent).toHaveLength(1);
+    expect(sent[0].type).toBe("session.create");
+    expect(sent[0].payload).toMatchObject({
+      nodeId: "node-a",
+      projectId: "proj-1",
+      workspacePath: "/workspace/demo",
+      agentId: "codex",
+      title: "Fix bug",
+      select: false,
+    });
+
+    ws.simulateMessage({
+      type: "ack",
+      nodeId: "node-a",
+      correlationId: sent[0].id,
+      payload: {
+        ok: true,
+        session: {
+          id: "sess_created_99",
+          nodeId: "node-a",
+          title: "Fix bug",
+          agentId: "codex",
+          status: "idle",
+        },
+      },
+    });
+
+    const created = await createPromise;
+    expect(created.sessionId).toBe("sess_created_99");
+    expect(created.session?.title).toBe("Fix bug");
+    sock.close();
+
+    // Verify 401 auth failure triggers onAuthError and does not retry
+    vi.useFakeTimers();
+    const onAuthError = vi.fn();
+    const failingClient = {
+      baseUrl: "http://localhost:8787",
+      issueWSTicket: vi.fn(async () => {
+        throw new ApiError(401, "Unauthorized");
+      }),
+    };
+    const authSock = new HubSocket(
+      failingClient,
+      { onAuthError },
+      { WebSocketImpl: FakeWebSocket as unknown as typeof WebSocket },
+    );
+    authSock.connect();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(onAuthError).toHaveBeenCalledTimes(1);
+    expect(failingClient.issueWSTicket).toHaveBeenCalledTimes(1);
+    authSock.close();
+  });
+});

@@ -1,9 +1,15 @@
 import { useEffect, useRef } from "react";
-import { ArrowUp, Globe, Square } from "lucide-react";
+import { ArrowUp, Globe, Monitor, Square } from "lucide-react";
 
 import type { ModePreference } from "../api/types";
 import type { Messages } from "../i18n/messages";
 import { PROVIDER_CATALOG } from "../theme/presets";
+
+export interface ComposerRemoteContext {
+  nodeName: string;
+  agentId?: string;
+  offline?: boolean;
+}
 
 export interface ComposerProps {
   value: string;
@@ -20,6 +26,7 @@ export interface ComposerProps {
   onSelectMode: (mode: ModePreference) => void;
   onToggleGoogleSearch: () => void;
   lockSessionConfig?: boolean;
+  remoteContext?: ComposerRemoteContext | null;
   textareaRef?: React.RefObject<HTMLTextAreaElement | null>;
   messages: Messages;
 }
@@ -39,6 +46,7 @@ export function Composer({
   onSelectMode,
   onToggleGoogleSearch,
   lockSessionConfig = false,
+  remoteContext = null,
   textareaRef,
   messages,
 }: ComposerProps) {
@@ -47,6 +55,12 @@ export function Composer({
 
   const providerMeta =
     PROVIDER_CATALOG.find((p) => p.id === providerId) ?? PROVIDER_CATALOG[0];
+
+  const placeholder = remoteContext
+    ? messages.remoteComposerPlaceholder(remoteContext.nodeName)
+    : messages.composerPlaceholder;
+
+  const isDisabledSend = Boolean(remoteContext?.offline) || value.trim().length === 0;
 
   useEffect(() => {
     const el = activeRef.current;
@@ -62,7 +76,7 @@ export function Composer({
     }
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
-      if (!busy && value.trim().length > 0) {
+      if (!busy && !isDisabledSend) {
         onSubmit();
       }
     }
@@ -73,70 +87,85 @@ export function Composer({
       <textarea
         ref={activeRef}
         className="composer-textarea"
-        placeholder={messages.composerPlaceholder}
+        placeholder={placeholder}
         value={value}
         onChange={(e) => onChange(e.target.value)}
         onKeyDown={handleKeyDown}
         rows={2}
-        aria-label={messages.composerPlaceholder}
+        disabled={Boolean(remoteContext?.offline)}
+        aria-label={placeholder}
       />
 
       <div className="composer-controls">
         <div className="composer-controls-left">
-          <select
-            className="quiet-select"
-            aria-label="Provider"
-            value={providerId}
-            disabled={lockSessionConfig || busy}
-            onChange={(e) => onSelectProvider(e.target.value)}
-          >
-            {PROVIDER_CATALOG.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.label}
-              </option>
-            ))}
-          </select>
+          {remoteContext ? (
+            <>
+              <span className="pill accent mono">
+                <Monitor size={11} />
+                C2C · {remoteContext.nodeName}
+              </span>
+              {remoteContext.agentId && (
+                <span className="pill mono">{remoteContext.agentId}</span>
+              )}
+            </>
+          ) : (
+            <>
+              <select
+                className="quiet-select"
+                aria-label="Provider"
+                value={providerId}
+                disabled={lockSessionConfig || busy}
+                onChange={(e) => onSelectProvider(e.target.value)}
+              >
+                {PROVIDER_CATALOG.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.label}
+                  </option>
+                ))}
+              </select>
 
-          <select
-            className="quiet-select"
-            aria-label="Model"
-            value={model}
-            disabled={busy}
-            onChange={(e) => onSelectModel(e.target.value)}
-          >
-            {providerMeta.suggestedModels.map((m) => (
-              <option key={m} value={m}>
-                {m}
-              </option>
-            ))}
-          </select>
+              <select
+                className="quiet-select"
+                aria-label="Model"
+                value={model}
+                disabled={busy}
+                onChange={(e) => onSelectModel(e.target.value)}
+              >
+                {providerMeta.suggestedModels.map((m) => (
+                  <option key={m} value={m}>
+                    {m}
+                  </option>
+                ))}
+              </select>
 
-          {!lockSessionConfig && (
-            <select
-              className="quiet-select"
-              aria-label="Execution Track"
-              value={modePreference}
-              disabled={busy}
-              onChange={(e) => onSelectMode(e.target.value as ModePreference)}
-            >
-              <option value="auto">{messages.trackAuto}</option>
-              <option value="direct">{messages.trackDirect}</option>
-              <option value="worker">{messages.trackWorker}</option>
-              <option value="c2c">{messages.trackC2C}</option>
-            </select>
-          )}
+              {!lockSessionConfig && (
+                <select
+                  className="quiet-select"
+                  aria-label="Execution Track"
+                  value={modePreference}
+                  disabled={busy}
+                  onChange={(e) => onSelectMode(e.target.value as ModePreference)}
+                >
+                  <option value="auto">{messages.trackAuto}</option>
+                  <option value="direct">{messages.trackDirect}</option>
+                  <option value="worker">{messages.trackWorker}</option>
+                  <option value="c2c">{messages.trackC2C}</option>
+                </select>
+              )}
 
-          {providerId === "gemini" && (
-            <button
-              type="button"
-              className={`quiet-toggle ${enableGoogleSearch ? "active" : ""}`}
-              onClick={onToggleGoogleSearch}
-              disabled={busy}
-              title={messages.googleSearch}
-            >
-              <Globe size={13} />
-              <span>{messages.googleSearch}</span>
-            </button>
+              {providerId === "gemini" && (
+                <button
+                  type="button"
+                  className={`quiet-toggle ${enableGoogleSearch ? "active" : ""}`}
+                  onClick={onToggleGoogleSearch}
+                  disabled={busy}
+                  title={messages.googleSearch}
+                >
+                  <Globe size={13} />
+                  <span>{messages.googleSearch}</span>
+                </button>
+              )}
+            </>
           )}
         </div>
 
@@ -149,7 +178,7 @@ export function Composer({
           <button
             type="button"
             className="btn-primary"
-            disabled={value.trim().length === 0}
+            disabled={isDisabledSend}
             onClick={onSubmit}
           >
             <ArrowUp size={14} />

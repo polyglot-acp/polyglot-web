@@ -70,6 +70,26 @@ export interface Messages {
   save: string;
   cancel: string;
   demoBanner: string;
+  newRemoteSession: string;
+  noRemoteSessions: string;
+  workspaceLabel: string;
+  agentLabel: string;
+  sessionTitleOptional: string;
+  createSession: string;
+  creatingSession: string;
+  syncingRemoteSession: string;
+  remoteEmptyHint: (nodeName: string) => string;
+  thinkingLabel: string;
+  thoughtLabel: string;
+  approvalRequired: string;
+  approveCancel: string;
+  approveDecline: string;
+  approveSubmit: string;
+  remoteComposerPlaceholder: (nodeName: string) => string;
+  nodeOfflineNotice: string;
+  wsLive: string;
+  wsReconnecting: string;
+  wsOffline: string;
 }
 
 export const MESSAGES: Record<Locale, Messages> = {
@@ -143,6 +163,26 @@ export const MESSAGES: Record<Locale, Messages> = {
     save: "保存",
     cancel: "取消",
     demoBanner: "当前处于本地预览模式，所有对话与管理操作均为本地模拟数据；随时可在设置中接入真实 Hub。",
+    newRemoteSession: "在此节点新建远程会话",
+    noRemoteSessions: "该节点暂无远程会话",
+    workspaceLabel: "项目 / 工作区",
+    agentLabel: "Agent 引擎",
+    sessionTitleOptional: "会话标题（可选）",
+    createSession: "创建会话",
+    creatingSession: "创建中…",
+    syncingRemoteSession: "正在同步远程桌面会话快照…",
+    remoteEmptyHint: (nodeName) => `已连接到桌面节点「${nodeName}」，发送指令即可远程操控该会话。`,
+    thinkingLabel: "思考中…",
+    thoughtLabel: "思考过程",
+    approvalRequired: "需要确认审批",
+    approveCancel: "取消 / 拒绝",
+    approveDecline: "拒绝",
+    approveSubmit: "提交回复",
+    remoteComposerPlaceholder: (nodeName) => `向桌面节点 ${nodeName} 发送指令…（Enter 发送，Shift+Enter 换行）`,
+    nodeOfflineNotice: "目标桌面节点已离线，暂时无法发送指令。",
+    wsLive: "WS 实时",
+    wsReconnecting: "WS 重连中",
+    wsOffline: "WS 离线",
   },
   en: {
     appName: "Polyglot",
@@ -214,5 +254,25 @@ export const MESSAGES: Record<Locale, Messages> = {
     save: "Save",
     cancel: "Cancel",
     demoBanner: "Previewing in local demo mode with simulated responses. Connect your live Hub anytime from Settings.",
+    newRemoteSession: "New remote session on node",
+    noRemoteSessions: "No remote sessions yet",
+    workspaceLabel: "Project / Workspace",
+    agentLabel: "Agent",
+    sessionTitleOptional: "Session title (optional)",
+    createSession: "Create",
+    creatingSession: "Creating…",
+    syncingRemoteSession: "Syncing remote Desktop session snapshot…",
+    remoteEmptyHint: (nodeName) => `Connected to ${nodeName}. Send a prompt below to control this Desktop session remotely.`,
+    thinkingLabel: "Thinking…",
+    thoughtLabel: "Thought",
+    approvalRequired: "Approval Required",
+    approveCancel: "Cancel / Deny",
+    approveDecline: "Decline",
+    approveSubmit: "Submit",
+    remoteComposerPlaceholder: (nodeName) => `Send a prompt to ${nodeName}… (Enter to send, Shift+Enter for newline)`,
+    nodeOfflineNotice: "Target Desktop node is offline.",
+    wsLive: "WS Live",
+    wsReconnecting: "WS Reconnecting",
+    wsOffline: "WS Offline",
   },
 };

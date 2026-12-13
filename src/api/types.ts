@@ -26,6 +26,13 @@ export interface HealthResponse {
   };
 }
 
+export interface WSTicketResponse {
+  ok: boolean;
+  ticket: string;
+  expiresAt: string;
+  ttlSeconds: number;
+}
+
 export interface RoleRecord {
   id: string;
   name: string;
@@ -90,6 +97,61 @@ export interface MeResponse {
   vaultConfigured: boolean;
 }
 
+export interface HubNodeAgent {
+  id: string;
+  name: string;
+  providerKind?: string;
+  installed?: boolean;
+  version?: string | null;
+  authStatus?: string;
+}
+
+export interface HubNodeWorktree {
+  path: string;
+  kind?: string;
+  branch?: string | null;
+  displayLabel?: string;
+  exists?: boolean;
+  sessionCount?: number;
+}
+
+export interface HubNodeProject {
+  id?: string;
+  name?: string | null;
+  displayName?: string;
+  rootPath?: string;
+  path?: string;
+  isGitRepo?: boolean;
+  pinned?: boolean;
+  workspaces?: HubNodeWorktree[];
+}
+
+export interface RemoteSessionHeader {
+  id: string;
+  nodeId?: string;
+  title?: string;
+  customTitle?: string | null;
+  projectId?: string | null;
+  workspacePath?: string;
+  worktreeBranch?: string | null;
+  hasWorkspace?: boolean;
+  agentId?: string;
+  pinned?: boolean;
+  status?: string;
+  activityState?: string;
+  isActive?: boolean;
+  entryCount?: number;
+  queuedPromptCount?: number;
+  hasPendingPermission?: boolean;
+  hasPendingQuestion?: boolean;
+  currentModelId?: string | null;
+  currentModelLabel?: string | null;
+  currentModeId?: string | null;
+  currentThoughtLevelLabel?: string | null;
+  createdAt?: string | null;
+  updatedAt?: string | null;
+}
+
 export interface HubNodeInfo {
   nodeId: string;
   deviceId?: string;
@@ -99,10 +161,341 @@ export interface HubNodeInfo {
   arch?: string;
   appVersion?: string;
   online?: boolean;
+  status?: string;
+  lastSeenAt?: string;
+  activeWorkspacePath?: string | null;
+  activeSessionId?: string | null;
+  activeSessionCount?: number;
+  runningSessionCount?: number;
   pendingApprovalCount?: number;
-  projects?: Array<{ id?: string; name?: string; path?: string }>;
-  sessions?: Array<{ id: string; title?: string; status?: string; agentId?: string }>;
+  agents?: HubNodeAgent[];
+  projects?: HubNodeProject[];
+  sessions?: RemoteSessionHeader[];
 }
+
+// ============================================================================
+// Hub Protocol v1 Wire Envelopes & Canonical Transcript Entries
+// Aligned with polyglot-acpd/spec/hub-protocol-v1.schema.json & polyglot-server
+// ============================================================================
+
+export interface HubEnvelope<TPayload = Record<string, unknown>> {
+  version: number;
+  id: string;
+  type: string;
+  timestamp: string;
+  nodeId?: string;
+  correlationId?: string;
+  payload: TPayload;
+}
+
+export interface PromptAttachmentSummary {
+  kind: string;
+  displayName: string;
+  path?: string | null;
+  sizeLabel?: string | null;
+}
+
+export interface ToolCallLocation {
+  path: string;
+  line?: number | null;
+}
+
+export type ToolCallContent =
+  | {
+      type: "content";
+      content: Record<string, unknown>;
+    }
+  | {
+      type: "diff";
+      path: string;
+      oldText?: string | null;
+      newText: string;
+    }
+  | {
+      type: "terminal";
+      terminalId: string;
+      command?: string | null;
+      output?: string | null;
+      exitCode?: number | null;
+    };
+
+export interface UserPromptEntry {
+  type: "user_prompt";
+  id: string;
+  timestamp?: string;
+  text: string;
+  attachments?: PromptAttachmentSummary[];
+  invokedSkillLabel?: string | null;
+  compatNotice?: string | null;
+  isSteered?: boolean;
+  sourceSessionId?: string | null;
+  sourceSessionTitle?: string | null;
+  delegationDepth?: number | null;
+}
+
+export interface AssistantMessageEntry {
+  type: "assistant_message";
+  id: string;
+  timestamp?: string;
+  text: string;
+  isStreaming?: boolean;
+  messageId?: string | null;
+  agentId?: string | null;
+  modelId?: string | null;
+  modelLabel?: string | null;
+  turnUsage?: TurnUsage | null;
+  turnDurationMs?: number | null;
+}
+
+export interface ThoughtEntry {
+  type: "thought";
+  id: string;
+  timestamp?: string;
+  text: string;
+  startedAt?: string;
+  completedAt?: string | null;
+  agentId?: string | null;
+  modelId?: string | null;
+  modelLabel?: string | null;
+}
+
+export interface ToolCallEntry {
+  type: "tool_call";
+  id: string;
+  timestamp?: string;
+  toolCallId: string;
+  title: string;
+  kind?: string | null;
+  status: "pending" | "in_progress" | "completed" | "failed" | string;
+  locations?: ToolCallLocation[];
+  content?: ToolCallContent[];
+  rawInput?: unknown;
+  rawOutput?: unknown;
+  output?: string;
+  diffFiles?: string[];
+  agentId?: string | null;
+}
+
+export interface LocalShellEntry {
+  type: "local_shell";
+  id: string;
+  timestamp?: string;
+  command: string;
+  workingDirectory?: string;
+  stdout?: string;
+  stderr?: string;
+  exitCode?: number | null;
+  isRunning?: boolean;
+  sharedWithAgent?: boolean;
+  durationMs?: number | null;
+}
+
+export interface ProviderHandoffEntry {
+  type: "provider_handoff";
+  id: string;
+  timestamp?: string;
+  fromAgentId: string;
+  toAgentId: string;
+  toAgentName: string;
+  toModelLabel?: string | null;
+  summaryNote?: string | null;
+}
+
+export type TranscriptEntry =
+  | UserPromptEntry
+  | AssistantMessageEntry
+  | ThoughtEntry
+  | ToolCallEntry
+  | LocalShellEntry
+  | ProviderHandoffEntry;
+
+export interface PermissionOption {
+  optionId: string;
+  name: string;
+  kind: string;
+}
+
+export interface RemoteQuestionOption {
+  optionId?: string;
+  value?: string;
+  label?: string;
+  name?: string;
+  description?: string | null;
+  isRecommended?: boolean;
+}
+
+export interface RemoteQuestionItem {
+  id: string;
+  question: string;
+  header?: string | null;
+  options?: RemoteQuestionOption[];
+  isMultiSelect?: boolean;
+  allowOther?: boolean;
+}
+
+export interface RemoteApprovalRequest {
+  approvalId: string;
+  nodeId?: string;
+  sessionId: string;
+  kind: "permission" | "question" | "cross_session_dispatch" | string;
+  receivedAt?: string;
+  expiresAt?: string | null;
+  permission?: {
+    toolCallId?: string | null;
+    toolName?: string | null;
+    title?: string | null;
+    kind?: string | null;
+    commandPreview?: string | null;
+    toolCall?: Record<string, unknown>;
+    options?: PermissionOption[];
+  };
+  question?: {
+    id?: string;
+    mode?: string;
+    title?: string;
+    prompt?: string;
+    message?: string | null;
+    url?: string | null;
+    options?: RemoteQuestionOption[];
+    questions?: RemoteQuestionItem[];
+  };
+  crossSessionDispatch?: {
+    id: string;
+    callerSessionTitle?: string | null;
+    targetSessionTitle: string;
+    prompt: string;
+    delegationDepth?: number;
+    maxDelegationDepth?: number;
+  };
+}
+
+export type ApprovalOutcome =
+  | { kind: "permission_selected"; optionId: string }
+  | { kind: "permission_cancelled" }
+  | { kind: "elicitation_accept"; content?: Record<string, unknown> }
+  | { kind: "elicitation_decline" }
+  | { kind: "elicitation_cancel" }
+  | {
+      kind: "cross_session_decision";
+      decision: "allow_once" | "allow_same_project" | "allow_all" | "deny";
+    };
+
+export interface ApprovalResolvedPayload {
+  approvalId: string;
+  nodeId?: string;
+  sessionId?: string;
+  winnerDeviceId?: string | null;
+  resolvedAt?: string;
+  outcome?: ApprovalOutcome;
+  alreadyResolved?: boolean;
+}
+
+export interface RemotePlanEntry {
+  content: string;
+  status: string;
+  priority?: string | null;
+}
+
+export interface RemoteSessionUsage {
+  contextUsed?: number;
+  contextSize?: number;
+  lastTurnUsage?: TurnUsage | null;
+}
+
+export interface RemoteSessionError {
+  message: string;
+  isAuthError?: boolean;
+  isUnexpectedExit?: boolean;
+  exitCode?: number | null;
+  fixHint?: string | null;
+}
+
+export interface RemoteSessionSnapshot {
+  header: RemoteSessionHeader;
+  seq: number;
+  entries: TranscriptEntry[];
+  pendingApproval?: RemoteApprovalRequest | null;
+  pendingApprovals?: RemoteApprovalRequest[];
+  plan?: RemotePlanEntry[];
+  usage?: RemoteSessionUsage;
+  error?: RemoteSessionError | null;
+}
+
+export interface DeltaOp {
+  op: string;
+  entry?: TranscriptEntry;
+  entryId?: string;
+  field?: "text" | "stdout" | "stderr" | string;
+  delta?: string;
+  text?: string;
+  isStreaming?: boolean;
+  completedAt?: string | null;
+  exitCode?: number | null;
+  durationMs?: number | null;
+  turnUsage?: TurnUsage | null;
+  turnDurationMs?: number | null;
+  toolCallId?: string;
+  title?: string | null;
+  kind?: string;
+  status?: string;
+  activityState?: string;
+  detail?: string | null;
+  locations?: ToolCallLocation[];
+  content?: ToolCallContent[];
+  rawInput?: unknown;
+  rawOutput?: unknown;
+  terminalOutputDelta?: string;
+  terminalMetaId?: string;
+  terminalExitCode?: number;
+  entries?: RemotePlanEntry[];
+  usage?: RemoteSessionUsage;
+  error?: RemoteSessionError | null;
+  agentId?: string;
+  updatedAt?: string;
+}
+
+export interface SessionDeltaPayload {
+  nodeId?: string;
+  sessionId: string;
+  seq: number;
+  coalesceWindowMs?: number;
+  ops: DeltaOp[];
+}
+
+export interface NodePresencePayload {
+  nodes: HubNodeInfo[];
+}
+
+export interface NodeInventoryPayload {
+  nodeId: string;
+  projects?: HubNodeProject[];
+  sessions?: RemoteSessionHeader[];
+  agents?: HubNodeAgent[];
+  activeWorkspacePath?: string | null;
+  activeSessionId?: string | null;
+}
+
+export interface RemoteSessionRef {
+  nodeId: string;
+  sessionId: string;
+}
+
+export interface RemoteSessionState {
+  nodeId: string;
+  sessionId: string;
+  header: RemoteSessionHeader;
+  seq: number;
+  entries: TranscriptEntry[];
+  pendingApprovals: RemoteApprovalRequest[];
+  plan: RemotePlanEntry[];
+  usage?: RemoteSessionUsage;
+  error?: RemoteSessionError | null;
+  loading: boolean;
+}
+
+// ============================================================================
+// Cloud Sessions & Direct Streaming Types
+// ============================================================================
 
 export interface ChatMessage {
   role: "user" | "assistant";
@@ -113,9 +506,12 @@ export type ExecutionTrack = "direct" | "worker" | "c2c";
 export type ModePreference = "auto" | "direct" | "worker" | "c2c";
 
 export interface TurnUsage {
-  inputTokens?: number;
-  outputTokens?: number;
-  totalTokens?: number;
+  inputTokens?: number | null;
+  outputTokens?: number | null;
+  cachedReadTokens?: number | null;
+  cachedWriteTokens?: number | null;
+  thoughtTokens?: number | null;
+  totalTokens?: number | null;
 }
 
 export interface TurnResult {

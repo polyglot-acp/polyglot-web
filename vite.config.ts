@@ -12,6 +12,7 @@ export default defineConfig({
             target: devProxyTarget,
             changeOrigin: true,
             secure: true,
+            ws: true,
           },
         },
       }

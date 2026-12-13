@@ -1,0 +1,593 @@
+import { ApiError, type PolyglotClient } from "./client";
+import { remoteSessionKey } from "./remoteSessionState";
+import type {
+  ApprovalOutcome,
+  ApprovalResolvedPayload,
+  HubEnvelope,
+  HubNodeInfo,
+  NodeInventoryPayload,
+  NodePresencePayload,
+  RemoteApprovalRequest,
+  RemoteSessionHeader,
+  RemoteSessionSnapshot,
+  SessionDeltaPayload,
+} from "./types";
+
+export type HubSocketStatus =
+  | "disconnected"
+  | "connecting"
+  | "connected"
+  | "reconnecting"
+  | "closed";
+
+export const DEFAULT_RECONNECT_BACKOFF_MS = [2_000, 4_000, 8_000, 16_000, 30_000] as const;
+const DEFAULT_RPC_TIMEOUT_MS = 15_000;
+
+export interface HubSocketCallbacks {
+  onStatusChange?: (status: HubSocketStatus) => void;
+  onNodePresence?: (nodes: HubNodeInfo[]) => void;
+  onNodeInventory?: (inventory: NodeInventoryPayload) => void;
+  onSessionSnapshot?: (nodeId: string, snapshot: RemoteSessionSnapshot) => void;
+  onSessionDelta?: (nodeId: string, delta: SessionDeltaPayload) => void;
+  onApprovalRequested?: (approval: RemoteApprovalRequest) => void;
+  onApprovalResolved?: (resolved: ApprovalResolvedPayload) => void;
+  onError?: (code: string, message: string) => void;
+  onAuthError?: (message: string) => void;
+}
+
+export interface HubSocketOptions {
+  WebSocketImpl?: typeof WebSocket;
+  backoffMs?: readonly number[];
+  rpcTimeoutMs?: number;
+}
+
+export interface CreateRemoteSessionInput {
+  nodeId: string;
+  projectId?: string;
+  workspacePath?: string;
+  agentId?: string;
+  title?: string;
+  select?: boolean;
+}
+
+export interface CreateRemoteSessionResult {
+  sessionId: string;
+  session?: RemoteSessionHeader;
+}
+
+export interface SendRemotePromptInput {
+  nodeId: string;
+  sessionId: string;
+  prompt: string;
+  clientMessageId?: string;
+  senderDeviceName?: string;
+}
+
+export interface DecideApprovalInput {
+  approvalId: string;
+  nodeId: string;
+  sessionId: string;
+  outcome: ApprovalOutcome;
+}
+
+interface ActiveSubscription {
+  nodeId: string;
+  sessionId: string;
+  lastSeq: number;
+}
+
+interface PendingRpc {
+  resolve: (payload: Record<string, unknown>) => void;
+  reject: (err: Error) => void;
+  timer: ReturnType<typeof setTimeout>;
+}
+
+/**
+ * Converts an HTTP(S) Hub base URL into a WebSocket `/v1/ws?ticket=...` URL.
+ */
+export function deriveHubWebSocketUrl(baseUrl: string, ticket: string): string {
+  const trimmed = baseUrl.trim().replace(/\/+$/, "");
+  let wsBase: string;
+  if (trimmed.startsWith("https://")) {
+    wsBase = `wss://${trimmed.slice("https://".length)}`;
+  } else if (trimmed.startsWith("http://")) {
+    wsBase = `ws://${trimmed.slice("http://".length)}`;
+  } else if (trimmed.startsWith("wss://") || trimmed.startsWith("ws://")) {
+    wsBase = trimmed;
+  } else if (typeof window !== "undefined" && window.location?.host) {
+    const scheme = window.location.protocol === "https:" ? "wss://" : "ws://";
+    wsBase = `${scheme}${window.location.host}${trimmed}`;
+  } else {
+    wsBase = `ws://localhost${trimmed}`;
+  }
+  return `${wsBase}/v1/ws?ticket=${encodeURIComponent(ticket)}`;
+}
+
+function generateId(prefix: string, seq: number): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return `${prefix}_${crypto.randomUUID().replaceAll("-", "").slice(0, 16)}`;
+  }
+  return `${prefix}_${Date.now().toString(36)}_${seq}`;
+}
+
+export class HubSocket {
+  private readonly client: Pick<PolyglotClient, "baseUrl" | "issueWSTicket">;
+  private readonly callbacks: HubSocketCallbacks;
+  private readonly WebSocketImpl: typeof WebSocket | undefined;
+  private readonly backoffMs: readonly number[];
+  private readonly rpcTimeoutMs: number;
+
+  private ws: WebSocket | null = null;
+  private status: HubSocketStatus = "disconnected";
+  private closed = false;
+  private connecting = false;
+  private backoffIndex = 0;
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private msgCounter = 0;
+
+  private readonly activeSubscriptions = new Map<string, ActiveSubscription>();
+  private readonly pendingRpcs = new Map<string, PendingRpc>();
+
+  constructor(
+    client: Pick<PolyglotClient, "baseUrl" | "issueWSTicket">,
+    callbacks: HubSocketCallbacks = {},
+    options: HubSocketOptions = {},
+  ) {
+    this.client = client;
+    this.callbacks = callbacks;
+    this.WebSocketImpl =
+      options.WebSocketImpl ??
+      (typeof globalThis.WebSocket !== "undefined" ? globalThis.WebSocket : undefined);
+    this.backoffMs =
+      options.backoffMs && options.backoffMs.length > 0
+        ? options.backoffMs
+        : DEFAULT_RECONNECT_BACKOFF_MS;
+    this.rpcTimeoutMs = options.rpcTimeoutMs ?? DEFAULT_RPC_TIMEOUT_MS;
+  }
+
+  getStatus(): HubSocketStatus {
+    return this.status;
+  }
+
+  connect(): void {
+    if (this.closed) return;
+    if (this.connecting || (this.ws && this.ws.readyState === 1)) {
+      return;
+    }
+    this.clearReconnectTimer();
+    void this.openConnection();
+  }
+
+  close(): void {
+    this.closed = true;
+    this.connecting = false;
+    this.clearReconnectTimer();
+    this.activeSubscriptions.clear();
+    this.rejectAllRpcs(new Error("WebSocket closed"));
+
+    const socket = this.ws;
+    this.ws = null;
+    if (socket) {
+      socket.onopen = null;
+      socket.onmessage = null;
+      socket.onerror = null;
+      socket.onclose = null;
+      try {
+        socket.close(1000, "client closing");
+      } catch {
+        // ignore close errors on already-closing sockets
+      }
+    }
+    this.setStatus("closed");
+  }
+
+  sendEnvelope(
+    type: string,
+    payload: Record<string, unknown>,
+    nodeId?: string,
+  ): string {
+    const socket = this.ws;
+    if (!socket || socket.readyState !== 1) {
+      throw new Error("WebSocket is not connected");
+    }
+    this.msgCounter += 1;
+    const id = generateId("msg", this.msgCounter);
+    const envelope: HubEnvelope<Record<string, unknown>> = {
+      version: 1,
+      id,
+      type,
+      timestamp: new Date().toISOString(),
+      ...(nodeId ? { nodeId } : {}),
+      payload,
+    };
+    socket.send(JSON.stringify(envelope));
+    return id;
+  }
+
+  sendRpc<T extends Record<string, unknown> = Record<string, unknown>>(
+    type: string,
+    payload: Record<string, unknown>,
+    nodeId?: string,
+  ): Promise<T> {
+    let correlationId: string;
+    try {
+      correlationId = this.sendEnvelope(type, payload, nodeId);
+    } catch (err) {
+      return Promise.reject(err instanceof Error ? err : new Error(String(err)));
+    }
+
+    return new Promise<T>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pendingRpcs.delete(correlationId);
+        reject(new Error(`Timed out waiting for ${type} response`));
+      }, this.rpcTimeoutMs);
+
+      this.pendingRpcs.set(correlationId, {
+        resolve: (res) => resolve(res as T),
+        reject,
+        timer,
+      });
+    });
+  }
+
+  async createSession(input: CreateRemoteSessionInput): Promise<CreateRemoteSessionResult> {
+    const payload: Record<string, unknown> = {
+      nodeId: input.nodeId,
+      select: input.select ?? false,
+    };
+    if (input.projectId) payload.projectId = input.projectId;
+    if (input.workspacePath) payload.workspacePath = input.workspacePath;
+    if (input.agentId) payload.agentId = input.agentId;
+    if (input.title) payload.title = input.title;
+
+    const ack = await this.sendRpc<{
+      ok?: boolean;
+      sessionId?: string;
+      session?: RemoteSessionHeader;
+    }>("session.create", payload, input.nodeId);
+
+    const session = ack.session;
+    const sessionId = session?.id || ack.sessionId;
+    if (!sessionId) {
+      throw new Error("Remote node did not return a created sessionId");
+    }
+    return { sessionId, session };
+  }
+
+  subscribeSession(nodeId: string, sessionId: string, fromSeq?: number): void {
+    const key = remoteSessionKey(nodeId, sessionId);
+    const existing = this.activeSubscriptions.get(key);
+    const seq = fromSeq !== undefined ? fromSeq : existing?.lastSeq ?? 0;
+    this.activeSubscriptions.set(key, { nodeId, sessionId, lastSeq: seq });
+
+    if (this.ws && this.ws.readyState === 1) {
+      this.sendSubscribeFrame(nodeId, sessionId, seq);
+    }
+  }
+
+  unsubscribeSession(nodeId: string, sessionId: string): void {
+    const key = remoteSessionKey(nodeId, sessionId);
+    this.activeSubscriptions.delete(key);
+
+    if (this.ws && this.ws.readyState === 1) {
+      this.sendEnvelope("session.unsubscribe", { nodeId, sessionId }, nodeId);
+    }
+  }
+
+  sendPrompt(input: SendRemotePromptInput): string {
+    this.msgCounter += 1;
+    const clientMessageId =
+      input.clientMessageId || generateId("cmsg", this.msgCounter);
+    const payload: Record<string, unknown> = {
+      nodeId: input.nodeId,
+      sessionId: input.sessionId,
+      prompt: input.prompt,
+      clientMessageId,
+    };
+    if (input.senderDeviceName) {
+      payload.senderDeviceName = input.senderDeviceName;
+    }
+    this.sendEnvelope("prompt.send", payload, input.nodeId);
+    return clientMessageId;
+  }
+
+  cancelPrompt(nodeId: string, sessionId: string): void {
+    this.sendEnvelope("prompt.cancel", { nodeId, sessionId }, nodeId);
+  }
+
+  decideApproval(input: DecideApprovalInput): void {
+    this.sendEnvelope(
+      "approval.decide",
+      {
+        approvalId: input.approvalId,
+        nodeId: input.nodeId,
+        sessionId: input.sessionId,
+        outcome: input.outcome,
+      },
+      input.nodeId,
+    );
+  }
+
+  private sendSubscribeFrame(nodeId: string, sessionId: string, fromSeq: number): void {
+    const payload: Record<string, unknown> = {
+      nodeId,
+      sessionId,
+      includeThoughts: true,
+    };
+    if (fromSeq > 0) {
+      payload.fromSeq = fromSeq;
+    }
+    this.sendEnvelope("session.subscribe", payload, nodeId);
+  }
+
+  private async openConnection(): Promise<void> {
+    if (this.closed) return;
+    const WSImpl = this.WebSocketImpl;
+    if (!WSImpl) {
+      this.setStatus("disconnected");
+      return;
+    }
+
+    this.connecting = true;
+    this.setStatus(this.backoffIndex > 0 ? "reconnecting" : "connecting");
+
+    let ticketRes;
+    try {
+      ticketRes = await this.client.issueWSTicket();
+    } catch (err) {
+      this.connecting = false;
+      if (this.closed) return;
+
+      if (err instanceof ApiError) {
+        if (err.status === 401) {
+          this.setStatus("disconnected");
+          this.callbacks.onAuthError?.(err.message);
+          return;
+        }
+        if (err.status === 404 || err.status === 501) {
+          // Server does not expose /v1/ws-ticket; stop cleanly without tight retries.
+          this.setStatus("disconnected");
+          return;
+        }
+      }
+      this.scheduleReconnect();
+      return;
+    }
+
+    if (this.closed) {
+      this.connecting = false;
+      return;
+    }
+
+    if (!ticketRes?.ticket) {
+      this.connecting = false;
+      this.scheduleReconnect();
+      return;
+    }
+
+    const wsUrl = deriveHubWebSocketUrl(this.client.baseUrl, ticketRes.ticket);
+    let socket: WebSocket;
+    try {
+      socket = new WSImpl(wsUrl);
+    } catch {
+      this.connecting = false;
+      this.scheduleReconnect();
+      return;
+    }
+
+    this.ws = socket;
+
+    socket.onopen = () => {
+      if (this.closed || this.ws !== socket) {
+        try {
+          socket.close(1000, "stale connection");
+        } catch {
+          // ignore
+        }
+        return;
+      }
+      this.connecting = false;
+      this.backoffIndex = 0;
+      this.setStatus("connected");
+
+      for (const sub of this.activeSubscriptions.values()) {
+        this.sendSubscribeFrame(sub.nodeId, sub.sessionId, sub.lastSeq);
+      }
+    };
+
+    socket.onmessage = (event: MessageEvent) => {
+      if (this.closed || this.ws !== socket) return;
+      if (typeof event.data !== "string") return;
+      this.handleRawMessage(event.data);
+    };
+
+    socket.onerror = () => {
+      // Browser fires close immediately after error; reconnect is handled in onclose.
+    };
+
+    socket.onclose = () => {
+      if (this.ws !== socket) return;
+      this.ws = null;
+      this.connecting = false;
+      this.rejectAllRpcs(new Error("WebSocket connection closed"));
+
+      if (this.closed) {
+        this.setStatus("closed");
+        return;
+      }
+      this.scheduleReconnect();
+    };
+  }
+
+  private handleRawMessage(raw: string): void {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      return;
+    }
+    if (!parsed || typeof parsed !== "object") return;
+    const env = parsed as HubEnvelope<Record<string, unknown>>;
+    if (typeof env.type !== "string") return;
+    const payload =
+      env.payload && typeof env.payload === "object"
+        ? env.payload
+        : ({} as Record<string, unknown>);
+
+    if (env.type === "ack" && env.correlationId) {
+      const pending = this.pendingRpcs.get(env.correlationId);
+      if (pending) {
+        clearTimeout(pending.timer);
+        this.pendingRpcs.delete(env.correlationId);
+        if (payload.ok === false) {
+          const detail =
+            typeof payload.detail === "string" && payload.detail
+              ? payload.detail
+              : "Request rejected by node";
+          pending.reject(new Error(detail));
+        } else {
+          pending.resolve(payload);
+        }
+      }
+      return;
+    }
+
+    if (env.type === "error") {
+      const code = typeof payload.code === "string" ? payload.code : "error";
+      const message =
+        typeof payload.message === "string" && payload.message
+          ? payload.message
+          : code;
+      if (env.correlationId) {
+        const pending = this.pendingRpcs.get(env.correlationId);
+        if (pending) {
+          clearTimeout(pending.timer);
+          this.pendingRpcs.delete(env.correlationId);
+          pending.reject(new Error(message));
+          return;
+        }
+      }
+      this.callbacks.onError?.(code, message);
+      return;
+    }
+
+    switch (env.type) {
+      case "node.presence": {
+        const data = payload as unknown as NodePresencePayload;
+        if (Array.isArray(data.nodes)) {
+          this.callbacks.onNodePresence?.(data.nodes);
+        }
+        break;
+      }
+
+      case "node.inventory": {
+        const data = payload as unknown as NodeInventoryPayload;
+        const nodeId = data.nodeId || env.nodeId || "";
+        if (nodeId) {
+          this.callbacks.onNodeInventory?.({ ...data, nodeId });
+        }
+        break;
+      }
+
+      case "session.snapshot": {
+        const snap = payload as unknown as RemoteSessionSnapshot & {
+          nodeId?: string;
+          sessionId?: string;
+        };
+        const nodeId = env.nodeId || snap.header?.nodeId || snap.nodeId || "";
+        const sessionId = snap.header?.id || snap.sessionId || "";
+        if (nodeId && sessionId) {
+          const normalizedSnap: RemoteSessionSnapshot = {
+            ...snap,
+            header: {
+              ...(snap.header ?? {}),
+              id: sessionId,
+              nodeId,
+            },
+          };
+          const key = remoteSessionKey(nodeId, sessionId);
+          const sub = this.activeSubscriptions.get(key);
+          if (sub && typeof snap.seq === "number") {
+            sub.lastSeq = Math.max(sub.lastSeq, snap.seq);
+          }
+          this.callbacks.onSessionSnapshot?.(nodeId, normalizedSnap);
+        }
+        break;
+      }
+
+      case "session.delta": {
+        const delta = payload as unknown as SessionDeltaPayload;
+        const nodeId = delta.nodeId || env.nodeId || "";
+        const sessionId = delta.sessionId || "";
+        if (nodeId && sessionId) {
+          const key = remoteSessionKey(nodeId, sessionId);
+          const sub = this.activeSubscriptions.get(key);
+          if (sub && typeof delta.seq === "number") {
+            sub.lastSeq = Math.max(sub.lastSeq, delta.seq);
+          }
+          this.callbacks.onSessionDelta?.(nodeId, { ...delta, nodeId });
+        }
+        break;
+      }
+
+      case "approval.requested":
+      case "approval.request": {
+        const appr = payload as unknown as RemoteApprovalRequest;
+        if (appr.approvalId && appr.sessionId) {
+          this.callbacks.onApprovalRequested?.({
+            ...appr,
+            nodeId: appr.nodeId || env.nodeId,
+          });
+        }
+        break;
+      }
+
+      case "approval.resolved": {
+        const resolved = payload as unknown as ApprovalResolvedPayload;
+        if (resolved.approvalId) {
+          this.callbacks.onApprovalResolved?.({
+            ...resolved,
+            nodeId: resolved.nodeId || env.nodeId,
+          });
+        }
+        break;
+      }
+    }
+  }
+
+  private scheduleReconnect(): void {
+    if (this.closed) return;
+    this.clearReconnectTimer();
+    const delay =
+      this.backoffMs[Math.min(this.backoffIndex, this.backoffMs.length - 1)];
+    this.backoffIndex = Math.min(this.backoffIndex + 1, this.backoffMs.length - 1);
+    this.setStatus("reconnecting");
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null;
+      if (!this.closed) {
+        void this.openConnection();
+      }
+    }, delay);
+  }
+
+  private clearReconnectTimer(): void {
+    if (this.reconnectTimer !== null) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+  }
+
+  private rejectAllRpcs(err: Error): void {
+    for (const pending of this.pendingRpcs.values()) {
+      clearTimeout(pending.timer);
+      pending.reject(err);
+    }
+    this.pendingRpcs.clear();
+  }
+
+  private setStatus(next: HubSocketStatus): void {
+    if (this.status === next) return;
+    this.status = next;
+    this.callbacks.onStatusChange?.(next);
+  }
+}

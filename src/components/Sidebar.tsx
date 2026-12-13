@@ -1,29 +1,85 @@
 import { useMemo, useState } from "react";
 import {
+  ChevronDown,
+  ChevronRight,
   Cpu,
   MessageSquare,
   Plus,
   Search,
   Settings,
   Shield,
+  Terminal,
 } from "lucide-react";
 
-import type { CloudSessionRecord, HubNodeInfo } from "../api/types";
+import type {
+  CloudSessionRecord,
+  HubNodeInfo,
+  RemoteSessionHeader,
+  RemoteSessionRef,
+} from "../api/types";
 import type { Messages } from "../i18n/messages";
 import { PROVIDER_CATALOG } from "../theme/presets";
 
 export type ActivePage = "workbench" | "admin" | "settings";
+
+export interface CreateRemoteSessionFormInput {
+  projectId?: string;
+  workspacePath?: string;
+  agentId?: string;
+  title?: string;
+}
 
 export interface SidebarProps {
   open: boolean;
   activePage: ActivePage;
   sessions: CloudSessionRecord[];
   activeSessionId: string | null;
+  activeRemoteRef: RemoteSessionRef | null;
   nodes: HubNodeInfo[];
+  creatingRemoteNodeId: string | null;
   messages: Messages;
   onSelectPage: (page: ActivePage) => void;
   onNewSession: () => void;
   onSelectSession: (id: string) => void;
+  onSelectRemoteSession: (nodeId: string, sessionId: string) => void;
+  onCreateRemoteSession: (
+    nodeId: string,
+    input: CreateRemoteSessionFormInput,
+  ) => Promise<void>;
+}
+
+interface WorkspaceChoice {
+  key: string;
+  label: string;
+  projectId?: string;
+  workspacePath?: string;
+}
+
+function buildWorkspaceChoices(node: HubNodeInfo): WorkspaceChoice[] {
+  const choices: WorkspaceChoice[] = [];
+  for (const proj of node.projects ?? []) {
+    const projLabel = proj.displayName || proj.name || proj.rootPath || proj.path || "Project";
+    if (proj.workspaces && proj.workspaces.length > 0) {
+      for (const ws of proj.workspaces) {
+        const wsLabel = ws.branch || ws.displayLabel || ws.path;
+        choices.push({
+          key: `${proj.id ?? ""}::${ws.path}`,
+          label: `${projLabel} · ${wsLabel}`,
+          projectId: proj.id,
+          workspacePath: ws.path,
+        });
+      }
+    } else {
+      const wsPath = proj.rootPath || proj.path;
+      choices.push({
+        key: `${proj.id ?? ""}::${wsPath ?? ""}`,
+        label: projLabel,
+        projectId: proj.id,
+        workspacePath: wsPath,
+      });
+    }
+  }
+  return choices;
 }
 
 function formatRelative(iso: string): string {
@@ -41,21 +97,50 @@ function providerColor(providerId: string): string {
   );
 }
 
+function remoteStatusDotClass(sess: RemoteSessionHeader): string {
+  if (
+    sess.hasPendingPermission ||
+    sess.hasPendingQuestion ||
+    sess.status === "needs_permission" ||
+    sess.status === "needsPermission" ||
+    sess.status === "error"
+  ) {
+    return "danger pulse";
+  }
+  if (sess.status === "running" || sess.status === "connecting") {
+    return "accent pulse";
+  }
+  if (sess.isActive) {
+    return "ok";
+  }
+  return "";
+}
+
 export function Sidebar({
   open,
   activePage,
   sessions,
   activeSessionId,
+  activeRemoteRef,
   nodes,
+  creatingRemoteNodeId,
   messages,
   onSelectPage,
   onNewSession,
   onSelectSession,
+  onSelectRemoteSession,
+  onCreateRemoteSession,
 }: SidebarProps) {
   const [query, setQuery] = useState("");
+  const [expandedNodeIds, setExpandedNodeIds] = useState<Record<string, boolean>>({});
+  const [createNodeId, setCreateNodeId] = useState<string | null>(null);
+  const [selectedWorkspaceKey, setSelectedWorkspaceKey] = useState("");
+  const [selectedAgentId, setSelectedAgentId] = useState("");
+  const [newRemoteTitle, setNewRemoteTitle] = useState("");
+
+  const q = query.trim().toLowerCase();
 
   const filteredSessions = useMemo(() => {
-    const q = query.trim().toLowerCase();
     if (!q) return sessions;
     return sessions.filter(
       (s) =>
@@ -63,7 +148,43 @@ export function Sidebar({
         s.providerId.toLowerCase().includes(q) ||
         (s.model ?? "").toLowerCase().includes(q),
     );
-  }, [sessions, query]);
+  }, [sessions, q]);
+
+  function toggleNodeExpanded(nodeId: string) {
+    setExpandedNodeIds((prev) => ({
+      ...prev,
+      [nodeId]: !prev[nodeId],
+    }));
+  }
+
+  function openCreateForm(node: HubNodeInfo) {
+    if (createNodeId === node.nodeId) {
+      setCreateNodeId(null);
+      return;
+    }
+    const workspaces = buildWorkspaceChoices(node);
+    const defaultAgent =
+      node.agents?.find((a) => a.installed !== false)?.id ?? node.agents?.[0]?.id ?? "";
+    setExpandedNodeIds((prev) => ({ ...prev, [node.nodeId]: true }));
+    setCreateNodeId(node.nodeId);
+    setSelectedWorkspaceKey(workspaces[0]?.key ?? "");
+    setSelectedAgentId(defaultAgent);
+    setNewRemoteTitle("");
+  }
+
+  async function submitCreateForm(e: React.FormEvent, node: HubNodeInfo) {
+    e.preventDefault();
+    const workspaces = buildWorkspaceChoices(node);
+    const chosenWs = workspaces.find((w) => w.key === selectedWorkspaceKey);
+    await onCreateRemoteSession(node.nodeId, {
+      projectId: chosenWs?.projectId,
+      workspacePath: chosenWs?.workspacePath,
+      agentId: selectedAgentId || undefined,
+      title: newRemoteTitle.trim() || undefined,
+    });
+    setCreateNodeId(null);
+    setNewRemoteTitle("");
+  }
 
   return (
     <aside className={`sidebar ${open ? "" : "closed"}`} aria-label="Sidebar">
@@ -100,7 +221,9 @@ export function Sidebar({
             ) : (
               filteredSessions.map((sess) => {
                 const isActive =
-                  activePage === "workbench" && activeSessionId === sess.id;
+                  activePage === "workbench" &&
+                  activeRemoteRef === null &&
+                  activeSessionId === sess.id;
                 return (
                   <button
                     key={sess.id}
@@ -148,23 +271,204 @@ export function Sidebar({
             {nodes.length === 0 ? (
               <div className="sidebar-empty">{messages.noNodesOnline}</div>
             ) : (
-              nodes.map((node) => (
-                <div key={node.nodeId} className="session-item" style={{ cursor: "default" }}>
-                  <div className="session-item-row1">
-                    <span className="status-dot ok pulse" />
-                    <span className="session-item-title">{node.name || node.nodeId}</span>
+              nodes.map((node) => {
+                const nodeSessions = node.sessions ?? [];
+                const visibleSessions = q
+                  ? nodeSessions.filter(
+                      (s) =>
+                        (s.customTitle || s.title || s.id).toLowerCase().includes(q) ||
+                        (s.agentId ?? "").toLowerCase().includes(q) ||
+                        (node.name || node.nodeId).toLowerCase().includes(q),
+                    )
+                  : nodeSessions;
+
+                const isExpanded =
+                  Boolean(expandedNodeIds[node.nodeId]) ||
+                  activeRemoteRef?.nodeId === node.nodeId ||
+                  createNodeId === node.nodeId ||
+                  (q.length > 0 && visibleSessions.length > 0);
+                const isCreating = creatingRemoteNodeId === node.nodeId;
+                const workspaces = buildWorkspaceChoices(node);
+                const agents = node.agents ?? [];
+
+                return (
+                  <div key={node.nodeId} className="node-group">
+                    <div className="node-row">
+                      <button
+                        type="button"
+                        className="node-toggle-btn"
+                        aria-expanded={isExpanded}
+                        onClick={() => toggleNodeExpanded(node.nodeId)}
+                      >
+                        <div className="session-item-row1">
+                          {isExpanded ? (
+                            <ChevronDown size={12} style={{ color: "var(--text-muted)", flexShrink: 0 }} />
+                          ) : (
+                            <ChevronRight size={12} style={{ color: "var(--text-muted)", flexShrink: 0 }} />
+                          )}
+                          <span className="status-dot ok pulse" />
+                          <span className="session-item-title">
+                            {node.name || node.nodeId}
+                          </span>
+                        </div>
+                        <div className="session-item-row2" style={{ paddingLeft: 24 }}>
+                          <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+                            <Cpu size={11} />
+                            <span>{node.platform ?? "node"}</span>
+                          </span>
+                          <span style={{ display: "inline-flex", alignItems: "center", gap: 5, fontFamily: "var(--font-mono)", fontSize: 10 }}>
+                            {typeof node.pendingApprovalCount === "number" &&
+                              node.pendingApprovalCount > 0 && (
+                                <span className="pill danger mono" style={{ padding: "0 5px", fontSize: 9.5 }}>
+                                  {node.pendingApprovalCount}
+                                </span>
+                              )}
+                            <span>{nodeSessions.length} sess</span>
+                          </span>
+                        </div>
+                      </button>
+
+                      <button
+                        type="button"
+                        className="icon-btn node-add-btn"
+                        title={messages.newRemoteSession}
+                        aria-label={`${messages.newRemoteSession} (${node.name || node.nodeId})`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          openCreateForm(node);
+                        }}
+                      >
+                        <Plus size={13} />
+                      </button>
+                    </div>
+
+                    {createNodeId === node.nodeId && (
+                      <form
+                        className="remote-create-form"
+                        onSubmit={(e) => void submitCreateForm(e, node)}
+                      >
+                        {workspaces.length > 0 && (
+                          <div className="field">
+                            <label htmlFor={`ws-${node.nodeId}`}>{messages.workspaceLabel}</label>
+                            <select
+                              id={`ws-${node.nodeId}`}
+                              className="quiet-select"
+                              style={{ width: "100%" }}
+                              value={selectedWorkspaceKey}
+                              onChange={(e) => setSelectedWorkspaceKey(e.target.value)}
+                              disabled={isCreating}
+                            >
+                              {workspaces.map((ws) => (
+                                <option key={ws.key} value={ws.key}>
+                                  {ws.label}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                        )}
+
+                        {agents.length > 0 && (
+                          <div className="field">
+                            <label htmlFor={`agent-${node.nodeId}`}>{messages.agentLabel}</label>
+                            <select
+                              id={`agent-${node.nodeId}`}
+                              className="quiet-select"
+                              style={{ width: "100%" }}
+                              value={selectedAgentId}
+                              onChange={(e) => setSelectedAgentId(e.target.value)}
+                              disabled={isCreating}
+                            >
+                              {agents.map((agent) => (
+                                <option key={agent.id} value={agent.id}>
+                                  {agent.name}
+                                  {agent.installed === false ? " (not installed)" : ""}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                        )}
+
+                        <input
+                          type="text"
+                          className="text-input"
+                          style={{ height: 28, fontSize: 12 }}
+                          placeholder={messages.sessionTitleOptional}
+                          aria-label={messages.sessionTitleOptional}
+                          value={newRemoteTitle}
+                          onChange={(e) => setNewRemoteTitle(e.target.value)}
+                          disabled={isCreating}
+                        />
+
+                        <div style={{ display: "flex", gap: 6, justifyContent: "flex-end" }}>
+                          <button
+                            type="button"
+                            className="btn-secondary"
+                            style={{ height: 26, fontSize: 11.5, padding: "0 8px" }}
+                            disabled={isCreating}
+                            onClick={() => setCreateNodeId(null)}
+                          >
+                            {messages.cancel}
+                          </button>
+                          <button
+                            type="submit"
+                            className="btn-primary"
+                            style={{ height: 26, fontSize: 11.5, padding: "0 10px" }}
+                            disabled={isCreating}
+                          >
+                            {isCreating ? messages.creatingSession : messages.createSession}
+                          </button>
+                        </div>
+                      </form>
+                    )}
+
+                    {isExpanded && (
+                      <div className="node-sessions-list">
+                        {visibleSessions.length === 0 ? (
+                          <div className="sidebar-empty" style={{ paddingLeft: 18 }}>
+                            {messages.noRemoteSessions}
+                          </div>
+                        ) : (
+                          visibleSessions.map((sess) => {
+                            const isActive =
+                              activePage === "workbench" &&
+                              activeRemoteRef?.nodeId === node.nodeId &&
+                              activeRemoteRef?.sessionId === sess.id;
+                            const label = sess.customTitle || sess.title || sess.id;
+                            return (
+                              <button
+                                key={sess.id}
+                                type="button"
+                                className={`session-item remote-session-item ${isActive ? "active" : ""}`}
+                                onClick={() => onSelectRemoteSession(node.nodeId, sess.id)}
+                              >
+                                <div className="session-item-row1">
+                                  <span
+                                    className={`status-dot ${remoteStatusDotClass(sess)}`}
+                                  />
+                                  <span className="session-item-title">{label}</span>
+                                </div>
+                                <div className="session-item-row2">
+                                  <span style={{ display: "inline-flex", alignItems: "center", gap: 4, fontFamily: "var(--font-mono)", fontSize: 10 }}>
+                                    <Terminal size={10} />
+                                    <span>{sess.agentId ?? "acp"}</span>
+                                  </span>
+                                  <span style={{ fontFamily: "var(--font-mono)", fontSize: 10 }}>
+                                    {sess.hasPendingPermission ||
+                                    sess.status === "needs_permission" ||
+                                    sess.status === "needsPermission"
+                                      ? "approval"
+                                      : sess.status ?? "idle"}
+                                  </span>
+                                </div>
+                              </button>
+                            );
+                          })
+                        )}
+                      </div>
+                    )}
                   </div>
-                  <div className="session-item-row2">
-                    <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
-                      <Cpu size={11} />
-                      <span>{node.platform ?? "node"}</span>
-                    </span>
-                    <span style={{ fontFamily: "var(--font-mono)", fontSize: 10 }}>
-                      {node.sessions?.length ?? 0} sess
-                    </span>
-                  </div>
-                </div>
-              ))
+                );
+              })
             )}
           </div>
         </div>

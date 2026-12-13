@@ -5,6 +5,7 @@ import type {
   CloudSessionRecord,
   ExecutionTrack,
   HubNodeInfo,
+  RemoteSessionState,
   SessionTelemetry,
 } from "../api/types";
 import type { Messages } from "../i18n/messages";
@@ -12,6 +13,8 @@ import type { Messages } from "../i18n/messages";
 export interface ContextPanelProps {
   open: boolean;
   session: CloudSessionRecord | null;
+  remoteSession?: RemoteSessionState | null;
+  remoteNode?: HubNodeInfo | null;
   telemetry: SessionTelemetry | null;
   nodes: HubNodeInfo[];
   workerEnabled: boolean;
@@ -23,6 +26,8 @@ export interface ContextPanelProps {
 export function ContextPanel({
   open,
   session,
+  remoteSession = null,
+  remoteNode = null,
   telemetry,
   nodes,
   workerEnabled,
@@ -61,7 +66,78 @@ export function ContextPanel({
 
         <div className="context-body">
           {tab === "session" &&
-            (session ? (
+            (remoteSession ? (
+              <>
+                <div className="tonal-card">
+                  <div className="tonal-card-title">Remote C2C Session</div>
+                  <div className="kv-row">
+                    <span className="kv-key">Node</span>
+                    <span className="kv-val">{remoteNode?.name || remoteSession.nodeId}</span>
+                  </div>
+                  <div className="kv-row">
+                    <span className="kv-key">Status</span>
+                    <span className="pill accent mono">
+                      {remoteSession.header.status ?? "idle"}
+                    </span>
+                  </div>
+                  <div className="kv-row">
+                    <span className="kv-key">Sync Seq</span>
+                    <span className="kv-val">#{remoteSession.seq}</span>
+                  </div>
+                  {remoteSession.header.agentId && (
+                    <div className="kv-row">
+                      <span className="kv-key">Agent</span>
+                      <span className="kv-val">{remoteSession.header.agentId}</span>
+                    </div>
+                  )}
+                  {(remoteSession.header.currentModelLabel ||
+                    remoteSession.header.currentModelId) && (
+                    <div className="kv-row">
+                      <span className="kv-key">Model</span>
+                      <span className="kv-val">
+                        {remoteSession.header.currentModelLabel ??
+                          remoteSession.header.currentModelId}
+                      </span>
+                    </div>
+                  )}
+                  {remoteSession.header.workspacePath && (
+                    <div className="kv-row">
+                      <span className="kv-key">Workspace</span>
+                      <span
+                        className="kv-val"
+                        style={{
+                          maxWidth: 165,
+                          overflow: "hidden",
+                          textOverflow: "ellipsis",
+                          whiteSpace: "nowrap",
+                        }}
+                        title={remoteSession.header.workspacePath}
+                      >
+                        {remoteSession.header.workspacePath}
+                      </span>
+                    </div>
+                  )}
+                  <div className="kv-row">
+                    <span className="kv-key">Approvals</span>
+                    <span className="kv-val">{remoteSession.pendingApprovals.length}</span>
+                  </div>
+                </div>
+
+                {remoteSession.plan.length > 0 && (
+                  <div className="tonal-card">
+                    <div className="tonal-card-title">Active Plan</div>
+                    {remoteSession.plan.map((item, idx) => (
+                      <div key={idx} className="kv-row" style={{ alignItems: "flex-start" }}>
+                        <span style={{ fontSize: 12, color: "var(--text-primary)" }}>
+                          {item.content}
+                        </span>
+                        <span className="pill mono">{item.status}</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </>
+            ) : session ? (
               <>
                 <div className="tonal-card">
                   <div className="tonal-card-title">Execution Telemetry</div>
@@ -182,7 +258,14 @@ export function ContextPanel({
                     }}
                   >
                     <div className="kv-row">
-                      <span style={{ display: "inline-flex", alignItems: "center", gap: 6, fontWeight: 500 }}>
+                      <span
+                        style={{
+                          display: "inline-flex",
+                          alignItems: "center",
+                          gap: 6,
+                          fontWeight: 500,
+                        }}
+                      >
                         <Cpu size={13} />
                         {node.name || node.nodeId}
                       </span>
@@ -190,7 +273,9 @@ export function ContextPanel({
                     </div>
                     <div className="kv-row">
                       <span className="kv-key">{node.platform ?? "host"}</span>
-                      <span className="kv-val">{node.appVersion ?? "v1"}</span>
+                      <span className="kv-val">
+                        {node.sessions?.length ?? 0} sess · {node.appVersion ?? "v1"}
+                      </span>
                     </div>
                   </div>
                 ))
@@ -198,47 +283,76 @@ export function ContextPanel({
             </div>
           )}
 
-          {tab === "telemetry" && (
-            <>
+          {tab === "telemetry" &&
+            (remoteSession ? (
               <div className="tonal-card">
-                <div className="tonal-card-title">Token Usage</div>
+                <div className="tonal-card-title">Remote Telemetry</div>
                 <div className="kv-row">
-                  <span className="kv-key">Input tokens</span>
-                  <span className="kv-val">{telemetry?.totalInputTokens ?? 0}</span>
+                  <span className="kv-key">Entries</span>
+                  <span className="kv-val">{remoteSession.entries.length}</span>
                 </div>
                 <div className="kv-row">
-                  <span className="kv-key">Output tokens</span>
-                  <span className="kv-val">{telemetry?.totalOutputTokens ?? 0}</span>
+                  <span className="kv-key">Sync Seq</span>
+                  <span className="kv-val">#{remoteSession.seq}</span>
                 </div>
-                <div className="kv-row">
-                  <span className="kv-key">Transcript window</span>
-                  <span className="kv-val">{session?.transcript?.length ?? 0} / 40 msgs</span>
-                </div>
-              </div>
-
-              {telemetry && telemetry.groundingSources.length > 0 && (
-                <div className="tonal-card">
-                  <div className="tonal-card-title">
-                    <Globe size={11} style={{ marginRight: 4, verticalAlign: -1 }} />
-                    {messages.groundingSources}
+                {remoteSession.usage?.contextSize ? (
+                  <div className="kv-row">
+                    <span className="kv-key">Context</span>
+                    <span className="kv-val">
+                      {remoteSession.usage.contextUsed ?? 0} / {remoteSession.usage.contextSize}
+                    </span>
                   </div>
-                  {telemetry.groundingSources.map((src) => (
-                    <a
-                      key={src}
-                      href={src}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="grounding-link"
-                      style={{ maxWidth: "100%" }}
-                    >
-                      <ArrowUpRight size={11} />
-                      <span>{src.replace(/^https?:\/\//, "")}</span>
-                    </a>
-                  ))}
+                ) : null}
+                {remoteSession.usage?.lastTurnUsage?.totalTokens ? (
+                  <div className="kv-row">
+                    <span className="kv-key">Last Turn</span>
+                    <span className="kv-val">
+                      {remoteSession.usage.lastTurnUsage.totalTokens} tok
+                    </span>
+                  </div>
+                ) : null}
+              </div>
+            ) : (
+              <>
+                <div className="tonal-card">
+                  <div className="tonal-card-title">Token Usage</div>
+                  <div className="kv-row">
+                    <span className="kv-key">Input tokens</span>
+                    <span className="kv-val">{telemetry?.totalInputTokens ?? 0}</span>
+                  </div>
+                  <div className="kv-row">
+                    <span className="kv-key">Output tokens</span>
+                    <span className="kv-val">{telemetry?.totalOutputTokens ?? 0}</span>
+                  </div>
+                  <div className="kv-row">
+                    <span className="kv-key">Transcript window</span>
+                    <span className="kv-val">{session?.transcript?.length ?? 0} / 40 msgs</span>
+                  </div>
                 </div>
-              )}
-            </>
-          )}
+
+                {telemetry && telemetry.groundingSources.length > 0 && (
+                  <div className="tonal-card">
+                    <div className="tonal-card-title">
+                      <Globe size={11} style={{ marginRight: 4, verticalAlign: -1 }} />
+                      {messages.groundingSources}
+                    </div>
+                    {telemetry.groundingSources.map((src) => (
+                      <a
+                        key={src}
+                        href={src}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="grounding-link"
+                        style={{ maxWidth: "100%" }}
+                      >
+                        <ArrowUpRight size={11} />
+                        <span>{src.replace(/^https?:\/\//, "")}</span>
+                      </a>
+                    ))}
+                  </div>
+                )}
+              </>
+            ))}
         </div>
       </div>
     </aside>

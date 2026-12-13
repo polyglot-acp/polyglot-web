@@ -1,0 +1,624 @@
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { App } from "./App";
+import type { HubEnvelope } from "./api/types";
+
+class MockBrowserWebSocket {
+  static instances: MockBrowserWebSocket[] = [];
+  readonly url: string;
+  readyState = 0;
+  sent: string[] = [];
+  onopen: ((ev: Event) => void) | null = null;
+  onmessage: ((ev: MessageEvent) => void) | null = null;
+  onerror: ((ev: Event) => void) | null = null;
+  onclose: ((ev: CloseEvent) => void) | null = null;
+
+  constructor(url: string) {
+    this.url = url;
+    MockBrowserWebSocket.instances.push(this);
+  }
+
+  send(data: string): void {
+    this.sent.push(data);
+  }
+
+  close(): void {
+    this.readyState = 3;
+    this.onclose?.({} as CloseEvent);
+  }
+
+  emitOpen(): void {
+    this.readyState = 1;
+    this.onopen?.(new Event("open"));
+  }
+
+  emitFrame(env: Partial<HubEnvelope>): void {
+    const full = {
+      version: 1,
+      id: env.id ?? `srv_${Date.now()}`,
+      type: env.type ?? "ack",
+      timestamp: env.timestamp ?? new Date().toISOString(),
+      ...(env.nodeId ? { nodeId: env.nodeId } : {}),
+      ...(env.correlationId ? { correlationId: env.correlationId } : {}),
+      payload: env.payload ?? {},
+    };
+    this.onmessage?.({ data: JSON.stringify(full) } as MessageEvent);
+  }
+
+  parsedSent(): HubEnvelope[] {
+    return this.sent.map((raw) => JSON.parse(raw) as HubEnvelope);
+  }
+}
+
+describe("C2C Desktop WebSocket Remote Workbench", () => {
+  beforeEach(() => {
+    localStorage.clear();
+    MockBrowserWebSocket.instances = [];
+    document.documentElement.removeAttribute("data-theme");
+    document.documentElement.removeAttribute("data-accent");
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it("degrades gracefully on a pure-C2C Hub (404 on cloud-sessions & profiles) and syncs nodes via WS without HTTP polling", async () => {
+    let nodeFetchCount = 0;
+    let ticketFetchCount = 0;
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = (init?.method ?? "GET").toUpperCase();
+
+      if (url.endsWith("/v1/health")) {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            service: "polyglot-server",
+            version: "0.4.0-c2c",
+            protocolVersion: 1,
+            onlineNodes: 0,
+            storageDriver: "file",
+            vaultConfigured: false,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.endsWith("/v1/me")) {
+        return new Response(JSON.stringify({ ok: false, error: "Not Found" }), {
+          status: 404,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.endsWith("/v1/profiles") || url.endsWith("/v1/cloud-sessions")) {
+        return new Response(JSON.stringify({ ok: false, error: "Not Found" }), {
+          status: 404,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.endsWith("/v1/nodes")) {
+        nodeFetchCount += 1;
+        return new Response(JSON.stringify({ ok: true, nodes: [] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.endsWith("/v1/ws-ticket") && method === "POST") {
+        ticketFetchCount += 1;
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            ticket: "pgtkt_pure_c2c",
+            expiresAt: new Date(Date.now() + 30_000).toISOString(),
+            ttlSeconds: 30,
+          }),
+          { status: 201, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response(JSON.stringify({ ok: false, error: "Not Found" }), { status: 404 });
+    });
+
+    vi.stubGlobal("fetch", fetchMock);
+    vi.stubGlobal("WebSocket", MockBrowserWebSocket);
+
+    const setIntervalSpy = vi.spyOn(window, "setInterval");
+
+    localStorage.setItem(
+      "polyglot_web_connection_v1",
+      JSON.stringify({ hubUrl: "https://hub.example.com", token: "pgt_c2c", demoMode: false }),
+    );
+
+    const { container } = render(<App />);
+
+    await waitFor(() => {
+      expect(ticketFetchCount).toBe(1);
+      expect(MockBrowserWebSocket.instances).toHaveLength(1);
+    });
+
+    expect(MockBrowserWebSocket.instances[0].url).toBe(
+      "wss://hub.example.com/v1/ws?ticket=pgtkt_pure_c2c",
+    );
+
+    // Zero error banner despite 404 on /v1/cloud-sessions & /v1/profiles
+    expect(container.querySelector(".error-callout")).toBeNull();
+    expect(screen.getByText("Hub 已连接")).toBeInTheDocument();
+
+    // Zero periodic HTTP polling interval registered by the app
+    const appPollingIntervals = setIntervalSpy.mock.calls.filter(
+      ([, ms]) => typeof ms === "number" && ms >= 1000,
+    );
+    expect(appPollingIntervals).toHaveLength(0);
+    expect(nodeFetchCount).toBe(1);
+
+    // Realtime WS open + node.presence + node.inventory push
+    act(() => {
+      MockBrowserWebSocket.instances[0].emitOpen();
+      MockBrowserWebSocket.instances[0].emitFrame({
+        type: "node.presence",
+        payload: {
+          nodes: [
+            {
+              nodeId: "studio-pc",
+              name: "Studio Desktop",
+              kind: "desktop",
+              platform: "windows",
+              online: true,
+            },
+          ],
+        },
+      });
+      MockBrowserWebSocket.instances[0].emitFrame({
+        type: "node.inventory",
+        nodeId: "studio-pc",
+        payload: {
+          nodeId: "studio-pc",
+          agents: [{ id: "codex", name: "Codex CLI", installed: true }],
+          projects: [
+            {
+              id: "proj_1",
+              displayName: "acme-app",
+              rootPath: "/workspace/acme-app",
+            },
+          ],
+          sessions: [
+            {
+              id: "sess_live_1",
+              nodeId: "studio-pc",
+              title: "Refactor auth middleware",
+              agentId: "codex",
+              status: "idle",
+            },
+          ],
+        },
+      });
+    });
+
+    expect(await screen.findByText("Studio Desktop")).toBeInTheDocument();
+    expect(screen.getByText("WS 实时")).toBeInTheDocument();
+    expect(nodeFetchCount).toBe(1);
+  });
+
+  it("subscribes to a remote Desktop session, renders snapshot & deltas, sends prompt.send, cancels, and resolves approval.requested via approval.decide", async () => {
+    const now = new Date().toISOString();
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = (init?.method ?? "GET").toUpperCase();
+
+      if (url.endsWith("/v1/health")) {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            service: "polyglot-server",
+            version: "0.4.0",
+            protocolVersion: 1,
+            onlineNodes: 1,
+            storageDriver: "sqlite",
+            vaultConfigured: true,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.endsWith("/v1/me")) {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            vaultConfigured: true,
+            device: { id: "dev_web", userId: "usr_1", name: "Browser Deck", role: "client", createdAt: now },
+            user: {
+              id: "usr_1",
+              username: "operator",
+              displayName: "Operator",
+              roleId: "role_sa",
+              createdAt: now,
+              updatedAt: now,
+            },
+            role: {
+              id: "role_sa",
+              name: "Super Account",
+              baseTier: "SA",
+              isPreset: true,
+              permissions: ["system:manage"],
+              capabilityPolicy: {
+                allowShell: true,
+                allowFileWrite: true,
+                allowNetwork: true,
+                allowComputerUse: true,
+                monthlyBudgetCents: 0,
+              },
+              createdAt: now,
+              updatedAt: now,
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.endsWith("/v1/profiles")) {
+        return new Response(JSON.stringify({ ok: true, profiles: [] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.endsWith("/v1/cloud-sessions")) {
+        return new Response(JSON.stringify({ ok: true, sessions: [], providers: [] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.endsWith("/v1/nodes")) {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            nodes: [
+              {
+                nodeId: "node-desktop-1",
+                name: "Workstation Alpha",
+                kind: "desktop",
+                platform: "linux",
+                online: true,
+                agents: [{ id: "codex", name: "Codex CLI", installed: true }],
+                projects: [
+                  {
+                    id: "proj_alpha",
+                    displayName: "polyglot-web",
+                    rootPath: "/workspace/polyglot-web",
+                  },
+                ],
+                sessions: [
+                  {
+                    id: "sess_desk_42",
+                    nodeId: "node-desktop-1",
+                    title: "Fix WebSocket reconnect",
+                    agentId: "codex",
+                    status: "idle",
+                  },
+                ],
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.endsWith("/v1/ws-ticket") && method === "POST") {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            ticket: "pgtkt_workbench",
+            expiresAt: new Date(Date.now() + 30_000).toISOString(),
+            ttlSeconds: 30,
+          }),
+          { status: 201, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response(JSON.stringify({ ok: false, error: "Not Found" }), { status: 404 });
+    });
+
+    vi.stubGlobal("fetch", fetchMock);
+    vi.stubGlobal("WebSocket", MockBrowserWebSocket);
+
+    localStorage.setItem(
+      "polyglot_web_connection_v1",
+      JSON.stringify({ hubUrl: "http://localhost:8787", token: "pgt_live", demoMode: false }),
+    );
+
+    render(<App />);
+
+    await waitFor(() => {
+      expect(MockBrowserWebSocket.instances).toHaveLength(1);
+    });
+    const ws = MockBrowserWebSocket.instances[0];
+    act(() => {
+      ws.emitOpen();
+    });
+
+    // Click online Desktop node to expand remote sessions
+    const nodeButton = await screen.findByRole("button", {
+      name: /^Workstation Alpha/,
+    });
+    fireEvent.click(nodeButton);
+
+    const sessionButton = await screen.findByRole("button", { name: /Fix WebSocket reconnect/ });
+    fireEvent.click(sessionButton);
+
+    // Verify session.subscribe was sent over WS
+    const subFrame = ws.parsedSent().find((f) => f.type === "session.subscribe");
+    expect(subFrame).toBeDefined();
+    expect(subFrame?.payload).toMatchObject({
+      nodeId: "node-desktop-1",
+      sessionId: "sess_desk_42",
+    });
+
+    // Hub delivers session.snapshot with thought, tool_call, local_shell, and assistant_message
+    act(() => {
+      ws.emitFrame({
+        type: "session.snapshot",
+        nodeId: "node-desktop-1",
+        payload: {
+          header: {
+            id: "sess_desk_42",
+            nodeId: "node-desktop-1",
+            title: "Fix WebSocket reconnect",
+            workspacePath: "/workspace/polyglot-web",
+            agentId: "codex",
+            status: "idle",
+          },
+          seq: 2,
+          entries: [
+            {
+              type: "user_prompt",
+              id: "e_u1",
+              text: "Inspect hubSocket.ts reconnect timer",
+            },
+            {
+              type: "thought",
+              id: "e_th1",
+              startedAt: now,
+              completedAt: now,
+              text: "Checking backoff array and close cleanup.",
+            },
+            {
+              type: "tool_call",
+              id: "e_tc1",
+              toolCallId: "tc_1",
+              title: "Read src/api/hubSocket.ts",
+              kind: "read",
+              status: "completed",
+            },
+            {
+              type: "local_shell",
+              id: "e_sh1",
+              command: "npm test",
+              workingDirectory: "/workspace/polyglot-web",
+              stdout: "All tests green",
+              exitCode: 0,
+              isRunning: false,
+            },
+            {
+              type: "assistant_message",
+              id: "e_a1",
+              text: "Backoff is configured cleanly.",
+              isStreaming: false,
+            },
+          ],
+        },
+      });
+    });
+
+    expect(await screen.findByText("Inspect hubSocket.ts reconnect timer")).toBeInTheDocument();
+    expect(screen.getByText("Read src/api/hubSocket.ts")).toBeInTheDocument();
+    expect(screen.getByText("$ npm test")).toBeInTheDocument();
+    expect(screen.getByText("Backoff is configured cleanly.")).toBeInTheDocument();
+
+    // Send a prompt via Composer -> verifies prompt.send frame
+    const composer = screen.getByPlaceholderText(/Workstation Alpha/);
+    fireEvent.change(composer, { target: { value: "Run git status now" } });
+    fireEvent.keyDown(composer, { key: "Enter", code: "Enter" });
+
+    const promptFrame = ws.parsedSent().find((f) => f.type === "prompt.send");
+    expect(promptFrame).toBeDefined();
+    expect(promptFrame?.payload).toMatchObject({
+      nodeId: "node-desktop-1",
+      sessionId: "sess_desk_42",
+      prompt: "Run git status now",
+      senderDeviceName: "Browser Deck",
+    });
+    expect(typeof promptFrame?.payload.clientMessageId).toBe("string");
+
+    // Hub pushes session.delta streaming a new assistant reply + status running
+    act(() => {
+      ws.emitFrame({
+        type: "session.delta",
+        nodeId: "node-desktop-1",
+        payload: {
+          nodeId: "node-desktop-1",
+          sessionId: "sess_desk_42",
+          seq: 3,
+          ops: [
+            { op: "status_update", status: "running", activityState: "talking" },
+            {
+              op: "entry_append",
+              entry: {
+                type: "assistant_message",
+                id: "e_a2",
+                text: "Checking ",
+                isStreaming: true,
+              },
+            },
+          ],
+        },
+      });
+      ws.emitFrame({
+        type: "session.delta",
+        nodeId: "node-desktop-1",
+        payload: {
+          nodeId: "node-desktop-1",
+          sessionId: "sess_desk_42",
+          seq: 4,
+          ops: [
+            {
+              op: "text_delta",
+              entryId: "e_a2",
+              delta: "repository status...",
+            },
+          ],
+        },
+      });
+    });
+
+    expect(await screen.findByText("Checking repository status...")).toBeInTheDocument();
+
+    // Stop button sends prompt.cancel while running
+    fireEvent.click(screen.getByRole("button", { name: "停止" }));
+    const cancelFrame = ws.parsedSent().find((f) => f.type === "prompt.cancel");
+    expect(cancelFrame).toBeDefined();
+    expect(cancelFrame?.payload).toEqual({
+      nodeId: "node-desktop-1",
+      sessionId: "sess_desk_42",
+    });
+
+    // Hub pushes approval.requested -> renders interactive card -> click Allow Once -> sends approval.decide
+    act(() => {
+      ws.emitFrame({
+        type: "approval.requested",
+        nodeId: "node-desktop-1",
+        payload: {
+          approvalId: "appr_77",
+          nodeId: "node-desktop-1",
+          sessionId: "sess_desk_42",
+          kind: "permission",
+          permission: {
+            toolCallId: "tc_shell_77",
+            toolName: "run_shell",
+            title: "Execute git status",
+            commandPreview: "git status -sb",
+            options: [
+              { optionId: "allow_once", name: "Allow Once", kind: "allow_once" },
+              { optionId: "reject_once", name: "Reject", kind: "reject_once" },
+            ],
+          },
+        },
+      });
+    });
+
+    expect(await screen.findByText("Execute git status")).toBeInTheDocument();
+    expect(screen.getByText("git status -sb")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Allow Once" }));
+
+    const decideFrame = ws.parsedSent().find((f) => f.type === "approval.decide");
+    expect(decideFrame).toBeDefined();
+    expect(decideFrame?.payload).toEqual({
+      approvalId: "appr_77",
+      nodeId: "node-desktop-1",
+      sessionId: "sess_desk_42",
+      outcome: {
+        kind: "permission_selected",
+        optionId: "allow_once",
+      },
+    });
+
+    // Hub broadcasts approval.resolved -> card disappears
+    act(() => {
+      ws.emitFrame({
+        type: "approval.resolved",
+        nodeId: "node-desktop-1",
+        payload: {
+          approvalId: "appr_77",
+          nodeId: "node-desktop-1",
+          sessionId: "sess_desk_42",
+          outcome: { kind: "permission_selected", optionId: "allow_once" },
+        },
+      });
+    });
+
+    await waitFor(() => {
+      expect(screen.queryByText("Execute git status")).not.toBeInTheDocument();
+    });
+
+    // Click '+' on the node to create a new remote session via session.create RPC
+    const addBtn = screen.getByRole("button", {
+      name: /在此节点新建远程会话 \(Workstation Alpha\)/,
+    });
+    fireEvent.click(addBtn);
+
+    const titleInput = screen.getByPlaceholderText(/会话标题/);
+    fireEvent.change(titleInput, { target: { value: "Audit WS auth" } });
+    fireEvent.click(screen.getByRole("button", { name: "创建会话" }));
+
+    const createFrame = ws.parsedSent().find((f) => f.type === "session.create");
+    expect(createFrame).toBeDefined();
+    expect(createFrame?.payload).toMatchObject({
+      nodeId: "node-desktop-1",
+      projectId: "proj_alpha",
+      workspacePath: "/workspace/polyglot-web",
+      agentId: "codex",
+      title: "Audit WS auth",
+      select: false,
+    });
+
+    // Node replies with correlated ack returning the newly created session
+    act(() => {
+      ws.emitFrame({
+        type: "ack",
+        nodeId: "node-desktop-1",
+        correlationId: createFrame!.id,
+        payload: {
+          ok: true,
+          session: {
+            id: "sess_desk_new",
+            nodeId: "node-desktop-1",
+            title: "Audit WS auth",
+            workspacePath: "/workspace/polyglot-web",
+            agentId: "codex",
+            status: "idle",
+          },
+        },
+      });
+    });
+
+    await waitFor(() => {
+      const subNew = ws
+        .parsedSent()
+        .find(
+          (f) =>
+            f.type === "session.subscribe" && f.payload.sessionId === "sess_desk_new",
+        );
+      expect(subNew).toBeDefined();
+    });
+  });
+
+  it("lets Demo Mode users expand Home Desktop (C2C), preview a remote session, resolve approval, and send a remote prompt", async () => {
+    render(<App />);
+    fireEvent.click(screen.getByRole("button", { name: /本地预览模式/ }));
+
+    // Expand demo Home Desktop (C2C) node
+    fireEvent.click(screen.getByRole("button", { name: /^Home Desktop \(C2C\)/ }));
+    fireEvent.click(screen.getByRole("button", { name: /polyglot-server/ }));
+
+    // Simulated snapshot & approval card render immediately
+    expect(
+      await screen.findByText(/Run Hub WebSocket ticket unit tests/),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Run git status & diff summary")).toBeInTheDocument();
+
+    // Resolve demo approval card
+    fireEvent.click(screen.getByRole("button", { name: "Allow Once" }));
+    await waitFor(() => {
+      expect(screen.queryByText("Run git status & diff summary")).not.toBeInTheDocument();
+    });
+
+    // Send a prompt to the demo C2C remote session
+    const composer = screen.getByPlaceholderText(/Home Desktop \(C2C\)/);
+    fireEvent.change(composer, { target: { value: "Verify C2C delta stream" } });
+    fireEvent.keyDown(composer, { key: "Enter", code: "Enter" });
+
+    expect(await screen.findByText("Verify C2C delta stream")).toBeInTheDocument();
+    await waitFor(
+      () => {
+        expect(screen.getByText(/session\.delta/)).toBeInTheDocument();
+      },
+      { timeout: 3000 },
+    );
+  });
+});

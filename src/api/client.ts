@@ -12,6 +12,7 @@ import type {
   RoleRecord,
   TurnResult,
   UserRecord,
+  WSTicketResponse,
 } from "./types";
 
 export class ApiError extends Error {
@@ -100,8 +101,14 @@ export class PolyglotClient {
   }
 
   async listNodes(): Promise<HubNodeInfo[]> {
-    const res = await this.request<{ ok: boolean; nodes: HubNodeInfo[] }>("/v1/nodes");
+    const res = await this.request<{ ok: boolean; nodes: HubNodeInfo[] | null }>("/v1/nodes");
     return res.nodes ?? [];
+  }
+
+  async issueWSTicket(): Promise<WSTicketResponse> {
+    return this.request<WSTicketResponse>("/v1/ws-ticket", {
+      method: "POST",
+    });
   }
 
   async listCloudSessions(): Promise<{ sessions: CloudSessionRecord[]; providers: string[] }> {
