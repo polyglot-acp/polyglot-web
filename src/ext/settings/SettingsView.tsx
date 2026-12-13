@@ -1,13 +1,13 @@
 import { LogOut, Monitor, Moon, Sun } from "lucide-react";
 
-import type { ConnectionConfig, HealthResponse, MeResponse } from "../api/types";
-import type { Locale, Messages } from "../i18n/messages";
+import type { ConnectionConfig, HealthResponse, MeResponse } from "../../core/api/types";
+import type { Locale, Messages } from "../../core/i18n/messages";
 import {
   ACCENT_PRESETS,
   type AccentId,
   type ResolvedTheme,
   type ThemeMode,
-} from "../theme/presets";
+} from "../../core/theme/presets";
 
 export interface SettingsViewProps {
   themeMode: ThemeMode;

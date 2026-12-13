@@ -1,5 +1,6 @@
 import type {
   CapabilityPolicy,
+  ChatMessage,
   CloudSessionRecord,
   CredentialBindingView,
   DeviceView,
@@ -10,6 +11,7 @@ import type {
   ModePreference,
   ProfileRecord,
   RoleRecord,
+  TranscriptEntry,
   TurnResult,
   UserRecord,
   WSTicketResponse,
@@ -30,10 +32,53 @@ export interface StreamTurnCallbacks {
   onDone?: (result: TurnResult, session: CloudSessionRecord) => void;
 }
 
-function normalizeSession(s: CloudSessionRecord): CloudSessionRecord {
+function deriveTranscriptFromEntries(entries: TranscriptEntry[]): ChatMessage[] {
+  const out: ChatMessage[] = [];
+  for (const entry of entries) {
+    if (entry.type === "user_prompt") {
+      out.push({ role: "user", text: entry.text });
+    } else if (entry.type === "assistant_message") {
+      out.push({ role: "assistant", text: entry.text });
+    }
+  }
+  return out;
+}
+
+function synthesizeEntriesFromTranscript(s: CloudSessionRecord, transcript: ChatMessage[]): TranscriptEntry[] {
+  const fallbackTs = s.updatedAt || s.createdAt || new Date().toISOString();
+  return transcript.map((msg, idx): TranscriptEntry =>
+    msg.role === "user"
+      ? {
+          type: "user_prompt",
+          id: `${s.id}_u_${idx}`,
+          timestamp: fallbackTs,
+          text: msg.text,
+        }
+      : {
+          type: "assistant_message",
+          id: `${s.id}_a_${idx}`,
+          timestamp: fallbackTs,
+          text: msg.text,
+          isStreaming: false,
+          agentId: s.providerId,
+          modelId: s.model ?? null,
+        },
+  );
+}
+
+export function normalizeCloudSession(s: CloudSessionRecord): CloudSessionRecord {
+  const rawEntries = Array.isArray(s.entries) ? s.entries : null;
+  const rawTranscript = Array.isArray(s.transcript) ? s.transcript : [];
+  const entries =
+    rawEntries && (rawEntries.length > 0 || rawTranscript.length === 0)
+      ? rawEntries
+      : synthesizeEntriesFromTranscript(s, rawTranscript);
+  const transcript =
+    rawTranscript.length > 0 ? rawTranscript : deriveTranscriptFromEntries(entries);
   return {
     ...s,
-    transcript: Array.isArray(s.transcript) ? s.transcript : [],
+    entries,
+    transcript,
   };
 }
 
@@ -118,7 +163,7 @@ export class PolyglotClient {
       providers: string[] | null;
     }>("/v1/cloud-sessions");
     return {
-      sessions: (res.sessions ?? []).map(normalizeSession),
+      sessions: (res.sessions ?? []).map(normalizeCloudSession),
       providers: res.providers ?? [],
     };
   }
@@ -145,7 +190,24 @@ export class PolyglotClient {
         body: JSON.stringify(input),
       },
     );
-    return normalizeSession(res.session);
+    return normalizeCloudSession(res.session);
+  }
+
+  async renameCloudSession(sessionId: string, title: string): Promise<CloudSessionRecord> {
+    const res = await this.request<{ ok: boolean; session: CloudSessionRecord }>(
+      `/v1/cloud-sessions/${encodeURIComponent(sessionId)}`,
+      {
+        method: "PATCH",
+        body: JSON.stringify({ title }),
+      },
+    );
+    return normalizeCloudSession(res.session);
+  }
+
+  async deleteCloudSession(sessionId: string): Promise<void> {
+    await this.request(`/v1/cloud-sessions/${encodeURIComponent(sessionId)}`, {
+      method: "DELETE",
+    });
   }
 
   async switchCloudSessionTrack(
@@ -170,7 +232,7 @@ export class PolyglotClient {
         body: JSON.stringify(input),
       },
     );
-    return normalizeSession(res.session);
+    return normalizeCloudSession(res.session);
   }
 
   /**
@@ -219,7 +281,7 @@ export class PolyglotClient {
         result: TurnResult;
         session: CloudSessionRecord;
       };
-      const normalized = normalizeSession(data.session);
+      const normalized = normalizeCloudSession(data.session);
       callbacks.onDone?.(data.result, normalized);
       return { result: data.result, session: normalized };
     }
@@ -257,7 +319,7 @@ export class PolyglotClient {
             throw new ApiError(500, ev.error ?? "Direct stream error");
           } else if (ev.type === "done" && ev.result && ev.session) {
             finalResult = ev.result;
-            finalSession = normalizeSession(ev.session);
+            finalSession = normalizeCloudSession(ev.session);
             callbacks.onDone?.(ev.result, finalSession);
           }
         }

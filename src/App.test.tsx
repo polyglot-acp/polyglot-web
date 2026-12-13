@@ -357,4 +357,136 @@ describe("Polyglot Web Aerospace Shell", () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it("renders canonical SoT entries[] on cloud sessions and supports inline PATCH rename and DELETE", async () => {
+    const now = new Date().toISOString();
+    let renamedTitle = "";
+    let deletedSessionId = "";
+
+    const initialSession = {
+      id: "csess_sot_1",
+      userId: "usr_admin",
+      profileId: "prof_1",
+      title: "SQLite Durable Chat",
+      track: "direct",
+      modePreference: "auto",
+      providerId: "gemini",
+      model: "gemini-4-hydrogen",
+      enableGoogleSearch: true,
+      entries: [
+        {
+          type: "user_prompt",
+          id: "ent_u1",
+          timestamp: now,
+          text: "Verify canonical SoT rendering",
+        },
+        {
+          type: "assistant_message",
+          id: "ent_a1",
+          timestamp: now,
+          text: "Rendered via unified TranscriptEntryList!",
+          isStreaming: false,
+          agentId: "gemini",
+          modelId: "gemini-4-hydrogen",
+          turnDurationMs: 280,
+          turnUsage: { inputTokens: 12, outputTokens: 20, totalTokens: 32 },
+        },
+      ],
+      transcript: [],
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = (init?.method ?? "GET").toUpperCase();
+      if (url.endsWith("/v1/health")) {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            service: "polyglot-server",
+            version: "main-a30eb68",
+            protocolVersion: 1,
+            onlineNodes: 0,
+            storageDriver: "sqlite",
+            vaultConfigured: true,
+            directLLM: {
+              providers: ["gemini"],
+              defaultGeminiModel: "gemini-4-hydrogen",
+              persistent: true,
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.endsWith("/v1/me") || url.endsWith("/v1/profiles") || url.endsWith("/v1/nodes")) {
+        return new Response(JSON.stringify({ ok: true, profiles: [], nodes: [] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.endsWith("/v1/cloud-sessions") && method === "GET") {
+        return new Response(
+          JSON.stringify({ ok: true, sessions: [initialSession], providers: ["gemini"] }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.endsWith("/v1/cloud-sessions/csess_sot_1") && method === "PATCH") {
+        const body = JSON.parse(String(init?.body ?? "{}")) as { title?: string };
+        renamedTitle = body.title ?? "";
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            session: { ...initialSession, title: renamedTitle },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.endsWith("/v1/cloud-sessions/csess_sot_1") && method === "DELETE") {
+        deletedSessionId = "csess_sot_1";
+        return new Response(JSON.stringify({ ok: true, deleted: true, id: "csess_sot_1" }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response(JSON.stringify({ ok: false, error: "not found" }), { status: 404 });
+    });
+
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      localStorage.setItem(
+        "polyglot_web_connection_v1",
+        JSON.stringify({ hubUrl: "http://localhost:5173", token: "pgt_test", demoMode: false }),
+      );
+
+      render(<App />);
+      expect(await screen.findByText("SQLite 持久化")).toBeInTheDocument();
+
+      // Open the persisted cloud session and confirm SoT entries[] render with duration & tokens
+      fireEvent.click(await screen.findByText("SQLite Durable Chat"));
+      expect(await screen.findByText("Rendered via unified TranscriptEntryList!")).toBeInTheDocument();
+      expect(screen.getByText("280ms")).toBeInTheDocument();
+      expect(screen.getByText("32 tok")).toBeInTheDocument();
+
+      // Inline rename via PATCH /v1/cloud-sessions/csess_sot_1
+      fireEvent.click(screen.getByRole("button", { name: "重命名会话: SQLite Durable Chat" }));
+      const renameInput = screen.getByLabelText("重命名会话");
+      fireEvent.change(renameInput, { target: { value: "Pinned Architecture Notes" } });
+      fireEvent.submit(renameInput.closest("form")!);
+
+      await waitFor(() => {
+        expect(renamedTitle).toBe("Pinned Architecture Notes");
+        expect(screen.getAllByText("Pinned Architecture Notes").length).toBeGreaterThanOrEqual(1);
+      });
+
+      // Delete via DELETE /v1/cloud-sessions/csess_sot_1
+      fireEvent.click(screen.getByRole("button", { name: "删除会话: Pinned Architecture Notes" }));
+      await waitFor(() => {
+        expect(deletedSessionId).toBe("csess_sot_1");
+        expect(screen.getByText("暂无云端会话")).toBeInTheDocument();
+      });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });

@@ -1688,3 +1688,88 @@ details[open] > summary .disclosure-chevron {
     z-index: 30;
   }
 }
+
+
+/* ============================================================================
+ * Cloud Session Row Hover Actions & Inline Rename
+ * ============================================================================ */
+
+.session-item-wrap {
+  position: relative;
+  display: flex;
+  align-items: stretch;
+  border-radius: var(--radius-sm);
+}
+
+.session-item-wrap .session-item {
+  width: 100%;
+  padding-right: 48px;
+}
+
+.session-item-actions {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--dur-fast) var(--ease-out);
+}
+
+.session-item-wrap:hover .session-item-actions,
+.session-item-wrap:focus-within .session-item-actions,
+.session-item-wrap.active .session-item-actions {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.session-action-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: var(--radius-xs);
+  color: var(--text-muted);
+  background: transparent;
+}
+
+.session-action-btn:hover {
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+}
+
+.session-action-btn.danger:hover {
+  background: var(--status-danger-subtle);
+  color: var(--status-danger);
+}
+
+.session-item-editing {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 4px;
+  padding: 5px 6px;
+}
+
+.session-rename-input {
+  flex: 1;
+  min-width: 0;
+  height: 24px;
+  padding: 0 7px;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--accent-primary);
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  font-size: 12px;
+  outline: none;
+}
+
+.session-rename-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}

@@ -1,0 +1,448 @@
+import { useCallback, useMemo, useRef, useState } from "react";
+
+import type { PolyglotClient } from "../../core/api/client";
+import type {
+  CloudSessionRecord,
+  ConnectionConfig,
+  ExecutionTrack,
+  HubNodeInfo,
+  ModePreference,
+  ProfileRecord,
+  SessionTelemetry,
+  TranscriptEntry,
+} from "../../core/api/types";
+import type { Locale } from "../../core/i18n/messages";
+
+export interface UseCloudChatOptions {
+  client: PolyglotClient | null;
+  connection: ConnectionConfig | null;
+  profiles: ProfileRecord[];
+  nodes: HubNodeInfo[];
+  locale: Locale;
+  providerId: string;
+  model: string;
+  modePreference: ModePreference;
+  enableGoogleSearch: boolean;
+  onError: (message: string | null) => void;
+}
+
+export function useCloudChat({
+  client,
+  connection,
+  profiles,
+  nodes,
+  locale,
+  providerId,
+  model,
+  modePreference,
+  enableGoogleSearch,
+  onError,
+}: UseCloudChatOptions) {
+  const [sessions, setSessions] = useState<CloudSessionRecord[]>([]);
+  const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
+  const [telemetryBySession, setTelemetryBySession] = useState<
+    Record<string, SessionTelemetry>
+  >({});
+  const [streamingSessionId, setStreamingSessionId] = useState<string | null>(null);
+  const [streamingDraft, setStreamingDraft] = useState("");
+  const [switchingTrack, setSwitchingTrack] = useState(false);
+
+  const abortRef = useRef<AbortController | null>(null);
+
+  const activeSession = useMemo(
+    () => sessions.find((s) => s.id === activeSessionId) ?? null,
+    [sessions, activeSessionId],
+  );
+
+  const activeTelemetry = useMemo(
+    () => (activeSession ? telemetryBySession[activeSession.id] ?? null : null),
+    [activeSession, telemetryBySession],
+  );
+
+  const stopDirectTurn = useCallback(() => {
+    abortRef.current?.abort();
+    abortRef.current = null;
+    setStreamingSessionId(null);
+    setStreamingDraft("");
+  }, []);
+
+  const resetCloudChat = useCallback(() => {
+    abortRef.current?.abort();
+    abortRef.current = null;
+    setSessions([]);
+    setActiveSessionId(null);
+    setTelemetryBySession({});
+    setStreamingSessionId(null);
+    setStreamingDraft("");
+    setSwitchingTrack(false);
+  }, []);
+
+  const runDemoTurn = useCallback(
+    async (prompt: string) => {
+      const now = new Date().toISOString();
+      const userEntry: TranscriptEntry = {
+        type: "user_prompt",
+        id: `demo_cu_${Date.now().toString(36)}`,
+        timestamp: now,
+        text: prompt,
+      };
+      let sid = activeSessionId;
+      if (!sid) {
+        sid = `csess_demo_${Date.now()}`;
+        const newSess: CloudSessionRecord = {
+          id: sid,
+          userId: "usr_admin",
+          profileId: "prof_demo",
+          title: prompt.length > 42 ? `${prompt.slice(0, 42)}…` : prompt,
+          track: "direct",
+          modePreference,
+          routingReason: "auto_sandbox_free_api_key",
+          providerId,
+          model,
+          enableGoogleSearch,
+          entries: [userEntry],
+          transcript: [{ role: "user", text: prompt }],
+          createdAt: now,
+          updatedAt: now,
+        };
+        setSessions((prev) => [newSess, ...prev]);
+        setActiveSessionId(sid);
+      } else {
+        setSessions((prev) =>
+          prev.map((s) =>
+            s.id === sid
+              ? {
+                  ...s,
+                  entries: [...s.entries, userEntry],
+                  transcript: [...s.transcript, { role: "user", text: prompt }],
+                }
+              : s,
+          ),
+        );
+      }
+
+      setStreamingSessionId(sid);
+      setStreamingDraft("");
+
+      const reply =
+        locale === "zh"
+          ? `### Aerospace 直连流式预览（\`${model}\`）\n\n已通过 **Sandbox-Free Direct Track** 收到你的请求：\n\n> ${prompt}\n\n- **零冷启延迟**：纯 Go \`FROM scratch\` 控制面直接走官方 HTTPS SSE，无需拉起容器。\n- **无缝升级**：打开右侧 **Context Panel (\`⌘J\`)** 即可一键将本对话历史 \`session.hydrate\` 升级至隔离 Worker 或家中桌面 C2C 节点。\n\n\`\`\`ts\n// Example: streaming direct turn via PolyglotClient\nawait client.streamDirectTurn(sessionId, { prompt, enableGoogleSearch: true });\n\`\`\``
+          : `### Aerospace Direct Streaming Preview (\`${model}\`)\n\nReceived on the **Sandbox-Free Direct Track**:\n\n> ${prompt}\n\n- **Sub-second TTFT**: streamed directly from the \`FROM scratch\` Go Control Plane over official HTTPS SSE.\n- **Seamless Upgrade**: open the **Context Panel (\`⌘J\`)** to upgrade this transcript via \`session.hydrate\` to an isolated Worker or personal C2C Desktop Node.\n\n\`\`\`ts\nawait client.streamDirectTurn(sessionId, { prompt, enableGoogleSearch: true });\n\`\`\``;
+
+      const ac = new AbortController();
+      abortRef.current = ac;
+      let built = "";
+      const step = 18;
+      for (let i = 0; i < reply.length; i += step) {
+        if (ac.signal.aborted) break;
+        built += reply.slice(i, i + step);
+        setStreamingDraft(built);
+        await new Promise((r) => window.setTimeout(r, 12));
+      }
+
+      if (!ac.signal.aborted) {
+        const targetId = sid;
+        const doneAt = new Date().toISOString();
+        const assistantEntry: TranscriptEntry = {
+          type: "assistant_message",
+          id: `demo_ca_${Date.now().toString(36)}`,
+          timestamp: doneAt,
+          text: reply,
+          isStreaming: false,
+          agentId: providerId,
+          modelId: model,
+          turnDurationMs: 320,
+          turnUsage: { inputTokens: 148, outputTokens: 92, totalTokens: 240 },
+        };
+        setSessions((prev) =>
+          prev.map((s) =>
+            s.id === targetId
+              ? {
+                  ...s,
+                  entries: [...s.entries, assistantEntry],
+                  transcript: [...s.transcript, { role: "assistant", text: reply }],
+                  updatedAt: doneAt,
+                }
+              : s,
+          ),
+        );
+        setTelemetryBySession((prev) => {
+          const cur = prev[targetId] ?? {
+            totalInputTokens: 0,
+            totalOutputTokens: 0,
+            groundingSources: [],
+            trackEvents: [],
+          };
+          return {
+            ...prev,
+            [targetId]: {
+              ...cur,
+              totalInputTokens: cur.totalInputTokens + 148,
+              totalOutputTokens: cur.totalOutputTokens + 92,
+              groundingSources: enableGoogleSearch
+                ? ["https://ai.google.dev/gemini-api/docs"]
+                : cur.groundingSources,
+            },
+          };
+        });
+      }
+
+      abortRef.current = null;
+      setStreamingSessionId(null);
+      setStreamingDraft("");
+    },
+    [activeSessionId, enableGoogleSearch, locale, modePreference, model, providerId],
+  );
+
+  const submitDirectTurn = useCallback(
+    async (prompt: string) => {
+      if (!prompt || !connection || streamingSessionId) return;
+      onError(null);
+
+      if (connection.demoMode || !client) {
+        await runDemoTurn(prompt);
+        return;
+      }
+
+      let targetSession = activeSession;
+      try {
+        if (!targetSession) {
+          const title = prompt.length > 42 ? `${prompt.slice(0, 42)}…` : prompt;
+          targetSession = await client.createCloudSession({
+            profileId: profiles.find((p) => p.isDefault)?.id ?? profiles[0]?.id,
+            title,
+            mode: modePreference,
+            providerId,
+            model,
+            enableGoogleSearch,
+            targetNodeId: modePreference === "c2c" ? nodes[0]?.nodeId : undefined,
+          });
+          setSessions((prev) => [targetSession!, ...prev]);
+          setActiveSessionId(targetSession.id);
+        }
+
+        if (targetSession.track !== "direct") {
+          onError(
+            `Session is on ${targetSession.track} track. Switch back to direct track or continue on the attached node.`,
+          );
+          return;
+        }
+
+        // Optimistically render the user prompt immediately in both entries and transcript
+        const sid = targetSession.id;
+        const optimisticEntry: TranscriptEntry = {
+          type: "user_prompt",
+          id: `opt_u_${Date.now().toString(36)}`,
+          timestamp: new Date().toISOString(),
+          text: prompt,
+        };
+        setSessions((prev) =>
+          prev.map((s) =>
+            s.id === sid
+              ? {
+                  ...s,
+                  entries: [...s.entries, optimisticEntry],
+                  transcript: [...s.transcript, { role: "user", text: prompt }],
+                }
+              : s,
+          ),
+        );
+        setStreamingSessionId(sid);
+        setStreamingDraft("");
+
+        const ac = new AbortController();
+        abortRef.current = ac;
+
+        const { result, session } = await client.streamDirectTurn(
+          sid,
+          {
+            prompt,
+            model,
+            enableGoogleSearch,
+          },
+          {
+            onDelta(chunk) {
+              setStreamingDraft((prev) => prev + chunk);
+            },
+          },
+          ac.signal,
+        );
+
+        setSessions((prev) => prev.map((s) => (s.id === sid ? session : s)));
+        setTelemetryBySession((prev) => {
+          const cur = prev[sid] ?? {
+            totalInputTokens: 0,
+            totalOutputTokens: 0,
+            groundingSources: [],
+            trackEvents: [],
+          };
+          const mergedSources = Array.from(
+            new Set([...cur.groundingSources, ...(result.groundingSources ?? [])]),
+          );
+          return {
+            ...prev,
+            [sid]: {
+              ...cur,
+              lastUsage: result.usage,
+              totalInputTokens: cur.totalInputTokens + (result.usage?.inputTokens ?? 0),
+              totalOutputTokens: cur.totalOutputTokens + (result.usage?.outputTokens ?? 0),
+              groundingSources: mergedSources,
+            },
+          };
+        });
+      } catch (err) {
+        if (err instanceof DOMException && err.name === "AbortError") {
+          // User clicked Stop
+        } else {
+          onError(err instanceof Error ? err.message : "Failed to complete turn");
+        }
+      } finally {
+        abortRef.current = null;
+        setStreamingSessionId(null);
+        setStreamingDraft("");
+      }
+    },
+    [
+      activeSession,
+      client,
+      connection,
+      enableGoogleSearch,
+      modePreference,
+      model,
+      nodes,
+      onError,
+      profiles,
+      providerId,
+      runDemoTurn,
+      streamingSessionId,
+    ],
+  );
+
+  const renameSession = useCallback(
+    async (sessionId: string, nextTitle: string) => {
+      const trimmed = nextTitle.trim();
+      if (!trimmed || !connection) return;
+      onError(null);
+      try {
+        if (connection.demoMode || !client) {
+          const now = new Date().toISOString();
+          setSessions((prev) =>
+            prev.map((s) => (s.id === sessionId ? { ...s, title: trimmed, updatedAt: now } : s)),
+          );
+          return;
+        }
+        const updated = await client.renameCloudSession(sessionId, trimmed);
+        setSessions((prev) => prev.map((s) => (s.id === updated.id ? updated : s)));
+      } catch (err) {
+        onError(err instanceof Error ? err.message : "Failed to rename cloud session");
+      }
+    },
+    [client, connection, onError],
+  );
+
+  const deleteSession = useCallback(
+    async (sessionId: string) => {
+      if (!connection) return;
+      onError(null);
+      try {
+        if (!connection.demoMode && client) {
+          await client.deleteCloudSession(sessionId);
+        }
+        setSessions((prev) => prev.filter((s) => s.id !== sessionId));
+        setActiveSessionId((cur) => (cur === sessionId ? null : cur));
+        setTelemetryBySession((prev) => {
+          if (!(sessionId in prev)) return prev;
+          const next = { ...prev };
+          delete next[sessionId];
+          return next;
+        });
+      } catch (err) {
+        onError(err instanceof Error ? err.message : "Failed to delete cloud session");
+      }
+    },
+    [client, connection, onError],
+  );
+
+  const switchTrack = useCallback(
+    async (targetTrack: ExecutionTrack, nodeId?: string) => {
+      if (!activeSession || !connection) return;
+      onError(null);
+      setSwitchingTrack(true);
+      const prevTrack = activeSession.track;
+
+      try {
+        if (connection.demoMode || !client) {
+          setSessions((prev) =>
+            prev.map((s) =>
+              s.id === activeSession.id
+                ? {
+                    ...s,
+                    track: targetTrack,
+                    upgradedFrom: prevTrack,
+                    workerId: targetTrack === "worker" ? "wrk_demo_isolated" : undefined,
+                    nodeId:
+                      targetTrack === "c2c"
+                        ? nodeId ?? nodes[0]?.nodeId
+                        : targetTrack === "worker"
+                          ? "worker-demo-1"
+                          : undefined,
+                    hydrated: targetTrack !== "direct",
+                    updatedAt: new Date().toISOString(),
+                  }
+                : s,
+            ),
+          );
+        } else {
+          const updated = await client.switchCloudSessionTrack(activeSession.id, {
+            targetTrack,
+            targetNodeId: nodeId,
+            requirements: targetTrack === "worker" ? { needShell: true } : undefined,
+          });
+          setSessions((prev) => prev.map((s) => (s.id === updated.id ? updated : s)));
+        }
+
+        setTelemetryBySession((prev) => {
+          const cur = prev[activeSession.id] ?? {
+            totalInputTokens: 0,
+            totalOutputTokens: 0,
+            groundingSources: [],
+            trackEvents: [],
+          };
+          return {
+            ...prev,
+            [activeSession.id]: {
+              ...cur,
+              trackEvents: [
+                ...cur.trackEvents,
+                { from: prevTrack, to: targetTrack, at: new Date().toISOString() },
+              ],
+            },
+          };
+        });
+      } catch (err) {
+        onError(err instanceof Error ? err.message : "Failed to switch execution track");
+      } finally {
+        setSwitchingTrack(false);
+      }
+    },
+    [activeSession, client, connection, nodes, onError],
+  );
+
+  return {
+    sessions,
+    setSessions,
+    activeSessionId,
+    setActiveSessionId,
+    activeSession,
+    activeTelemetry,
+    streamingSessionId,
+    streamingDraft,
+    switchingTrack,
+    submitDirectTurn,
+    stopDirectTurn,
+    renameSession,
+    deleteSession,
+    switchTrack,
+    resetCloudChat,
+  };
+}

@@ -90,6 +90,9 @@ export interface Messages {
   wsLive: string;
   wsReconnecting: string;
   wsOffline: string;
+  renameSession: string;
+  deleteSession: string;
+  sqlitePersistent: string;
 }
 
 export const MESSAGES: Record<Locale, Messages> = {
@@ -183,6 +186,9 @@ export const MESSAGES: Record<Locale, Messages> = {
     wsLive: "WS 实时",
     wsReconnecting: "WS 重连中",
     wsOffline: "WS 离线",
+    renameSession: "重命名会话",
+    deleteSession: "删除会话",
+    sqlitePersistent: "SQLite 持久化",
   },
   en: {
     appName: "Polyglot",
@@ -274,5 +280,8 @@ export const MESSAGES: Record<Locale, Messages> = {
     wsLive: "WS Live",
     wsReconnecting: "WS Reconnecting",
     wsOffline: "WS Offline",
+    renameSession: "Rename session",
+    deleteSession: "Delete session",
+    sqlitePersistent: "SQLite Persistent",
   },
 };

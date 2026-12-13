@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { App } from "./App";
-import type { HubEnvelope } from "./api/types";
+import type { HubEnvelope } from "./core/api/types";
 
 class MockBrowserWebSocket {
   static instances: MockBrowserWebSocket[] = [];

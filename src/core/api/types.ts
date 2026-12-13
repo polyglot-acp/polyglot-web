@@ -23,6 +23,7 @@ export interface HealthResponse {
   directLLM?: {
     providers: string[];
     defaultGeminiModel: string;
+    persistent?: boolean;
   };
 }
 
@@ -539,6 +540,7 @@ export interface CloudSessionRecord {
   nodeId?: string;
   upgradedFrom?: string;
   hydrated?: boolean;
+  entries: TranscriptEntry[];
   transcript: ChatMessage[];
   createdAt: string;
   updatedAt: string;

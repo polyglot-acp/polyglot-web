@@ -9,7 +9,7 @@ import type {
   SessionDeltaPayload,
   ToolCallContent,
   TranscriptEntry,
-} from "./types";
+} from "../api/types";
 
 export function remoteSessionKey(nodeId: string, sessionId: string): string {
   return `${nodeId}::${sessionId}`;

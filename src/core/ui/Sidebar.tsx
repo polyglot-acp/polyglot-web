@@ -1,14 +1,18 @@
 import { useMemo, useState } from "react";
 import {
+  Check,
   ChevronDown,
   ChevronRight,
   Cpu,
   MessageSquare,
+  Pencil,
   Plus,
   Search,
   Settings,
   Shield,
   Terminal,
+  Trash2,
+  X,
 } from "lucide-react";
 
 import type {
@@ -41,6 +45,8 @@ export interface SidebarProps {
   onSelectPage: (page: ActivePage) => void;
   onNewSession: () => void;
   onSelectSession: (id: string) => void;
+  onRenameSession?: (id: string, title: string) => Promise<void> | void;
+  onDeleteSession?: (id: string) => Promise<void> | void;
   onSelectRemoteSession: (nodeId: string, sessionId: string) => void;
   onCreateRemoteSession: (
     nodeId: string,
@@ -128,10 +134,14 @@ export function Sidebar({
   onSelectPage,
   onNewSession,
   onSelectSession,
+  onRenameSession,
+  onDeleteSession,
   onSelectRemoteSession,
   onCreateRemoteSession,
 }: SidebarProps) {
   const [query, setQuery] = useState("");
+  const [editingSessionId, setEditingSessionId] = useState<string | null>(null);
+  const [editingTitle, setEditingTitle] = useState("");
   const [expandedNodeIds, setExpandedNodeIds] = useState<Record<string, boolean>>({});
   const [createNodeId, setCreateNodeId] = useState<string | null>(null);
   const [selectedWorkspaceKey, setSelectedWorkspaceKey] = useState("");
@@ -224,40 +234,128 @@ export function Sidebar({
                   activePage === "workbench" &&
                   activeRemoteRef === null &&
                   activeSessionId === sess.id;
-                return (
-                  <button
-                    key={sess.id}
-                    type="button"
-                    className={`session-item ${isActive ? "active" : ""}`}
-                    onClick={() => onSelectSession(sess.id)}
-                  >
-                    <div className="session-item-row1">
-                      <span
-                        className={`status-dot ${
-                          sess.track === "direct"
-                            ? "ok"
-                            : sess.track === "worker"
-                              ? "accent"
-                              : ""
-                        }`}
+                const isEditing = editingSessionId === sess.id;
+
+                if (isEditing) {
+                  return (
+                    <form
+                      key={sess.id}
+                      className={`session-item session-item-editing ${isActive ? "active" : ""}`}
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        const next = editingTitle.trim();
+                        if (next && onRenameSession) {
+                          void onRenameSession(sess.id, next);
+                        }
+                        setEditingSessionId(null);
+                      }}
+                    >
+                      <input
+                        type="text"
+                        className="session-rename-input"
+                        value={editingTitle}
+                        autoFocus
+                        maxLength={200}
+                        aria-label={messages.renameSession}
+                        onChange={(e) => setEditingTitle(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Escape") {
+                            e.preventDefault();
+                            setEditingSessionId(null);
+                          }
+                        }}
                       />
-                      <span className="session-item-title">{sess.title}</span>
-                    </div>
-                    <div className="session-item-row2">
-                      <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
+                      <div className="session-rename-actions">
+                        <button
+                          type="submit"
+                          className="session-action-btn"
+                          title={messages.save}
+                          aria-label={messages.save}
+                        >
+                          <Check size={12} />
+                        </button>
+                        <button
+                          type="button"
+                          className="session-action-btn"
+                          title={messages.cancel}
+                          aria-label={messages.cancel}
+                          onClick={() => setEditingSessionId(null)}
+                        >
+                          <X size={12} />
+                        </button>
+                      </div>
+                    </form>
+                  );
+                }
+
+                return (
+                  <div
+                    key={sess.id}
+                    className={`session-item-wrap ${isActive ? "active" : ""}`}
+                  >
+                    <button
+                      type="button"
+                      className={`session-item ${isActive ? "active" : ""}`}
+                      onClick={() => onSelectSession(sess.id)}
+                    >
+                      <div className="session-item-row1">
                         <span
-                          className="provider-dot"
-                          style={{ background: providerColor(sess.providerId) }}
+                          className={`status-dot ${
+                            sess.track === "direct"
+                              ? "ok"
+                              : sess.track === "worker"
+                                ? "accent"
+                                : ""
+                          }`}
                         />
-                        <span style={{ fontFamily: "var(--font-mono)", fontSize: 10.5 }}>
-                          {sess.track}
+                        <span className="session-item-title">{sess.title}</span>
+                      </div>
+                      <div className="session-item-row2">
+                        <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
+                          <span
+                            className="provider-dot"
+                            style={{ background: providerColor(sess.providerId) }}
+                          />
+                          <span style={{ fontFamily: "var(--font-mono)", fontSize: 10.5 }}>
+                            {sess.track}
+                          </span>
                         </span>
-                      </span>
-                      <span style={{ fontFamily: "var(--font-mono)", fontSize: 10 }}>
-                        {formatRelative(sess.updatedAt)}
-                      </span>
-                    </div>
-                  </button>
+                        <span style={{ fontFamily: "var(--font-mono)", fontSize: 10 }}>
+                          {formatRelative(sess.updatedAt)}
+                        </span>
+                      </div>
+                    </button>
+
+                    {(onRenameSession || onDeleteSession) && (
+                      <div className="session-item-actions">
+                        {onRenameSession && (
+                          <button
+                            type="button"
+                            className="session-action-btn"
+                            title={messages.renameSession}
+                            aria-label={`${messages.renameSession}: ${sess.title}`}
+                            onClick={() => {
+                              setEditingSessionId(sess.id);
+                              setEditingTitle(sess.title);
+                            }}
+                          >
+                            <Pencil size={11} />
+                          </button>
+                        )}
+                        {onDeleteSession && (
+                          <button
+                            type="button"
+                            className="session-action-btn danger"
+                            title={messages.deleteSession}
+                            aria-label={`${messages.deleteSession}: ${sess.title}`}
+                            onClick={() => void onDeleteSession(sess.id)}
+                          >
+                            <Trash2 size={11} />
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
                 );
               })
             )}

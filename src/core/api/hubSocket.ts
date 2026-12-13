@@ -1,5 +1,5 @@
 import { ApiError, type PolyglotClient } from "./client";
-import { remoteSessionKey } from "./remoteSessionState";
+import { remoteSessionKey } from "../c2c/remoteSessionState";
 import type {
   ApprovalOutcome,
   ApprovalResolvedPayload,

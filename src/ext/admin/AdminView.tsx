@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { KeyRound, Plus, ShieldCheck, Trash2, UserPlus } from "lucide-react";
 
-import type { PolyglotClient } from "../api/client";
+import type { PolyglotClient } from "../../core/api/client";
 import type {
   CredentialBindingView,
   DeviceView,
@@ -9,8 +9,8 @@ import type {
   ProfileRecord,
   RoleRecord,
   UserRecord,
-} from "../api/types";
-import type { Messages } from "../i18n/messages";
+} from "../../core/api/types";
+import type { Messages } from "../../core/i18n/messages";
 
 export interface AdminViewProps {
   client: PolyglotClient | null;
