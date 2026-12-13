@@ -19,7 +19,9 @@ describe("Polyglot Web Aerospace Shell", () => {
 
     fireEvent.click(screen.getByRole("button", { name: /本地预览模式/ }));
 
-    expect(screen.getByText("今天想一起做什么？")).toBeInTheDocument();
+    expect(
+      screen.getByRole("heading", { level: 1, name: /今天想一起\s*探索\s*什么？/ }),
+    ).toBeInTheDocument();
     expect(screen.getByLabelText("Context Panel")).toHaveClass("closed");
   });
 
@@ -45,7 +47,7 @@ describe("Polyglot Web Aerospace Shell", () => {
     // Streaming assistant response completes with fenced code block & copy button
     await waitFor(
       () => {
-        expect(screen.getByText(/Sandbox-Free Direct Track/)).toBeInTheDocument();
+        expect(screen.getByText(/Cloud Direct Track/)).toBeInTheDocument();
         expect(screen.getByRole("button", { name: "复制" })).toBeInTheDocument();
       },
       { timeout: 3000 },
@@ -67,10 +69,10 @@ describe("Polyglot Web Aerospace Shell", () => {
     render(<App />);
     fireEvent.click(screen.getByRole("button", { name: /本地预览模式/ }));
 
-    // Open Command Palette via Ctrl+K and switch to Flight Manual light theme
+    // Open Command Palette via Ctrl+K and switch to light theme
     fireEvent.keyDown(window, { key: "k", ctrlKey: true });
     const paletteInput = screen.getByPlaceholderText(/命令面板/);
-    fireEvent.change(paletteInput, { target: { value: "Flight Manual" } });
+    fireEvent.change(paletteInput, { target: { value: "Light Theme" } });
     fireEvent.keyDown(paletteInput, { key: "Enter" });
 
     expect(document.documentElement.getAttribute("data-theme")).toBe("light");

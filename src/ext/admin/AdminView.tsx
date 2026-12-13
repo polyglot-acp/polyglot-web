@@ -458,7 +458,7 @@ export function AdminView({
                     <tr>
                       <td colSpan={4} style={{ color: "var(--text-muted)" }}>
                         No provider credentials bound yet. Add an official Gemini API key below to
-                        enable sandbox-free Gemini 4 Hydrogen streaming.
+                        enable direct cloud streaming.
                       </td>
                     </tr>
                   ) : (
@@ -547,7 +547,7 @@ export function AdminView({
                       {
                         value: "api_key",
                         label: "api_key",
-                        description: "Sandbox-Free Direct + Worker",
+                        description: "Direct Cloud + Worker",
                       },
                       {
                         value: "remote_node",

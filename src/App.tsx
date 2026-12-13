@@ -36,7 +36,10 @@ import { ContextPanel } from "./core/ui/ContextPanel";
 import { CreateRemoteSessionModal } from "./core/ui/CreateRemoteSessionModal";
 import { HeroStage, type HeroRemoteDraftTarget } from "./core/ui/HeroStage";
 import { AERO_GENTLE, AERO_SNAPPY, AeroPresence } from "./core/ui/motionPresets";
+import { AerospaceAtmosphere } from "./core/ui/AerospaceAtmosphere";
 import { ProviderGlyph } from "./core/ui/ProviderGlyph";
+import { SupernovaCompassMark } from "./core/ui/SupernovaCompassMark";
+import { DEFAULT_ATMOSPHERE_PLUGIN_ID } from "./core/ui/atmosphere/registry";
 import { Sidebar, type ActivePage } from "./core/ui/Sidebar";
 import { CloudTranscriptView } from "./ext/chat/CloudTranscriptView";
 import { useCloudChat } from "./ext/chat/useCloudChat";
@@ -74,6 +77,7 @@ function loadStoredWidth(key: string, fallback: number, min: number, max: number
 interface SavedPrefs {
   themeMode: ThemeMode;
   accent: AccentId;
+  atmosphereId: string;
   locale: Locale;
 }
 
@@ -89,13 +93,19 @@ function loadPrefs(): SavedPrefs {
       return {
         themeMode: parsed.themeMode ?? "dark",
         accent: parsed.accent ?? "supernova",
+        atmosphereId: parsed.atmosphereId ?? DEFAULT_ATMOSPHERE_PLUGIN_ID,
         locale: parsed.locale ?? "zh",
       };
     }
   } catch {
     // ignore storage errors
   }
-  return { themeMode: "dark", accent: "supernova", locale: "zh" };
+  return {
+    themeMode: "dark",
+    accent: "supernova",
+    atmosphereId: DEFAULT_ATMOSPHERE_PLUGIN_ID,
+    locale: "zh",
+  };
 }
 
 function loadConnection(): ConnectionConfig | null {
@@ -124,6 +134,7 @@ export function App() {
   const initialPrefs = useMemo(loadPrefs, []);
   const [themeMode, setThemeMode] = useState<ThemeMode>(initialPrefs.themeMode);
   const [accent, setAccent] = useState<AccentId>(initialPrefs.accent);
+  const [atmosphereId, setAtmosphereId] = useState<string>(initialPrefs.atmosphereId);
   const [locale, setLocale] = useState<Locale>(initialPrefs.locale);
   const [resolvedTheme, setResolvedTheme] = useState<ResolvedTheme>(() =>
     applyThemeToDocument(initialPrefs.themeMode, initialPrefs.accent),
@@ -134,6 +145,26 @@ export function App() {
   const [sidebarOpen, setSidebarOpen] = useState<boolean>(() =>
     typeof window !== "undefined" ? window.innerWidth >= 900 : true,
   );
+  const wasCompactViewportRef = useRef<boolean>(
+    typeof window !== "undefined" ? window.innerWidth < 900 : false,
+  );
+
+  // Auto-collapse drawers when viewport shrinks below desktop breakpoint (900px)
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onResize = () => {
+      const compact = window.innerWidth < 900;
+      if (compact && !wasCompactViewportRef.current) {
+        setSidebarOpen(false);
+        setContextOpen(false);
+      } else if (!compact && wasCompactViewportRef.current) {
+        setSidebarOpen(true);
+      }
+      wasCompactViewportRef.current = compact;
+    };
+    window.addEventListener("resize", onResize, { passive: true });
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
   const [sidebarWidth, setSidebarWidth] = useState<number>(() =>
     loadStoredWidth(STORAGE_SIDEBAR_W, DEFAULT_SIDEBAR_W, MIN_SIDEBAR_W, MAX_SIDEBAR_W),
   );
@@ -159,6 +190,7 @@ export function App() {
   const [nodes, setNodes] = useState<HubNodeInfo[]>([]);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
   const [selectedHeroNodeId, setSelectedHeroNodeId] = useState<string | null>(null);
+  const [heroAmbientIdle, setHeroAmbientIdle] = useState(false);
   const [lightboxImage, setLightboxImage] = useState<{
     src: string;
     alt: string;
@@ -233,12 +265,12 @@ export function App() {
     try {
       localStorage.setItem(
         STORAGE_PREFS,
-        JSON.stringify({ themeMode, accent, locale } satisfies SavedPrefs),
+        JSON.stringify({ themeMode, accent, atmosphereId, locale } satisfies SavedPrefs),
       );
     } catch {
       // ignore
     }
-  }, [themeMode, accent, locale]);
+  }, [themeMode, accent, atmosphereId, locale]);
 
   useEffect(() => {
     if (themeMode !== "system" || !window.matchMedia) return;
@@ -698,8 +730,8 @@ export function App() {
         id: "theme-toggle",
         label:
           resolvedTheme === "dark"
-            ? "Switch to Light (Flight Manual)"
-            : "Switch to Dark (Deep Field)",
+            ? "Switch to Light Theme"
+            : "Switch to Dark Theme",
         run: () => setThemeMode(resolvedTheme === "dark" ? "light" : "dark"),
       },
       ...ACCENT_PRESETS.map((p) => ({
@@ -796,6 +828,9 @@ export function App() {
             {activePage === "workbench" && !c2c.activeRemoteSession && activeSession && (
               <ProviderGlyph agentId={activeSession.providerId} size={14} branded />
             )}
+            {activePage === "workbench" && !c2c.activeRemoteSession && !activeSession && (
+              <SupernovaCompassMark size={16} remoteMode={selectedHeroNodeId !== null} />
+            )}
             <span className="topbar-title">{topbarTitle}</span>
             {activePage === "workbench" && c2c.activeRemoteSession && (
               <span className="topbar-context-meta">
@@ -867,8 +902,18 @@ export function App() {
           messages={messages}
           onStartResize={handleStartSidebarResize}
           onResetWidth={handleResetSidebarWidth}
-          onSelectPage={(page) => setActivePage(page)}
-          onNewSession={handleNewSession}
+          onSelectPage={(page) => {
+            setActivePage(page);
+            if (typeof window !== "undefined" && window.innerWidth < 900) {
+              setSidebarOpen(false);
+            }
+          }}
+          onNewSession={() => {
+            handleNewSession();
+            if (typeof window !== "undefined" && window.innerWidth < 900) {
+              setSidebarOpen(false);
+            }
+          }}
           onSelectSession={(id) => {
             detachRemote();
             setActivePage("workbench");
@@ -879,10 +924,18 @@ export function App() {
               if (found.model) setModel(found.model);
               setEnableGoogleSearch(found.enableGoogleSearch);
             }
+            if (typeof window !== "undefined" && window.innerWidth < 900) {
+              setSidebarOpen(false);
+            }
           }}
           onRenameSession={cloudChat.renameSession}
           onDeleteSession={cloudChat.deleteSession}
-          onSelectRemoteSession={c2c.selectRemoteSession}
+          onSelectRemoteSession={(nodeId, sessionId) => {
+            c2c.selectRemoteSession(nodeId, sessionId);
+            if (typeof window !== "undefined" && window.innerWidth < 900) {
+              setSidebarOpen(false);
+            }
+          }}
           onOpenCreateRemote={(nodeId, opts) =>
             setCreateRemoteTarget({
               nodeId,
@@ -903,13 +956,22 @@ export function App() {
         )}
 
         <main className="main-stage">
+          <AerospaceAtmosphere
+            active={
+              activePage === "workbench" &&
+              !c2c.activeRemoteSession &&
+              !activeSession
+            }
+            remoteMode={selectedHeroNodeId !== null}
+            pluginId={atmosphereId}
+            ambientReveal={heroAmbientIdle}
+          />
           {connection.demoMode && (
             <div className="demo-banner">
-              <span>{messages.demoBanner}</span>
+              <span className="demo-banner-text">{messages.demoBanner}</span>
               <button
                 type="button"
-                className="btn-secondary"
-                style={{ height: 24, padding: "0 10px", fontSize: 11.5 }}
+                className="btn-secondary demo-banner-cta"
                 onClick={handleDisconnect}
               >
                 {messages.connectAction}
@@ -1122,6 +1184,9 @@ export function App() {
                 availableMentionSessions={availableMentionSessions}
                 onUniversalCommand={handleUniversalCommand}
                 starterPrompts={starterPrompts}
+                atmospherePluginId={atmosphereId}
+                hoistedAtmosphere
+                onAmbientIdleChange={setHeroAmbientIdle}
                 selectedHeroNodeId={selectedHeroNodeId}
                 onSelectHeroNodeId={setSelectedHeroNodeId}
                 onSubmitCloudPrompt={(payload) => void handleSubmitPrompt(payload)}
@@ -1181,6 +1246,7 @@ export function App() {
                   themeMode={themeMode}
                   resolvedTheme={resolvedTheme}
                   accent={accent}
+                  atmosphereId={atmosphereId}
                   locale={locale}
                   connection={connection}
                   health={health}
@@ -1188,6 +1254,7 @@ export function App() {
                   messages={messages}
                   onChangeTheme={setThemeMode}
                   onChangeAccent={setAccent}
+                  onChangeAtmosphere={setAtmosphereId}
                   onChangeLocale={setLocale}
                   onDisconnect={handleDisconnect}
                 />

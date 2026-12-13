@@ -1,9 +1,10 @@
 import { useState } from "react";
-import { KeyRound, Orbit, Radio, Sparkles } from "lucide-react";
+import { KeyRound, Radio, Sparkles } from "lucide-react";
 
 import { ApiError, PolyglotClient } from "../api/client";
 import type { ConnectionConfig } from "../api/types";
 import type { Locale, Messages } from "../i18n/messages";
+import { SupernovaCompassMark } from "./SupernovaCompassMark";
 
 export interface ConnectGateProps {
   initialHubUrl: string;
@@ -76,8 +77,8 @@ export function ConnectGate({
       <div className="gate-card">
         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
           <div className="pill accent mono">
-            <Orbit size={12} />
-            POLYGLOT · FLIGHT DECK
+            <SupernovaCompassMark size={14} />
+            POLYGLOT
           </div>
           <button type="button" className="icon-btn" onClick={onToggleLocale}>
             <span className="kbd-chip">{locale === "zh" ? "EN" : "中文"}</span>

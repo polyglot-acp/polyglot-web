@@ -1,9 +1,8 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { motion } from "motion/react";
 import {
   ChevronDown,
   Cloud,
-  Compass,
   FolderGit2,
   Loader2,
   Satellite,
@@ -22,10 +21,12 @@ import { AerospaceSelect, type AerospaceSelectOption } from "./AerospaceSelect";
 import { Composer, type ComposerSubmitPayload } from "./Composer";
 import type { UniversalCommandActionId } from "./composerCatalog";
 import type { SessionReferenceOption } from "./ComposerOverlays";
-import { AERO_ACCORDION, AERO_GENTLE, AERO_SPRING, AeroPresence } from "./motionPresets";
+import { AERO_ACCORDION, AERO_SPRING, AeroPresence } from "./motionPresets";
 import { ProviderGlyph } from "./ProviderGlyph";
 
 const MAX_INLINE_REMOTE_NODES = 3;
+const HERO_AMBIENT_IDLE_MS = 90_000;
+const HERO_HOVER_PEEK_DELAY_MS = 180;
 
 export interface HeroRemoteDraftTarget {
   nodeId: string;
@@ -57,6 +58,10 @@ export interface HeroStageProps {
   availableMentionSessions: SessionReferenceOption[];
   onUniversalCommand: (actionId: UniversalCommandActionId) => void;
   starterPrompts: string[];
+  atmospherePluginId?: string;
+  /** When true, HeroStage delegates backdrop rendering to a persistent parent host so enter/exit choreography never unmounts. */
+  hoistedAtmosphere?: boolean;
+  onAmbientIdleChange?: (idle: boolean) => void;
   selectedHeroNodeId: string | null;
   onSelectHeroNodeId: (nodeId: string | null) => void;
   onSubmitCloudPrompt: (payload: ComposerSubmitPayload) => void;
@@ -90,6 +95,9 @@ export function HeroStage({
   availableMentionSessions,
   onUniversalCommand,
   starterPrompts,
+  atmospherePluginId,
+  hoistedAtmosphere = false,
+  onAmbientIdleChange,
   selectedHeroNodeId,
   onSelectHeroNodeId,
   onSubmitCloudPrompt,
@@ -115,6 +123,62 @@ export function HeroStage({
   const [selectedProjectKey, setSelectedProjectKey] = useState<string>("");
   const [selectedRemoteAgentId, setSelectedRemoteAgentId] = useState<string>("");
   const [showAllNodesMenu, setShowAllNodesMenu] = useState(false);
+
+  // Ambient Observatory Mode: after 90s idle on an empty Hero screen, gently
+  // fade foreground UI to subtle translucency so the full star chart & orbits
+  // shine unobstructed. Pure mouse hover over the Hero temporarily brightens
+  // it (peek) and dims back when the pointer leaves, without resetting sleep;
+  // only explicit clicks/taps, keystrokes, wheel scroll, or typing wake it.
+  const [ambientIdle, setAmbientIdle] = useState(false);
+  const [heroHovered, setHeroHovered] = useState(false);
+  const [peekReturning, setPeekReturning] = useState(false);
+  const hoverPeekTimerRef = useRef<number | null>(null);
+  const canEnterAmbientIdle = !busy && !creatingRemote && composerText.trim().length === 0;
+
+  useEffect(() => {
+    return () => {
+      if (hoverPeekTimerRef.current !== null) {
+        window.clearTimeout(hoverPeekTimerRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!canEnterAmbientIdle) {
+      setAmbientIdle(false);
+      setPeekReturning(false);
+      return;
+    }
+    let timer = window.setTimeout(() => {
+      setPeekReturning(false);
+      setAmbientIdle(true);
+    }, HERO_AMBIENT_IDLE_MS);
+    const wake = () => {
+      setAmbientIdle(false);
+      setPeekReturning(false);
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        setPeekReturning(false);
+        setAmbientIdle(true);
+      }, HERO_AMBIENT_IDLE_MS);
+    };
+    window.addEventListener("keydown", wake, { passive: true });
+    window.addEventListener("pointerdown", wake, { passive: true });
+    window.addEventListener("wheel", wake, { passive: true });
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener("keydown", wake);
+      window.removeEventListener("pointerdown", wake);
+      window.removeEventListener("wheel", wake);
+    };
+  }, [canEnterAmbientIdle]);
+
+  const effectiveDimmed = ambientIdle && !heroHovered;
+
+  useEffect(() => {
+    onAmbientIdleChange?.(effectiveDimmed);
+    return () => onAmbientIdleChange?.(false);
+  }, [effectiveDimmed, onAmbientIdleChange]);
 
   const projectOptions = useMemo<
     Array<{ key: string; projectId?: string; workspacePath: string; label: string }>
@@ -252,31 +316,53 @@ export function HeroStage({
   }
 
   return (
-    <div className={`empty-state ${isRemoteMode ? "remote-uplink-mode" : ""}`}>
-      <AerospaceAtmosphere remoteMode={isRemoteMode} />
+    <div
+      className={`empty-state ${isRemoteMode ? "remote-uplink-mode" : ""} ${
+        effectiveDimmed ? "ambient-observatory" : ""
+      }`}
+    >
+      {!hoistedAtmosphere && (
+        <AerospaceAtmosphere
+          remoteMode={isRemoteMode}
+          pluginId={atmospherePluginId}
+          ambientReveal={effectiveDimmed}
+        />
+      )}
 
       <div className="empty-state-center">
         <motion.div
           className="empty-hero"
+          onPointerEnter={() => {
+            if (hoverPeekTimerRef.current !== null) {
+              window.clearTimeout(hoverPeekTimerRef.current);
+            }
+            if (!ambientIdle) {
+              setHeroHovered(true);
+              return;
+            }
+            // Dwell debounce: ignore rapid mouse sweeps passing across the Hero
+            hoverPeekTimerRef.current = window.setTimeout(() => {
+              hoverPeekTimerRef.current = null;
+              setHeroHovered(true);
+            }, HERO_HOVER_PEEK_DELAY_MS);
+          }}
+          onPointerLeave={() => {
+            if (hoverPeekTimerRef.current !== null) {
+              window.clearTimeout(hoverPeekTimerRef.current);
+              hoverPeekTimerRef.current = null;
+            }
+            if (ambientIdle && heroHovered) setPeekReturning(true);
+            setHeroHovered(false);
+          }}
           initial={{ opacity: 0, y: 10 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={AERO_GENTLE}
+          animate={{ opacity: effectiveDimmed ? 0.14 : 1, y: 0 }}
+          transition={
+            effectiveDimmed
+              ? { duration: peekReturning ? 0.85 : 2.4, ease: [0.22, 1, 0.36, 1] }
+              : { duration: 0.24, ease: [0.22, 1, 0.36, 1] }
+          }
         >
           <div className="hero-heading">
-            <div className="hero-compass-slot" aria-hidden="true">
-              <AeroPresence mode="popLayout" initial={false}>
-                <motion.div
-                  key={isRemoteMode ? "remote" : "cloud"}
-                  className={`hero-compass-mark ${isRemoteMode ? "remote" : ""}`}
-                  initial={{ opacity: 0, scale: 0.72, rotate: isRemoteMode ? -28 : 28 }}
-                  animate={{ opacity: 1, scale: 1, rotate: 0 }}
-                  exit={{ opacity: 0, scale: 0.72, rotate: isRemoteMode ? 24 : -24 }}
-                  transition={AERO_SPRING}
-                >
-                  {isRemoteMode ? <Satellite size={22} /> : <Compass size={22} />}
-                </motion.div>
-              </AeroPresence>
-            </div>
             <AeroPresence mode="wait" initial={false}>
               <motion.div
                 key={isRemoteMode ? `remote-${activeRemoteNode.nodeId}` : "cloud"}
@@ -289,20 +375,29 @@ export function HeroStage({
                 <h1>
                   {isRemoteMode ? (
                     <>
-                      {locale === "zh" ? "远程操控 " : "Control "}
+                      {locale === "zh" ? "远程连接 " : "Connected to "}
                       <span className="hero-title-accent remote">
                         {activeRemoteNode.name || activeRemoteNode.nodeId}
                       </span>
                     </>
+                  ) : locale === "zh" ? (
+                    <>
+                      今天想一起
+                      <span className="hero-title-accent">探索</span>
+                      什么？
+                    </>
                   ) : (
-                    messages.heroTitle
+                    <>
+                      What shall we{" "}
+                      <span className="hero-title-accent italic">chart</span> today?
+                    </>
                   )}
                 </h1>
                 <p>
                   {isRemoteMode
                     ? locale === "zh"
-                      ? "Deep Space 远控直达桌面工作区与本地 Agent，回车即建会话并开始执行。"
-                      : "Deep Space uplink straight to your desktop workspace and local ACP agents — press Enter to launch."
+                      ? "直接向远端工作区与本地 Agent 发起会话，回车即可开始。"
+                      : "Send a prompt directly to your remote workspace and local agents — press Enter to start."
                     : messages.heroSubtitle}
                 </p>
               </motion.div>
@@ -421,7 +516,7 @@ export function HeroStage({
                         <Satellite size={11.5} />
                       )}
                       <span>
-                        {locale === "zh" ? "Deep Space 远控" : "Deep Space Uplink"}
+                        {locale === "zh" ? "远程会话" : "Remote Session"}
                       </span>
                     </span>
 

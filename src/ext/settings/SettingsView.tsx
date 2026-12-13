@@ -8,11 +8,13 @@ import {
   type ResolvedTheme,
   type ThemeMode,
 } from "../../core/theme/presets";
+import { atmosphereRegistry } from "../../core/ui/atmosphere/registry";
 
 export interface SettingsViewProps {
   themeMode: ThemeMode;
   resolvedTheme: ResolvedTheme;
   accent: AccentId;
+  atmosphereId: string;
   locale: Locale;
   connection: ConnectionConfig;
   health: HealthResponse | null;
@@ -20,6 +22,7 @@ export interface SettingsViewProps {
   messages: Messages;
   onChangeTheme: (mode: ThemeMode) => void;
   onChangeAccent: (accent: AccentId) => void;
+  onChangeAtmosphere: (pluginId: string) => void;
   onChangeLocale: (locale: Locale) => void;
   onDisconnect: () => void;
 }
@@ -28,6 +31,7 @@ export function SettingsView({
   themeMode,
   resolvedTheme,
   accent,
+  atmosphereId,
   locale,
   connection,
   health,
@@ -35,15 +39,17 @@ export function SettingsView({
   messages,
   onChangeTheme,
   onChangeAccent,
+  onChangeAtmosphere,
   onChangeLocale,
   onDisconnect,
 }: SettingsViewProps) {
+  const atmospherePlugins = atmosphereRegistry.list();
   return (
     <div className="page-scroll">
       <div className="page-container">
         <div className="page-header">
           <h2>{messages.settings}</h2>
-          <span className="pill mono">Aerospace / Flight Manual v1.1</span>
+          <span className="pill mono">Polyglot Web</span>
         </div>
 
         <div className="tonal-card">
@@ -108,6 +114,37 @@ export function SettingsView({
                       }}
                     >
                       {preset.reference}
+                    </div>
+                  </div>
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="field">
+            <label>{messages.atmosphereBackdrop}</label>
+            <div className="accent-grid">
+              {atmospherePlugins.map((plugin) => (
+                <button
+                  key={plugin.id}
+                  type="button"
+                  className={`accent-tile ${atmosphereId === plugin.id ? "active" : ""}`}
+                  onClick={() => onChangeAtmosphere(plugin.id)}
+                >
+                  <div style={{ minWidth: 0 }}>
+                    <div style={{ fontSize: 12.5, fontWeight: 600 }}>
+                      {plugin.label[locale]}
+                    </div>
+                    <div
+                      style={{
+                        fontSize: 10.5,
+                        color: "var(--text-muted)",
+                        whiteSpace: "nowrap",
+                        overflow: "hidden",
+                        textOverflow: "ellipsis",
+                      }}
+                    >
+                      {plugin.description[locale]}
                     </div>
                   </div>
                 </button>

@@ -194,12 +194,12 @@ function getUniversalCommands(locale: Locale, isRemote: boolean): SlashCommandEn
       name: "theme",
       section: "universal",
       origin: "polyglotUniversal",
-      description: zh ? "快速切换深空 / 飞行手册主题" : "Toggle Deep Field / Flight Manual theme",
+      description: zh ? "快速切换深色 / 浅色主题" : "Toggle Dark / Light theme",
       badgeLabel: "Polyglot",
       universalActionId: "theme",
       footerHint: zh
-        ? "一键在深空（Dark）和飞行手册（Light）之间无缝切换。"
-        : "Instantly toggles between Deep Field (Dark) and Flight Manual (Light).",
+        ? "一键在深色与浅色外观之间无缝切换。"
+        : "Instantly toggles between Dark and Light appearance.",
       keywords: ["dark", "light", "appearance", "color"],
     },
   ];
