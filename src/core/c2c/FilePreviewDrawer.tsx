@@ -25,6 +25,7 @@ export interface FilePreviewDrawerProps {
   messages: Messages;
   onRefresh: () => void;
   onClose: () => void;
+  onOpenFile?: (path: string, line?: number) => void;
 }
 
 type PreviewTab = "rendered" | "raw" | "diff";
@@ -80,6 +81,7 @@ export function FilePreviewDrawer({
   messages,
   onRefresh,
   onClose,
+  onOpenFile,
 }: FilePreviewDrawerProps) {
   const [copied, setCopied] = useState(false);
   const [tab, setTab] = useState<PreviewTab>("raw");
@@ -137,6 +139,20 @@ export function FilePreviewDrawer({
   const imageMode = Boolean(file && file.exists && isImagePreview(file));
   const imageSrc = file && imageMode ? buildImageSrc(file) : null;
   const lines = typeof file?.text === "string" ? file.text.split("\n") : [];
+
+  function handleMarkdownOpenFile(targetPath: string, line?: number) {
+    if (!onOpenFile) return;
+    const trimmed = targetPath.trim();
+    const isAbs = trimmed.startsWith("/") || /^[A-Za-z]:[\\/]/.test(trimmed);
+    if (isAbs || !file?.resolvedPath) {
+      onOpenFile(trimmed, line);
+      return;
+    }
+    const normalizedBase = file.resolvedPath.replaceAll("\\", "/");
+    const slashIdx = normalizedBase.lastIndexOf("/");
+    const baseDir = slashIdx > 0 ? normalizedBase.slice(0, slashIdx) : "";
+    onOpenFile(baseDir ? `${baseDir}/${trimmed.replace(/^\.\//, "")}` : trimmed, line);
+  }
 
   async function handleCopy() {
     if (!file?.text) return;
@@ -276,6 +292,7 @@ export function FilePreviewDrawer({
                 content={file.text}
                 copyLabel={messages.copyCode}
                 copiedLabel={messages.copied}
+                onOpenFile={onOpenFile ? handleMarkdownOpenFile : undefined}
               />
             </div>
           ) : tab === "diff" && hasDiff && file ? (

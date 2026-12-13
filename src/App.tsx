@@ -842,6 +842,7 @@ export function App() {
         messages={messages}
         onRefresh={() => void c2c.refreshRemoteFile()}
         onClose={c2c.closeRemoteFile}
+        onOpenFile={(path, line) => void c2c.openRemoteFile(path, line)}
       />
     </div>
   );

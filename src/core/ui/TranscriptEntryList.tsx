@@ -393,6 +393,7 @@ export function TranscriptEntryList({
                   streaming={Boolean(entry.isStreaming)}
                   copyLabel={messages.copyCode}
                   copiedLabel={messages.copied}
+                  onOpenFile={onOpenFile}
                 />
               </div>
             );
