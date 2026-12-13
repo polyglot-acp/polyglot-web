@@ -1,10 +1,12 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
 import {
   MarkdownView,
   parseInlineCodeFilePath,
   parseLocalFileHref,
+  type InlineImageResult,
+  type RemoteImageResolver,
 } from "./MarkdownView";
 
 describe("MarkdownView local file link & inline path interception", () => {
@@ -92,15 +94,86 @@ describe("MarkdownView local file link & inline path interception", () => {
     fireEvent.click(screen.getByText("session.delta"));
     expect(onOpenFile).not.toHaveBeenCalled();
 
-    // 3. Relative Markdown image renders clickable chip instead of broken <img>
+    // 3. Relative Markdown image without remote resolver renders compact chip instead of broken <img>
     expect(container.querySelector("img")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Portrait" }));
-    expect(onOpenFile).toHaveBeenCalledWith("images/mascot-portrait.jpg", undefined);
+    fireEvent.click(screen.getByRole("button", { name: /Portrait/ }));
+    expect(onOpenFile).toHaveBeenCalledTimes(1);
+    expect(onOpenFile).toHaveBeenCalledWith("images/mascot-portrait.jpg");
 
     // 4. External link keeps https href and opens in new tab
     const extLink = screen.getByRole("link", { name: "External Docs" });
     expect(extLink.getAttribute("href")).toBe("https://example.com/guide");
     expect(extLink.getAttribute("target")).toBe("_blank");
     expect(extLink.getAttribute("rel")).toContain("noopener");
+  });
+
+  it("renders inline remote images via imageResolver, distinguishes missing files, and wraps tables", async () => {
+    const onOpenFile = vi.fn();
+    const cache = new Map<string, InlineImageResult>();
+    const validPath =
+      "C:\\Users\\dev\\.grok\\sessions\\C%3A%5CUsers%5Cdev%5CCode\\01a26834\\images\\portrait.jpg";
+    const missingPath = "images/portrait.jpg";
+
+    const load = vi.fn(async (path: string): Promise<InlineImageResult> => {
+      if (path === validPath) {
+        const res: InlineImageResult = {
+          exists: true,
+          src: "data:image/jpeg;base64,/9j/4AAQSkZJRg==",
+          resolvedPath: validPath,
+          byteSize: 527_965,
+          mimeType: "image/jpeg",
+        };
+        cache.set(path, res);
+        return res;
+      }
+      const miss: InlineImageResult = {
+        exists: false,
+        src: null,
+        error: `File not found on remote node: ${path}`,
+      };
+      cache.set(path, miss);
+      return miss;
+    });
+
+    const imageResolver: RemoteImageResolver = {
+      getCached: (p) => cache.get(p),
+      load,
+    };
+
+    const md = [
+      `![Broken Rel](${missingPath})`,
+      `![Mascot Portrait](${validPath})`,
+      `| Col A | Col B |\n| --- | --- |\n| 1 | 2 |`,
+    ].join("\n\n");
+
+    const { container } = render(
+      <MarkdownView
+        content={md}
+        onOpenFile={onOpenFile}
+        imageResolver={imageResolver}
+        imageLabels={{ inspect: "查看大图", notFound: "未找到", loading: "正在加载图片…" }}
+      />,
+    );
+
+    await waitFor(() => {
+      const img = container.querySelector("img.md-inline-image-img");
+      expect(img).not.toBeNull();
+      expect(img?.getAttribute("src")).toBe("data:image/jpeg;base64,/9j/4AAQSkZJRg==");
+    });
+
+    // Missing image renders distinct missing card with "未找到" badge + path
+    expect(screen.getByText("未找到")).toBeInTheDocument();
+    expect(screen.getByText("images/portrait.jpg")).toBeInTheDocument();
+
+    // Valid image card displays size meta and opens drawer once on click (no double fire)
+    expect(screen.getByText("515.6 KB")).toBeInTheDocument();
+    const imgCard = container.querySelector("button.md-inline-image-card");
+    expect(imgCard).not.toBeNull();
+    fireEvent.click(imgCard!);
+    expect(onOpenFile).toHaveBeenCalledTimes(1);
+    expect(onOpenFile).toHaveBeenCalledWith(validPath);
+
+    // Markdown table is wrapped in horizontal scroll container
+    expect(container.querySelector(".md-table-wrap table")).not.toBeNull();
   });
 });

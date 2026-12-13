@@ -1,5 +1,5 @@
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Moon, PanelLeft, PanelRight, Search, Sun } from "lucide-react";
+import { ArrowDown, Moon, PanelLeft, PanelRight, Search, Sun } from "lucide-react";
 
 import { ApiError, PolyglotClient } from "./core/api/client";
 import type {
@@ -160,7 +160,10 @@ export function App() {
   const [enableGoogleSearch, setEnableGoogleSearch] = useState(true);
 
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
+  const transcriptScrollRef = useRef<HTMLDivElement | null>(null);
   const transcriptEndRef = useRef<HTMLDivElement | null>(null);
+  const isNearBottomRef = useRef(true);
+  const [showJumpToBottom, setShowJumpToBottom] = useState(false);
 
   const messages = MESSAGES[locale];
 
@@ -278,10 +281,55 @@ export function App() {
     void refreshHubState();
   }, [refreshHubState]);
 
-  // Auto-scroll transcript as cloud SSE tokens or remote C2C deltas arrive
-  useEffect(() => {
+  const handleTranscriptScroll = useCallback(() => {
+    const el = transcriptScrollRef.current;
+    if (!el) return;
+    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    const near = distanceFromBottom <= 96;
+    isNearBottomRef.current = near;
+    setShowJumpToBottom(distanceFromBottom > 160);
+  }, []);
+
+  const scrollTranscriptToBottom = useCallback((smooth = true) => {
+    isNearBottomRef.current = true;
+    setShowJumpToBottom(false);
+    const el = transcriptScrollRef.current;
+    if (el) {
+      if (smooth && typeof el.scrollTo === "function") {
+        el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+      } else {
+        el.scrollTop = el.scrollHeight;
+      }
+      return;
+    }
     if (typeof transcriptEndRef.current?.scrollIntoView === "function") {
-      transcriptEndRef.current.scrollIntoView({ behavior: "smooth", block: "end" });
+      transcriptEndRef.current.scrollIntoView({
+        behavior: smooth ? "smooth" : "auto",
+        block: "end",
+      });
+    }
+  }, []);
+
+  // Re-arm auto-scroll cleanly when switching sessions
+  useEffect(() => {
+    isNearBottomRef.current = true;
+    setShowJumpToBottom(false);
+    const el = transcriptScrollRef.current;
+    if (el) {
+      el.scrollTop = el.scrollHeight;
+    }
+  }, [activeSession?.id, c2c.activeRemoteSession?.nodeId, c2c.activeRemoteSession?.sessionId]);
+
+  // Smart auto-scroll as cloud SSE tokens or remote C2C deltas arrive (never hijacks scroll-up)
+  useEffect(() => {
+    if (!isNearBottomRef.current) return;
+    const el = transcriptScrollRef.current;
+    if (el) {
+      el.scrollTop = el.scrollHeight;
+      return;
+    }
+    if (typeof transcriptEndRef.current?.scrollIntoView === "function") {
+      transcriptEndRef.current.scrollIntoView({ behavior: "auto", block: "end" });
     }
   }, [
     activeSession?.entries?.length,
@@ -729,7 +777,11 @@ export function App() {
           {activePage === "workbench" &&
             (c2c.activeRemoteSession ? (
               <>
-                <div className="transcript-scroll">
+                <div
+                  ref={transcriptScrollRef}
+                  className="transcript-scroll"
+                  onScroll={handleTranscriptScroll}
+                >
                   <div className="transcript-column">
                     <RemoteTranscriptView
                       session={c2c.activeRemoteSession}
@@ -740,12 +792,23 @@ export function App() {
                       messages={messages}
                       onDecideApproval={c2c.decideApproval}
                       onOpenFile={(path, line) => void c2c.openRemoteFile(path, line)}
+                      imageResolver={c2c.remoteImageResolver}
                     />
                     <div ref={transcriptEndRef} />
                   </div>
                 </div>
 
                 <div className="composer-dock">
+                  {showJumpToBottom && (
+                    <button
+                      type="button"
+                      className="jump-to-bottom-btn"
+                      onClick={() => scrollTranscriptToBottom(true)}
+                    >
+                      <ArrowDown size={13} />
+                      <span>{messages.jumpToLatest}</span>
+                    </button>
+                  )}
                   <Composer
                     value={composerText}
                     onChange={setComposerText}
@@ -779,7 +842,11 @@ export function App() {
               </>
             ) : activeSession ? (
               <>
-                <div className="transcript-scroll">
+                <div
+                  ref={transcriptScrollRef}
+                  className="transcript-scroll"
+                  onScroll={handleTranscriptScroll}
+                >
                   <div className="transcript-column">
                     <CloudTranscriptView
                       session={activeSession}
@@ -794,6 +861,16 @@ export function App() {
                 </div>
 
                 <div className="composer-dock">
+                  {showJumpToBottom && (
+                    <button
+                      type="button"
+                      className="jump-to-bottom-btn"
+                      onClick={() => scrollTranscriptToBottom(true)}
+                    >
+                      <ArrowDown size={13} />
+                      <span>{messages.jumpToLatest}</span>
+                    </button>
+                  )}
                   <Composer
                     value={composerText}
                     onChange={setComposerText}
@@ -982,6 +1059,8 @@ export function App() {
         onRefresh={() => void c2c.refreshRemoteFile()}
         onClose={c2c.closeRemoteFile}
         onOpenFile={(path, line) => void c2c.openRemoteFile(path, line)}
+        getCachedRemoteImage={c2c.getCachedRemoteImage}
+        loadRemoteImage={c2c.loadRemoteImage}
       />
     </div>
   );

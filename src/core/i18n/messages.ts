@@ -110,6 +110,16 @@ export interface Messages {
   refresh: string;
   openFileAction: string;
   notInstalled: string;
+  copyPath: string;
+  pathCopied: string;
+  copyMessage: string;
+  download: string;
+  zoomActual: string;
+  zoomFit: string;
+  inspectImage: string;
+  imageNotFound: string;
+  loadingImage: string;
+  jumpToLatest: string;
 }
 
 export const MESSAGES: Record<Locale, Messages> = {
@@ -223,6 +233,16 @@ export const MESSAGES: Record<Locale, Messages> = {
     refresh: "刷新",
     openFileAction: "打开",
     notInstalled: "未安装",
+    copyPath: "复制路径",
+    pathCopied: "已复制路径",
+    copyMessage: "复制回复",
+    download: "下载原图",
+    zoomActual: "1:1 原尺寸",
+    zoomFit: "适应窗口",
+    inspectImage: "查看大图",
+    imageNotFound: "未找到",
+    loadingImage: "正在加载图片…",
+    jumpToLatest: "回到底部",
   },
   en: {
     appName: "Polyglot",
@@ -334,5 +354,15 @@ export const MESSAGES: Record<Locale, Messages> = {
     refresh: "Refresh",
     openFileAction: "Open",
     notInstalled: "not installed",
+    copyPath: "Copy path",
+    pathCopied: "Path copied",
+    copyMessage: "Copy message",
+    download: "Download image",
+    zoomActual: "Actual size (1:1)",
+    zoomFit: "Fit to view",
+    inspectImage: "Inspect",
+    imageNotFound: "Not found",
+    loadingImage: "Loading image…",
+    jumpToLatest: "Jump to latest",
   },
 };

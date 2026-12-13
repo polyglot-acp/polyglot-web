@@ -1,8 +1,11 @@
+import { useState } from "react";
 import {
   AlertCircle,
+  Check,
   CheckCircle2,
   ChevronRight,
   Clock,
+  Copy,
   FileCode2,
   Sparkles,
   Terminal,
@@ -17,7 +20,8 @@ import type {
   TranscriptEntry,
 } from "../api/types";
 import type { Messages } from "../i18n/messages";
-import { MarkdownView } from "./MarkdownView";
+import { MarkdownView, type RemoteImageResolver } from "./MarkdownView";
+import { ProviderGlyph } from "./ProviderGlyph";
 
 export interface TranscriptEntryListProps {
   entries: TranscriptEntry[];
@@ -26,6 +30,7 @@ export interface TranscriptEntryListProps {
   trackLabel?: string;
   messages: Messages;
   onOpenFile?: (path: string, line?: number) => void;
+  imageResolver?: RemoteImageResolver;
 }
 
 export function formatDurationMs(ms?: number | null): string | null {
@@ -285,6 +290,41 @@ function LocalShellCard({ entry }: { entry: LocalShellEntry }) {
   );
 }
 
+function CopyMessageButton({
+  text,
+  copyLabel,
+  copiedLabel,
+}: {
+  text: string;
+  copyLabel: string;
+  copiedLabel: string;
+}) {
+  const [copied, setCopied] = useState(false);
+
+  async function handleCopy() {
+    if (!text.trim()) return;
+    try {
+      await navigator.clipboard?.writeText(text);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1400);
+    } catch {
+      // ignore clipboard errors in restricted contexts
+    }
+  }
+
+  return (
+    <button
+      type="button"
+      className={`turn-copy-btn ${copied ? "copied" : ""}`}
+      title={copied ? copiedLabel : copyLabel}
+      aria-label={copied ? copiedLabel : copyLabel}
+      onClick={() => void handleCopy()}
+    >
+      {copied ? <Check size={11.5} className="icon-status-ok" /> : <Copy size={11.5} />}
+    </button>
+  );
+}
+
 /**
  * Unified canonical renderer for all 6 hub-protocol-v1.schema.json TranscriptEntry
  * variants, shared identically by Core C2C Desktop sessions and ext/chat Cloud sessions.
@@ -296,6 +336,7 @@ export function TranscriptEntryList({
   trackLabel = "c2c",
   messages,
   onOpenFile,
+  imageResolver,
 }: TranscriptEntryListProps) {
   return (
     <>
@@ -362,11 +403,13 @@ export function TranscriptEntryList({
           case "assistant_message": {
             const dur = formatDurationMs(entry.turnDurationMs);
             const tokens = entry.turnUsage?.totalTokens;
+            const agentDisplay = entry.agentId || fallbackAgentId || "agent";
             const modelDisplay = entry.modelLabel || entry.modelId || fallbackModel;
             return (
               <div key={entry.id} className="turn-assistant">
                 <div className="turn-meta">
-                  <span>{entry.agentId || fallbackAgentId || "agent"}</span>
+                  <ProviderGlyph agentId={agentDisplay} size={11.5} branded />
+                  <span>{agentDisplay}</span>
                   {modelDisplay && (
                     <>
                       <span>·</span>
@@ -387,13 +430,26 @@ export function TranscriptEntryList({
                       <span>{tokens} tok</span>
                     </>
                   )}
+                  {!entry.isStreaming && entry.text?.trim() && (
+                    <CopyMessageButton
+                      text={entry.text}
+                      copyLabel={messages.copyMessage}
+                      copiedLabel={messages.copied}
+                    />
+                  )}
                 </div>
                 <MarkdownView
                   content={entry.text || " "}
                   streaming={Boolean(entry.isStreaming)}
                   copyLabel={messages.copyCode}
                   copiedLabel={messages.copied}
+                  imageLabels={{
+                    inspect: messages.inspectImage,
+                    notFound: messages.imageNotFound,
+                    loading: messages.loadingImage,
+                  }}
                   onOpenFile={onOpenFile}
+                  imageResolver={imageResolver}
                 />
               </div>
             );

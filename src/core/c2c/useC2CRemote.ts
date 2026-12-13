@@ -20,20 +20,41 @@ import {
 } from "../demo/fixtures";
 import type { Locale } from "../i18n/messages";
 import type { CreateRemoteSessionFormInput } from "../ui/Sidebar";
+import type { InlineImageResult, RemoteImageResolver } from "../ui/MarkdownView";
 import {
   applyApprovalRequested,
   applyApprovalResolved,
   applyNodeInventory,
   applySessionDelta,
   applySessionSnapshot,
+  buildPreviewImageSrc,
   createInitialRemoteSessionState,
   extractHeaderConfigSummary,
+  isPreviewableImageFile,
   mergeNodeInventoryIntoSessionState,
   mergeNodePresence,
   normalizeConfigOptions,
   remoteSessionKey,
   upsertNodeSessionHeader,
 } from "./remoteSessionState";
+
+const MAX_REMOTE_ASSET_CACHE = 64;
+
+function remoteAssetCacheKey(nodeId: string, path: string, workspacePath?: string): string {
+  return `${nodeId}::${workspacePath ?? ""}::${path.trim()}`;
+}
+
+function toInlineImageResult(file: RemoteFileReadResult): InlineImageResult {
+  const src = isPreviewableImageFile(file) ? buildPreviewImageSrc(file) : null;
+  return {
+    exists: Boolean(file.exists && src),
+    src,
+    resolvedPath: file.resolvedPath,
+    byteSize: file.byteSize ?? null,
+    mimeType: file.mimeType ?? null,
+    error: file.error ?? null,
+  };
+}
 
 export interface RemoteFilePreviewRequest {
   nodeId: string;
@@ -80,6 +101,8 @@ export function useC2CRemote({
 
   const demoRemoteAbortRef = useRef<AbortController | null>(null);
   const previewReqSeqRef = useRef(0);
+  const assetCacheRef = useRef<Map<string, InlineImageResult>>(new Map());
+  const assetInflightRef = useRef<Map<string, Promise<InlineImageResult | null>>>(new Map());
   const hubSocketRef = useRef<HubSocket | null>(null);
   const activeRemoteRefCurrent = useRef<RemoteSessionRef | null>(null);
   const remoteSessionsRef = useRef<Record<string, RemoteSessionState>>({});
@@ -352,6 +375,8 @@ export function useC2CRemote({
     setPreviewRequest(null);
     setPreviewFile(null);
     setPreviewError(null);
+    assetCacheRef.current.clear();
+    assetInflightRef.current.clear();
   }, []);
 
   const resetRemote = useCallback(() => {
@@ -368,6 +393,8 @@ export function useC2CRemote({
     setPreviewRequest(null);
     setPreviewFile(null);
     setPreviewError(null);
+    assetCacheRef.current.clear();
+    assetInflightRef.current.clear();
   }, []);
 
   const selectRemoteSession = useCallback(
@@ -919,6 +946,10 @@ export function useC2CRemote({
           path: req.path,
           workspacePath: req.workspacePath,
         });
+        if (isPreviewableImageFile(file) || !file.exists) {
+          const cacheKey = remoteAssetCacheKey(req.nodeId, req.path, req.workspacePath);
+          assetCacheRef.current.set(cacheKey, toInlineImageResult(file));
+        }
         if (previewReqSeqRef.current === reqId) {
           setPreviewFile(file);
           setPreviewError(file.error ?? null);
@@ -936,6 +967,110 @@ export function useC2CRemote({
     },
     [connection],
   );
+
+  // Clear negative/failed image cache entries whenever the Hub WebSocket reconnects
+  // so images that failed while disconnected recover automatically.
+  useEffect(() => {
+    if (wsStatus !== "connected") return;
+    for (const [k, v] of assetCacheRef.current.entries()) {
+      if (!v.exists) {
+        assetCacheRef.current.delete(k);
+      }
+    }
+  }, [wsStatus]);
+
+  const getCachedRemoteImage = useCallback(
+    (path: string, workspacePathOverride?: string): InlineImageResult | undefined => {
+      const target = activeRemoteRefCurrent.current;
+      const trimmed = path.trim();
+      if (!target || !trimmed) return undefined;
+      const key = remoteSessionKey(target.nodeId, target.sessionId);
+      const ws = workspacePathOverride ?? remoteSessionsRef.current[key]?.header.workspacePath;
+      return assetCacheRef.current.get(remoteAssetCacheKey(target.nodeId, trimmed, ws));
+    },
+    [],
+  );
+
+  const loadRemoteImage = useCallback(
+    async (path: string, workspacePathOverride?: string): Promise<InlineImageResult | null> => {
+      const target = activeRemoteRefCurrent.current;
+      const trimmed = path.trim();
+      if (!target || !trimmed || !connection) return null;
+      const sessKey = remoteSessionKey(target.nodeId, target.sessionId);
+      const ws = workspacePathOverride ?? remoteSessionsRef.current[sessKey]?.header.workspacePath;
+      const cacheKey = remoteAssetCacheKey(target.nodeId, trimmed, ws);
+
+      const cached = assetCacheRef.current.get(cacheKey);
+      if (cached !== undefined) {
+        return cached;
+      }
+
+      const inflight = assetInflightRef.current.get(cacheKey);
+      if (inflight) {
+        return inflight;
+      }
+
+      const promise = (async (): Promise<InlineImageResult | null> => {
+        try {
+          if (connection.demoMode) {
+            const demoFile = buildDemoRemoteFileReadResult(trimmed, ws);
+            const result = toInlineImageResult(demoFile);
+            assetCacheRef.current.set(cacheKey, result);
+            return result;
+          }
+          const socket = hubSocketRef.current;
+          if (!socket) {
+            return { exists: false, src: null, error: "Hub WebSocket is not connected." };
+          }
+          const file = await socket.readNodeFile({
+            nodeId: target.nodeId,
+            path: trimmed,
+            workspacePath: ws,
+          });
+          const result = toInlineImageResult(file);
+          if (assetCacheRef.current.size >= MAX_REMOTE_ASSET_CACHE) {
+            const oldestKey = assetCacheRef.current.keys().next().value;
+            if (oldestKey !== undefined) {
+              assetCacheRef.current.delete(oldestKey);
+            }
+          }
+          assetCacheRef.current.set(cacheKey, result);
+          return result;
+        } catch (err) {
+          return {
+            exists: false,
+            src: null,
+            error: err instanceof Error ? err.message : "Failed to load remote image",
+          };
+        } finally {
+          assetInflightRef.current.delete(cacheKey);
+        }
+      })();
+
+      assetInflightRef.current.set(cacheKey, promise);
+      return promise;
+    },
+    [connection],
+  );
+
+  const activeRemoteNodeId = activeRemoteRef?.nodeId ?? null;
+  const activeRemoteWorkspace = activeRemoteSession?.header.workspacePath ?? null;
+  const wsConnectedFlag = Boolean(connection?.demoMode) || wsStatus === "connected";
+
+  const remoteImageResolver = useMemo<RemoteImageResolver | undefined>(() => {
+    if (!activeRemoteNodeId || !connection) return undefined;
+    return {
+      getCached: (path: string) => getCachedRemoteImage(path, activeRemoteWorkspace ?? undefined),
+      load: (path: string) => loadRemoteImage(path, activeRemoteWorkspace ?? undefined),
+    };
+  }, [
+    activeRemoteNodeId,
+    activeRemoteWorkspace,
+    connection,
+    wsConnectedFlag,
+    getCachedRemoteImage,
+    loadRemoteImage,
+  ]);
 
   const openRemoteFile = useCallback(
     async (path: string, line?: number) => {
@@ -956,6 +1091,13 @@ export function useC2CRemote({
 
   const refreshRemoteFile = useCallback(async () => {
     if (!previewRequest) return;
+    assetCacheRef.current.delete(
+      remoteAssetCacheKey(
+        previewRequest.nodeId,
+        previewRequest.path,
+        previewRequest.workspacePath,
+      ),
+    );
     await loadRemoteFile(previewRequest);
   }, [loadRemoteFile, previewRequest]);
 
@@ -981,6 +1123,9 @@ export function useC2CRemote({
     previewLoading,
     previewFile,
     previewError,
+    remoteImageResolver,
+    getCachedRemoteImage,
+    loadRemoteImage,
     selectRemoteSession,
     createRemoteSession,
     sendRemotePrompt,

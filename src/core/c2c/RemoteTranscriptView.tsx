@@ -9,6 +9,7 @@ import type {
   RemoteSessionState,
 } from "../api/types";
 import type { Messages } from "../i18n/messages";
+import type { RemoteImageResolver } from "../ui/MarkdownView";
 import { TranscriptEntryList, pathBasename } from "../ui/TranscriptEntryList";
 
 export interface RemoteTranscriptViewProps {
@@ -20,6 +21,7 @@ export interface RemoteTranscriptViewProps {
   messages: Messages;
   onDecideApproval: (approval: RemoteApprovalRequest, outcome: ApprovalOutcome) => void;
   onOpenFile?: (path: string, line?: number) => void;
+  imageResolver?: RemoteImageResolver;
 }
 
 function ApprovalCard({
@@ -241,6 +243,7 @@ export function RemoteTranscriptView({
   messages,
   onDecideApproval,
   onOpenFile,
+  imageResolver,
 }: RemoteTranscriptViewProps) {
   const [quickOpenVisible, setQuickOpenVisible] = useState(false);
   const [quickPath, setQuickPath] = useState("");
@@ -324,6 +327,11 @@ export function RemoteTranscriptView({
             className="quick-file-input"
             value={quickPath}
             onChange={(e) => setQuickPath(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Escape") {
+                setQuickOpenVisible(false);
+              }
+            }}
             placeholder={messages.previewFilePlaceholder}
             aria-label={messages.previewFilePlaceholder}
             autoFocus
@@ -367,6 +375,7 @@ export function RemoteTranscriptView({
           trackLabel="c2c"
           messages={messages}
           onOpenFile={onOpenFile}
+          imageResolver={imageResolver}
         />
       )}
 

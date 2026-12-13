@@ -5,6 +5,7 @@ import type {
   RemoteApprovalRequest,
   RemoteConfigOption,
   RemoteConfigOptionChoice,
+  RemoteFileReadResult,
   RemoteSessionHeader,
   RemoteSessionSnapshot,
   RemoteSessionState,
@@ -854,4 +855,42 @@ export function applyApprovalResolved(
       hasPendingQuestion: pendingApprovals.some((a) => a.kind === "question"),
     },
   };
+}
+
+const IMAGE_EXT_RE = /\.(?:png|jpe?g|gif|webp|avif|bmp|ico|svg)$/i;
+
+export function isPreviewableImageFile(file: RemoteFileReadResult): boolean {
+  if (!file.exists) return false;
+  const mime = (file.mimeType ?? "").toLowerCase();
+  if (mime.startsWith("image/")) {
+    return Boolean(file.base64Bytes || (mime === "image/svg+xml" && file.text));
+  }
+  const lower = (file.resolvedPath || file.path).toLowerCase();
+  if (lower.endsWith(".svg") && file.text) {
+    return true;
+  }
+  return Boolean(file.base64Bytes) && IMAGE_EXT_RE.test(lower);
+}
+
+export function buildPreviewImageSrc(file: RemoteFileReadResult): string | null {
+  if (!file.exists) return null;
+  const lower = (file.resolvedPath || file.path).toLowerCase();
+  const mime =
+    file.mimeType ||
+    (lower.endsWith(".svg")
+      ? "image/svg+xml"
+      : lower.endsWith(".jpg") || lower.endsWith(".jpeg")
+        ? "image/jpeg"
+        : lower.endsWith(".webp")
+          ? "image/webp"
+          : lower.endsWith(".gif")
+            ? "image/gif"
+            : "image/png");
+  if (file.base64Bytes) {
+    return `data:${mime};base64,${file.base64Bytes}`;
+  }
+  if (mime.toLowerCase() === "image/svg+xml" && file.text) {
+    return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(file.text)}`;
+  }
+  return null;
 }

@@ -145,6 +145,60 @@ export function buildDemoRemoteFileReadResult(
 ): RemoteFileReadResult {
   const clean = path.replaceAll("\\", "/").trim();
   const resolved = clean.startsWith("/") ? clean : `${workspacePath.replace(/\/+$/, "")}/${clean}`;
+  if (clean.toLowerCase().includes("missing")) {
+    return {
+      path,
+      resolvedPath: resolved,
+      exists: false,
+      isBinary: /\.(?:png|jpe?g|gif|webp)$/i.test(clean),
+      mimeType: clean.endsWith(".jpg") || clean.endsWith(".jpeg") ? "image/jpeg" : "image/png",
+      error: `File not found on remote node: ${resolved}`,
+    };
+  }
+  if (/\.(?:svg|png|jpe?g|webp)$/i.test(clean)) {
+    const label = clean.split("/").pop() || "diagram.svg";
+    const svgText = `<svg xmlns="http://www.w3.org/2000/svg" width="640" height="320" viewBox="0 0 640 320">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#111521"/>
+      <stop offset="100%" stop-color="#1b2235"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#ec6b36"/>
+      <stop offset="100%" stop-color="#f59e0b"/>
+    </linearGradient>
+  </defs>
+  <rect width="640" height="320" rx="14" fill="url(#bg)"/>
+  <g opacity="0.22" stroke="#94a3b8" stroke-width="1">
+    <line x1="36" y1="68" x2="604" y2="68"/>
+    <line x1="36" y1="264" x2="604" y2="264"/>
+  </g>
+  <text x="40" y="46" fill="#e2e8f0" font-family="ui-monospace, monospace" font-size="13" font-weight="600">HUB PROTOCOL V1 · WS TICKET HANDSHAKE</text>
+  <rect x="44" y="110" width="144" height="84" rx="10" fill="#182032" stroke="#334155"/>
+  <text x="116" y="148" text-anchor="middle" fill="#f8fafc" font-family="system-ui, sans-serif" font-size="13" font-weight="600">Web Client</text>
+  <text x="116" y="170" text-anchor="middle" fill="#94a3b8" font-family="ui-monospace, monospace" font-size="11">POST /v1/ws-ticket</text>
+  <rect x="248" y="110" width="144" height="84" rx="10" fill="#182032" stroke="url(#accent)" stroke-width="1.5"/>
+  <text x="320" y="148" text-anchor="middle" fill="#f8fafc" font-family="system-ui, sans-serif" font-size="13" font-weight="600">Polyglot Hub</text>
+  <text x="320" y="170" text-anchor="middle" fill="#fb923c" font-family="ui-monospace, monospace" font-size="11">30s single-use</text>
+  <rect x="452" y="110" width="144" height="84" rx="10" fill="#182032" stroke="#334155"/>
+  <text x="524" y="148" text-anchor="middle" fill="#f8fafc" font-family="system-ui, sans-serif" font-size="13" font-weight="600">Desktop Node</text>
+  <text x="524" y="170" text-anchor="middle" fill="#34d399" font-family="ui-monospace, monospace" font-size="11">node.file.read</text>
+  <path d="M188 152 H244" stroke="#ec6b36" stroke-width="2" fill="none"/>
+  <polygon points="244,147 252,152 244,157" fill="#ec6b36"/>
+  <path d="M392 152 H448" stroke="#34d399" stroke-width="2" fill="none"/>
+  <polygon points="448,147 456,152 448,157" fill="#34d399"/>
+  <text x="40" y="290" fill="#64748b" font-family="ui-monospace, monospace" font-size="11">${label}</text>
+</svg>`;
+    return {
+      path,
+      resolvedPath: resolved,
+      exists: true,
+      isBinary: false,
+      mimeType: "image/svg+xml",
+      byteSize: svgText.length,
+      text: svgText,
+    };
+  }
   if (clean.endsWith(".md") || clean.endsWith(".markdown")) {
     return {
       path,
@@ -411,7 +465,7 @@ export function buildDemoRemoteSessionState(
         isStreaming: false,
         turnDurationMs: 1420,
         turnUsage: { inputTokens: 820, outputTokens: 194, totalTokens: 1014 },
-        text: "All `internal/auth` and `internal/hub` WebSocket ticket tests passed. Requesting permission to inspect the working tree diff before reporting final status.",
+        text: "All `internal/auth` and `internal/hub` WebSocket ticket tests passed. Requesting permission to inspect the working tree diff before reporting final status.\n\n![Hub WS Ticket Handshake](docs/ws-ticket-flow.svg)",
       },
     ],
     pendingApprovals: [
