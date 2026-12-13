@@ -1,6 +1,7 @@
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useState } from "react";
 import type { ReactNode } from "react";
-import { Check, ChevronDown } from "lucide-react";
+import * as Popover from "@radix-ui/react-popover";
+import { Check, ChevronDown, Loader2 } from "lucide-react";
 
 export interface AerospaceSelectOption {
   value: string;
@@ -60,8 +61,18 @@ export function AerospaceSelect({
 }: AerospaceSelectProps) {
   const [open, setOpen] = useState(false);
   const [highlightIdx, setHighlightIdx] = useState(0);
-  const rootRef = useRef<HTMLDivElement | null>(null);
+  // Delay showing subtle syncing indicator so fast <220ms roundtrips never blink/flash.
+  const [showSyncSpinner, setShowSyncSpinner] = useState(false);
   const listboxId = useId();
+
+  useEffect(() => {
+    if (!busy) {
+      setShowSyncSpinner(false);
+      return;
+    }
+    const t = window.setTimeout(() => setShowSyncSpinner(true), 220);
+    return () => window.clearTimeout(t);
+  }, [busy]);
 
   const selectedOption = useMemo(
     () => options.find((opt) => opt.value === value) ?? null,
@@ -88,32 +99,14 @@ export function AerospaceSelect({
     return groups;
   }, [options]);
 
-  useEffect(() => {
-    if (!open) return;
-    function handleOutsideClick(ev: MouseEvent) {
-      if (rootRef.current && !rootRef.current.contains(ev.target as Node)) {
-        setOpen(false);
-      }
+  function handleOpenChange(nextOpen: boolean) {
+    if (nextOpen) {
+      if (disabled || busy || options.length === 0) return;
+      const currentIdx = options.findIndex((opt) => opt.value === value && !opt.disabled);
+      const firstEnabled = options.findIndex((opt) => !opt.disabled);
+      setHighlightIdx(currentIdx >= 0 ? currentIdx : Math.max(0, firstEnabled));
     }
-    function handleEscape(ev: KeyboardEvent) {
-      if (ev.key === "Escape") {
-        setOpen(false);
-      }
-    }
-    document.addEventListener("mousedown", handleOutsideClick);
-    document.addEventListener("keydown", handleEscape);
-    return () => {
-      document.removeEventListener("mousedown", handleOutsideClick);
-      document.removeEventListener("keydown", handleEscape);
-    };
-  }, [open]);
-
-  function openMenu() {
-    if (disabled || busy || options.length === 0) return;
-    const currentIdx = options.findIndex((opt) => opt.value === value && !opt.disabled);
-    const firstEnabled = options.findIndex((opt) => !opt.disabled);
-    setHighlightIdx(currentIdx >= 0 ? currentIdx : Math.max(0, firstEnabled));
-    setOpen(true);
+    setOpen(nextOpen);
   }
 
   function handleSelect(opt: AerospaceSelectOption) {
@@ -140,16 +133,16 @@ export function AerospaceSelect({
     if (disabled || busy) return;
     if (e.key === "ArrowDown") {
       e.preventDefault();
-      if (!open) openMenu();
+      if (!open) handleOpenChange(true);
       else moveHighlight(1);
     } else if (e.key === "ArrowUp") {
       e.preventDefault();
-      if (!open) openMenu();
+      if (!open) handleOpenChange(true);
       else moveHighlight(-1);
     } else if (e.key === "Enter" || e.key === " ") {
       e.preventDefault();
       if (!open) {
-        openMenu();
+        handleOpenChange(true);
       } else {
         const target = options[highlightIdx];
         if (target) handleSelect(target);
@@ -162,112 +155,127 @@ export function AerospaceSelect({
 
   const displayLabel = selectedOption?.label || value || placeholder;
   const triggerIcon = icon ?? selectedOption?.icon;
+  const isActuallyDisabled = disabled || options.length === 0;
 
   return (
-    <div
-      ref={rootRef}
-      className={`aero-select variant-${variant} ${fullWidth ? "full-width" : ""} ${
-        open ? "open" : ""
-      } ${className}`}
-    >
-      <button
-        id={id}
-        type="button"
-        role="combobox"
-        aria-label={ariaLabel}
-        aria-expanded={open}
-        aria-haspopup="listbox"
-        aria-controls={open ? listboxId : undefined}
-        className={`aero-select-trigger variant-${variant} size-${size} ${open ? "open" : ""}`}
-        disabled={disabled || busy || options.length === 0}
-        title={title ?? selectedOption?.description ?? displayLabel}
-        onClick={() => (open ? setOpen(false) : openMenu())}
-        onKeyDown={handleKeyDown}
+    <Popover.Root open={open} onOpenChange={handleOpenChange}>
+      <div
+        className={`aero-select variant-${variant} ${fullWidth ? "full-width" : ""} ${
+          open ? "open" : ""
+        } ${className}`}
       >
-        <span className="aero-select-trigger-main">
-          {triggerIcon && <span className="aero-select-icon">{triggerIcon}</span>}
-          {!triggerIcon && selectedOption?.dotColor && (
-            <span
-              className="aero-select-dot"
-              style={{ background: selectedOption.dotColor }}
-            />
-          )}
-          {prefixLabel && <span className="aero-select-prefix">{prefixLabel}</span>}
-          <span className="aero-select-value">{displayLabel}</span>
-          {trailingBadge}
-        </span>
-        <ChevronDown
-          size={12}
-          className={`aero-select-chevron ${open ? "rotated" : ""}`}
-        />
-      </button>
+        <Popover.Trigger asChild>
+          <button
+            id={id}
+            type="button"
+            role="combobox"
+            aria-label={ariaLabel}
+            aria-expanded={open}
+            aria-haspopup="listbox"
+            aria-busy={busy || undefined}
+            aria-controls={open ? listboxId : undefined}
+            className={`aero-select-trigger variant-${variant} size-${size} ${
+              open ? "open" : ""
+            } ${busy ? "syncing" : ""}`}
+            disabled={isActuallyDisabled}
+            title={title ?? selectedOption?.description ?? displayLabel}
+            onKeyDown={handleKeyDown}
+          >
+            <span className="aero-select-trigger-main">
+              {triggerIcon && <span className="aero-select-icon">{triggerIcon}</span>}
+              {!triggerIcon && selectedOption?.dotColor && (
+                <span
+                  className="aero-select-dot"
+                  style={{ background: selectedOption.dotColor }}
+                />
+              )}
+              {prefixLabel && <span className="aero-select-prefix">{prefixLabel}</span>}
+              <span className="aero-select-value">{displayLabel}</span>
+              {trailingBadge}
+            </span>
+            {showSyncSpinner ? (
+              <Loader2 size={11.5} className="aero-select-chevron spin-icon" />
+            ) : (
+              <ChevronDown
+                size={12}
+                className={`aero-select-chevron ${open ? "rotated" : ""}`}
+              />
+            )}
+          </button>
+        </Popover.Trigger>
 
-      {open && (
-        <div
-          id={listboxId}
-          role="listbox"
-          aria-label={ariaLabel}
-          className={`aero-select-menu placement-${placement} align-${align} ${
-            fullWidth ? "full-width" : ""
-          }`}
-        >
-          {menuHeader && <div className="aero-select-menu-header">{menuHeader}</div>}
-          <div className="aero-select-scroll">
-            {grouped.map((bucket, bIdx) => (
-              <div key={bucket.group ?? `g-${bIdx}`} className="aero-select-group">
-                {bucket.group && (
-                  <div className="aero-select-group-label">{bucket.group}</div>
-                )}
-                {bucket.items.map(({ option, index }) => {
-                  const isSelected = option.value === value;
-                  const isHighlighted = index === highlightIdx;
-                  return (
-                    <button
-                      key={option.value}
-                      type="button"
-                      role="option"
-                      aria-selected={isSelected}
-                      disabled={option.disabled}
-                      className={`aero-select-option ${isSelected ? "selected" : ""} ${
-                        isHighlighted ? "highlighted" : ""
-                      }`}
-                      onMouseEnter={() => setHighlightIdx(index)}
-                      onClick={() => handleSelect(option)}
-                    >
-                      <span className="aero-select-option-main">
-                        {option.icon && (
-                          <span className="aero-select-option-icon">{option.icon}</span>
-                        )}
-                        {!option.icon && option.dotColor && (
-                          <span
-                            className="aero-select-dot"
-                            style={{ background: option.dotColor }}
-                          />
-                        )}
-                        <span className="aero-select-option-text">
-                          <span className="aero-select-option-label">{option.label}</span>
-                          {option.description && (
-                            <span className="aero-select-option-desc">
-                              {option.description}
-                            </span>
+        <Popover.Portal>
+          <Popover.Content
+            id={listboxId}
+            role="listbox"
+            aria-label={ariaLabel}
+            side={placement}
+            align={align === "right" ? "end" : "start"}
+            sideOffset={6}
+            collisionPadding={10}
+            onOpenAutoFocus={(e) => e.preventDefault()}
+            className={`aero-select-menu aero-select-portal-menu ${
+              fullWidth ? "full-width" : ""
+            }`}
+          >
+            {menuHeader && <div className="aero-select-menu-header">{menuHeader}</div>}
+            <div className="aero-select-scroll">
+              {grouped.map((bucket, bIdx) => (
+                <div key={bucket.group ?? `g-${bIdx}`} className="aero-select-group">
+                  {bucket.group && (
+                    <div className="aero-select-group-label">{bucket.group}</div>
+                  )}
+                  {bucket.items.map(({ option, index }) => {
+                    const isSelected = option.value === value;
+                    const isHighlighted = index === highlightIdx;
+                    return (
+                      <button
+                        key={option.value}
+                        type="button"
+                        role="option"
+                        aria-selected={isSelected}
+                        disabled={option.disabled}
+                        className={`aero-select-option ${isSelected ? "selected" : ""} ${
+                          isHighlighted ? "highlighted" : ""
+                        }`}
+                        onMouseEnter={() => setHighlightIdx(index)}
+                        onClick={() => handleSelect(option)}
+                      >
+                        <span className="aero-select-option-main">
+                          {option.icon && (
+                            <span className="aero-select-option-icon">{option.icon}</span>
                           )}
+                          {!option.icon && option.dotColor && (
+                            <span
+                              className="aero-select-dot"
+                              style={{ background: option.dotColor }}
+                            />
+                          )}
+                          <span className="aero-select-option-text">
+                            <span className="aero-select-option-label">{option.label}</span>
+                            {option.description && (
+                              <span className="aero-select-option-desc">
+                                {option.description}
+                              </span>
+                            )}
+                          </span>
                         </span>
-                      </span>
-                      <span className="aero-select-option-right">
-                        {option.badge && (
-                          <span className="aero-select-badge">{option.badge}</span>
-                        )}
-                        {isSelected && <Check size={13} className="aero-select-check" />}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-            ))}
-          </div>
-          {menuFooter && <div className="aero-select-footer">{menuFooter}</div>}
-        </div>
-      )}
-    </div>
+                        <span className="aero-select-option-right">
+                          {option.badge && (
+                            <span className="aero-select-badge">{option.badge}</span>
+                          )}
+                          {isSelected && <Check size={13} className="aero-select-check" />}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              ))}
+            </div>
+            {menuFooter && <div className="aero-select-menu-footer">{menuFooter}</div>}
+          </Popover.Content>
+        </Popover.Portal>
+      </div>
+    </Popover.Root>
   );
 }

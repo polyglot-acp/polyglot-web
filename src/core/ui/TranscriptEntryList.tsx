@@ -1,4 +1,7 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
+import type { RefObject } from "react";
+import Anser from "anser";
+import { useVirtualizer } from "@tanstack/react-virtual";
 import {
   AlertCircle,
   Check,
@@ -7,6 +10,8 @@ import {
   Clock,
   Copy,
   FileCode2,
+  History,
+  Loader2,
   Sparkles,
   Terminal,
   Wrench,
@@ -23,6 +28,8 @@ import type { Messages } from "../i18n/messages";
 import { MarkdownView, type RemoteImageResolver } from "./MarkdownView";
 import { ProviderGlyph } from "./ProviderGlyph";
 
+const VIRTUALIZE_THRESHOLD = 45;
+
 export interface TranscriptEntryListProps {
   entries: TranscriptEntry[];
   fallbackAgentId?: string;
@@ -31,6 +38,12 @@ export interface TranscriptEntryListProps {
   messages: Messages;
   onOpenFile?: (path: string, line?: number) => void;
   imageResolver?: RemoteImageResolver;
+  onOpenLightbox?: (src: string, alt: string, resolvedPath?: string) => void;
+  scrollElementRef?: RefObject<HTMLDivElement | null>;
+  hasMoreBefore?: boolean;
+  totalEntryCount?: number;
+  loadingMoreBefore?: boolean;
+  onLoadEarlier?: () => void;
 }
 
 export function formatDurationMs(ms?: number | null): string | null {
@@ -62,6 +75,37 @@ function formatContentValue(content: Record<string, unknown>): string {
   }
 }
 
+function AnsiOutput({ text, className }: { text: string; className: string }) {
+  const hasAnsi = text.includes("\u001b[") || text.includes("\x1b[");
+  const spans = useMemo(() => {
+    if (!hasAnsi) return null;
+    return Anser.ansiToJson(text, { use_classes: false });
+  }, [hasAnsi, text]);
+
+  if (!spans) {
+    return <pre className={className}>{text}</pre>;
+  }
+
+  return (
+    <pre className={className}>
+      {spans.map((chunk, idx) => {
+        const style: React.CSSProperties = {};
+        if (chunk.fg) style.color = `rgb(${chunk.fg})`;
+        if (chunk.bg) style.backgroundColor = `rgb(${chunk.bg})`;
+        if (chunk.decorations?.includes("bold")) style.fontWeight = 600;
+        if (chunk.decorations?.includes("italic")) style.fontStyle = "italic";
+        if (chunk.decorations?.includes("underline")) style.textDecoration = "underline";
+        if (chunk.decorations?.includes("dim")) style.opacity = 0.72;
+        return (
+          <span key={idx} style={style}>
+            {chunk.content}
+          </span>
+        );
+      })}
+    </pre>
+  );
+}
+
 function ToolCallContentView({
   item,
   onOpenFile,
@@ -82,7 +126,7 @@ function ToolCallContentView({
             )}
           </div>
         )}
-        {item.output && <pre className="remote-shell-out">{item.output}</pre>}
+        {item.output && <AnsiOutput text={item.output} className="remote-shell-out" />}
       </div>
     );
   }
@@ -130,7 +174,7 @@ function ToolCallContentView({
 
   return (
     <div className="remote-tool-subblock">
-      <pre className="remote-shell-out">{formatContentValue(item.content)}</pre>
+      <AnsiOutput text={formatContentValue(item.content)} className="remote-shell-out" />
     </div>
   );
 }
@@ -221,7 +265,7 @@ function ToolCallCard({
             {entry.content?.map((item, idx) => (
               <ToolCallContentView key={idx} item={item} onOpenFile={onOpenFile} />
             ))}
-            {entry.output && <pre className="remote-shell-out">{entry.output}</pre>}
+            {entry.output && <AnsiOutput text={entry.output} className="remote-shell-out" />}
             {entry.diffFiles && entry.diffFiles.length > 0 && (
               <div className="remote-tool-locations">
                 {entry.diffFiles.map((file) =>
@@ -245,11 +289,14 @@ function ToolCallCard({
               </div>
             )}
             {!entry.content?.length && !entry.output && entry.rawOutput !== undefined && (
-              <pre className="remote-shell-out">
-                {typeof entry.rawOutput === "string"
-                  ? entry.rawOutput
-                  : JSON.stringify(entry.rawOutput, null, 2)}
-              </pre>
+              <AnsiOutput
+                text={
+                  typeof entry.rawOutput === "string"
+                    ? entry.rawOutput
+                    : JSON.stringify(entry.rawOutput, null, 2)
+                }
+                className="remote-shell-out"
+              />
             )}
           </div>
         </details>
@@ -265,7 +312,7 @@ function LocalShellCard({ entry }: { entry: LocalShellEntry }) {
     <div className="remote-shell-card">
       <div className="remote-shell-header">
         <span className="remote-shell-cmd">
-          <Terminal size={13} style={{ flexShrink: 0, color: "var(--accent-primary)" }} />
+          <Terminal size={13} style={{ flexShrink: 0, color: "var(--remote-accent)" }} />
           <span>$ {entry.command}</span>
         </span>
         <span className="remote-tool-badges">
@@ -284,8 +331,8 @@ function LocalShellCard({ entry }: { entry: LocalShellEntry }) {
           {dur && <span className="pill mono">{dur}</span>}
         </span>
       </div>
-      {entry.stdout && <pre className="remote-shell-out">{entry.stdout}</pre>}
-      {entry.stderr && <pre className="remote-shell-err">{entry.stderr}</pre>}
+      {entry.stdout && <AnsiOutput text={entry.stdout} className="remote-shell-out" />}
+      {entry.stderr && <AnsiOutput text={entry.stderr} className="remote-shell-err" />}
     </div>
   );
 }
@@ -308,7 +355,7 @@ function CopyMessageButton({
       setCopied(true);
       window.setTimeout(() => setCopied(false), 1400);
     } catch {
-      // ignore clipboard errors in restricted contexts
+      // ignore
     }
   }
 
@@ -325,9 +372,197 @@ function CopyMessageButton({
   );
 }
 
+function renderSingleEntry(
+  entry: TranscriptEntry,
+  opts: {
+    fallbackAgentId?: string;
+    fallbackModel?: string;
+    trackLabel: string;
+    messages: Messages;
+    onOpenFile?: (path: string, line?: number) => void;
+    imageResolver?: RemoteImageResolver;
+    onOpenLightbox?: (src: string, alt: string, resolvedPath?: string) => void;
+  },
+) {
+  const {
+    fallbackAgentId,
+    fallbackModel,
+    trackLabel,
+    messages,
+    onOpenFile,
+    imageResolver,
+    onOpenLightbox,
+  } = opts;
+
+  switch (entry.type) {
+    case "user_prompt":
+      return (
+        <div className="turn-user">
+          {(entry.invokedSkillLabel || entry.isSteered || entry.attachments?.length) && (
+            <div className="turn-meta" style={{ marginBottom: 6 }}>
+              {entry.invokedSkillLabel && (
+                <span className="pill accent mono">/{entry.invokedSkillLabel}</span>
+              )}
+              {entry.isSteered && <span className="pill mono">steered</span>}
+              {entry.attachments?.map((att, idx) => (
+                <span key={`${att.displayName}-${idx}`} className="kbd-chip">
+                  {att.displayName}
+                </span>
+              ))}
+            </div>
+          )}
+          <div>{entry.text}</div>
+        </div>
+      );
+
+    case "thought": {
+      const duration = computeThoughtDuration(entry);
+      const isLive = !entry.completedAt;
+      return (
+        <details className="remote-thought-block" open={isLive}>
+          <summary className="remote-thought-summary">
+            <ChevronRight size={12} className="disclosure-chevron" />
+            <Sparkles size={12} style={{ color: "var(--accent-secondary)" }} />
+            <span>{isLive ? messages.thinkingLabel : messages.thoughtLabel}</span>
+            {duration && <span className="kbd-chip">{duration}</span>}
+            {(entry.modelLabel || entry.modelId) && (
+              <span className="turn-meta" style={{ marginLeft: "auto" }}>
+                {entry.modelLabel || entry.modelId}
+              </span>
+            )}
+          </summary>
+          <div className="remote-thought-body">{entry.text}</div>
+        </details>
+      );
+    }
+
+    case "tool_call":
+      return <ToolCallCard entry={entry} onOpenFile={onOpenFile} />;
+
+    case "local_shell":
+      return <LocalShellCard entry={entry} />;
+
+    case "provider_handoff":
+      return (
+        <div className="track-divider">
+          <span>
+            {entry.fromAgentId} → {entry.toAgentName}
+            {entry.toModelLabel ? ` · ${entry.toModelLabel}` : ""}
+            {entry.summaryNote ? ` · ${entry.summaryNote}` : ""}
+          </span>
+        </div>
+      );
+
+    case "assistant_message": {
+      const dur = formatDurationMs(entry.turnDurationMs);
+      const tokens = entry.turnUsage?.totalTokens;
+      const agentDisplay = entry.agentId || fallbackAgentId || "agent";
+      const modelDisplay = entry.modelLabel || entry.modelId || fallbackModel;
+      return (
+        <div className="turn-assistant">
+          <div className="turn-meta">
+            <ProviderGlyph agentId={agentDisplay} size={11.5} branded />
+            <span>{agentDisplay}</span>
+            {modelDisplay && (
+              <>
+                <span>·</span>
+                <span>{modelDisplay}</span>
+              </>
+            )}
+            <span>·</span>
+            <span>{entry.isStreaming ? "streaming" : trackLabel}</span>
+            {dur && (
+              <>
+                <span>·</span>
+                <span>{dur}</span>
+              </>
+            )}
+            {typeof tokens === "number" && tokens > 0 && (
+              <>
+                <span>·</span>
+                <span>{tokens} tok</span>
+              </>
+            )}
+            {!entry.isStreaming && entry.text?.trim() && (
+              <CopyMessageButton
+                text={entry.text}
+                copyLabel={messages.copyMessage}
+                copiedLabel={messages.copied}
+              />
+            )}
+          </div>
+          <MarkdownView
+            content={entry.text || " "}
+            streaming={Boolean(entry.isStreaming)}
+            copyLabel={messages.copyCode}
+            copiedLabel={messages.copied}
+            imageLabels={{
+              inspect: messages.inspectImage,
+              notFound: messages.imageNotFound,
+              loading: messages.loadingImage,
+            }}
+            onOpenFile={onOpenFile}
+            imageResolver={imageResolver}
+            onOpenLightbox={onOpenLightbox}
+          />
+        </div>
+      );
+    }
+  }
+}
+
+function VirtualizedTranscriptEntries({
+  entries,
+  scrollElementRef,
+  renderOpts,
+}: {
+  entries: TranscriptEntry[];
+  scrollElementRef: RefObject<HTMLDivElement | null>;
+  renderOpts: Parameters<typeof renderSingleEntry>[1];
+}) {
+  const virtualizer = useVirtualizer({
+    count: entries.length,
+    getScrollElement: () => scrollElementRef.current,
+    estimateSize: () => 148,
+    overscan: 8,
+  });
+
+  return (
+    <div
+      style={{
+        height: `${virtualizer.getTotalSize()}px`,
+        width: "100%",
+        position: "relative",
+      }}
+    >
+      {virtualizer.getVirtualItems().map((vItem) => {
+        const entry = entries[vItem.index];
+        return (
+          <div
+            key={entry.id}
+            data-index={vItem.index}
+            ref={virtualizer.measureElement}
+            style={{
+              position: "absolute",
+              top: 0,
+              left: 0,
+              width: "100%",
+              transform: `translateY(${vItem.start}px)`,
+              paddingBottom: "22px",
+            }}
+          >
+            {renderSingleEntry(entry, renderOpts)}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
 /**
  * Unified canonical renderer for all 6 hub-protocol-v1.schema.json TranscriptEntry
  * variants, shared identically by Core C2C Desktop sessions and ext/chat Cloud sessions.
+ * Automatically engages `@tanstack/react-virtual` for large transcripts (>45 entries).
  */
 export function TranscriptEntryList({
   entries,
@@ -337,125 +572,70 @@ export function TranscriptEntryList({
   messages,
   onOpenFile,
   imageResolver,
+  onOpenLightbox,
+  scrollElementRef,
+  hasMoreBefore = false,
+  totalEntryCount,
+  loadingMoreBefore = false,
+  onLoadEarlier,
 }: TranscriptEntryListProps) {
+  const renderOpts = {
+    fallbackAgentId,
+    fallbackModel,
+    trackLabel,
+    messages,
+    onOpenFile,
+    imageResolver,
+    onOpenLightbox,
+  };
+
+  const remainingOlder =
+    typeof totalEntryCount === "number" && totalEntryCount > entries.length
+      ? totalEntryCount - entries.length
+      : null;
+
+  const isJsdom =
+    typeof navigator !== "undefined" && /jsdom/i.test(navigator.userAgent);
+  const shouldVirtualize =
+    !isJsdom && Boolean(scrollElementRef) && entries.length > VIRTUALIZE_THRESHOLD;
+
   return (
     <>
-      {entries.map((entry) => {
-        switch (entry.type) {
-          case "user_prompt":
-            return (
-              <div key={entry.id} className="turn-user">
-                {(entry.invokedSkillLabel || entry.isSteered || entry.attachments?.length) && (
-                  <div className="turn-meta" style={{ marginBottom: 6 }}>
-                    {entry.invokedSkillLabel && (
-                      <span className="pill accent mono">/{entry.invokedSkillLabel}</span>
-                    )}
-                    {entry.isSteered && <span className="pill mono">steered</span>}
-                    {entry.attachments?.map((att, idx) => (
-                      <span key={`${att.displayName}-${idx}`} className="kbd-chip">
-                        {att.displayName}
-                      </span>
-                    ))}
-                  </div>
-                )}
-                <div>{entry.text}</div>
-              </div>
-            );
+      {hasMoreBefore && onLoadEarlier && (
+        <div className="flex justify-center pb-2">
+          <button
+            type="button"
+            className="load-earlier-pill"
+            disabled={loadingMoreBefore}
+            onClick={() => onLoadEarlier()}
+          >
+            {loadingMoreBefore ? (
+              <Loader2 size={12} className="spin-icon" />
+            ) : (
+              <History size={12} />
+            )}
+            <span>
+              {loadingMoreBefore
+                ? "Loading earlier messages…"
+                : remainingOlder !== null
+                  ? `Load earlier messages (${remainingOlder} more)`
+                  : "Load earlier messages"}
+            </span>
+          </button>
+        </div>
+      )}
 
-          case "thought": {
-            const duration = computeThoughtDuration(entry);
-            const isLive = !entry.completedAt;
-            return (
-              <details key={entry.id} className="remote-thought-block" open={isLive}>
-                <summary className="remote-thought-summary">
-                  <ChevronRight size={12} className="disclosure-chevron" />
-                  <Sparkles size={12} style={{ color: "var(--accent-secondary)" }} />
-                  <span>{isLive ? messages.thinkingLabel : messages.thoughtLabel}</span>
-                  {duration && <span className="kbd-chip">{duration}</span>}
-                  {(entry.modelLabel || entry.modelId) && (
-                    <span className="turn-meta" style={{ marginLeft: "auto" }}>
-                      {entry.modelLabel || entry.modelId}
-                    </span>
-                  )}
-                </summary>
-                <div className="remote-thought-body">{entry.text}</div>
-              </details>
-            );
-          }
-
-          case "tool_call":
-            return <ToolCallCard key={entry.id} entry={entry} onOpenFile={onOpenFile} />;
-
-          case "local_shell":
-            return <LocalShellCard key={entry.id} entry={entry} />;
-
-          case "provider_handoff":
-            return (
-              <div key={entry.id} className="track-divider">
-                <span>
-                  {entry.fromAgentId} → {entry.toAgentName}
-                  {entry.toModelLabel ? ` · ${entry.toModelLabel}` : ""}
-                  {entry.summaryNote ? ` · ${entry.summaryNote}` : ""}
-                </span>
-              </div>
-            );
-
-          case "assistant_message": {
-            const dur = formatDurationMs(entry.turnDurationMs);
-            const tokens = entry.turnUsage?.totalTokens;
-            const agentDisplay = entry.agentId || fallbackAgentId || "agent";
-            const modelDisplay = entry.modelLabel || entry.modelId || fallbackModel;
-            return (
-              <div key={entry.id} className="turn-assistant">
-                <div className="turn-meta">
-                  <ProviderGlyph agentId={agentDisplay} size={11.5} branded />
-                  <span>{agentDisplay}</span>
-                  {modelDisplay && (
-                    <>
-                      <span>·</span>
-                      <span>{modelDisplay}</span>
-                    </>
-                  )}
-                  <span>·</span>
-                  <span>{entry.isStreaming ? "streaming" : trackLabel}</span>
-                  {dur && (
-                    <>
-                      <span>·</span>
-                      <span>{dur}</span>
-                    </>
-                  )}
-                  {typeof tokens === "number" && tokens > 0 && (
-                    <>
-                      <span>·</span>
-                      <span>{tokens} tok</span>
-                    </>
-                  )}
-                  {!entry.isStreaming && entry.text?.trim() && (
-                    <CopyMessageButton
-                      text={entry.text}
-                      copyLabel={messages.copyMessage}
-                      copiedLabel={messages.copied}
-                    />
-                  )}
-                </div>
-                <MarkdownView
-                  content={entry.text || " "}
-                  streaming={Boolean(entry.isStreaming)}
-                  copyLabel={messages.copyCode}
-                  copiedLabel={messages.copied}
-                  imageLabels={{
-                    inspect: messages.inspectImage,
-                    notFound: messages.imageNotFound,
-                    loading: messages.loadingImage,
-                  }}
-                  onOpenFile={onOpenFile}
-                  imageResolver={imageResolver}
-                />
-              </div>
-            );
-          }
-        }
-      })}
+      {shouldVirtualize && scrollElementRef ? (
+        <VirtualizedTranscriptEntries
+          entries={entries}
+          scrollElementRef={scrollElementRef}
+          renderOpts={renderOpts}
+        />
+      ) : (
+        entries.map((entry) => (
+          <div key={entry.id}>{renderSingleEntry(entry, renderOpts)}</div>
+        ))
+      )}
     </>
   );
 }

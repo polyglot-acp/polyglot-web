@@ -1,3 +1,4 @@
+import type { RefObject } from "react";
 import { ArrowUpRight, Globe } from "lucide-react";
 
 import type { CloudSessionRecord, SessionTelemetry } from "../../core/api/types";
@@ -12,6 +13,10 @@ export interface CloudTranscriptViewProps {
   activeModel: string;
   telemetry: SessionTelemetry | null;
   messages: Messages;
+  scrollElementRef?: RefObject<HTMLDivElement | null>;
+  loadingOlderEntries?: boolean;
+  onLoadEarlier?: () => void;
+  onOpenLightbox?: (src: string, alt: string, resolvedPath?: string) => void;
 }
 
 export function CloudTranscriptView({
@@ -21,6 +26,10 @@ export function CloudTranscriptView({
   activeModel,
   telemetry,
   messages,
+  scrollElementRef,
+  loadingOlderEntries = false,
+  onLoadEarlier,
+  onOpenLightbox,
 }: CloudTranscriptViewProps) {
   return (
     <>
@@ -30,6 +39,12 @@ export function CloudTranscriptView({
         fallbackModel={session.model ?? "default"}
         trackLabel={session.track}
         messages={messages}
+        scrollElementRef={scrollElementRef}
+        hasMoreBefore={Boolean(session.hasMoreBefore)}
+        totalEntryCount={session.entryCount}
+        loadingMoreBefore={loadingOlderEntries}
+        onLoadEarlier={onLoadEarlier}
+        onOpenLightbox={onOpenLightbox}
       />
 
       {streaming && (
@@ -46,6 +61,7 @@ export function CloudTranscriptView({
             streaming
             copyLabel={messages.copyCode}
             copiedLabel={messages.copied}
+            onOpenLightbox={onOpenLightbox}
           />
         </div>
       )}

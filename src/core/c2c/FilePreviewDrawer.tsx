@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { motion } from "motion/react";
 import {
-  AlertTriangle,
+  AlertCircle,
   Check,
   Copy,
   Download,
@@ -9,57 +10,49 @@ import {
   Image as ImageIcon,
   RefreshCw,
   X,
-  ZoomIn,
-  ZoomOut,
 } from "lucide-react";
 
 import type { RemoteFileReadResult } from "../api/types";
 import type { Messages } from "../i18n/messages";
-import {
-  MarkdownView,
-  type InlineImageResult,
-  type RemoteImageResolver,
-} from "../ui/MarkdownView";
+import type { InlineImageResult, RemoteImageResolver } from "../ui/MarkdownView";
+import { AERO_SNAPPY, AERO_SPRING, AeroPresence } from "../ui/motionPresets";
 import { pathBasename } from "../ui/TranscriptEntryList";
 import { buildPreviewImageSrc, isPreviewableImageFile } from "./remoteSessionState";
+import { defaultPreviewPlugins, isMarkdownFilePath } from "./preview/registry";
+import type { PreviewTabMode } from "./preview/types";
 import type { RemoteFilePreviewRequest } from "./useC2CRemote";
 
-export interface FilePreviewDrawerProps {
-  request: RemoteFilePreviewRequest | null;
-  loading: boolean;
-  file: RemoteFileReadResult | null;
-  error: string | null;
-  nodeName?: string;
-  messages: Messages;
-  onRefresh: () => void;
-  onClose: () => void;
-  onOpenFile?: (path: string, line?: number) => void;
-  getCachedRemoteImage?: (
-    path: string,
-    workspacePathOverride?: string,
-  ) => InlineImageResult | undefined;
-  loadRemoteImage?: (
-    path: string,
-    workspacePathOverride?: string,
-  ) => Promise<InlineImageResult | null>;
-}
+const STORAGE_DRAWER_WIDTH = "polyglot.web.filePreviewWidth.v1";
+const DEFAULT_DRAWER_WIDTH = 720;
+const MIN_DRAWER_WIDTH = 420;
+const MAX_DRAWER_WIDTH = 1200;
 
-type PreviewTab = "rendered" | "raw" | "diff";
-
-const STORAGE_PREVIEW_W = "polyglot_web_preview_w_v1";
-const DEFAULT_PREVIEW_W = 660;
-const MIN_PREVIEW_W = 380;
-
-function loadStoredPreviewWidth(): number {
+function readInitialDrawerWidth(): number {
   try {
-    const raw = Number(localStorage.getItem(STORAGE_PREVIEW_W));
-    if (Number.isFinite(raw) && raw >= MIN_PREVIEW_W && raw <= 1600) {
-      return raw;
+    const raw = Number(localStorage.getItem(STORAGE_DRAWER_WIDTH));
+    if (Number.isFinite(raw) && raw >= MIN_DRAWER_WIDTH && raw <= MAX_DRAWER_WIDTH) {
+      return Math.round(raw);
     }
   } catch {
     // ignore storage errors
   }
-  return DEFAULT_PREVIEW_W;
+  return DEFAULT_DRAWER_WIDTH;
+}
+
+export interface FilePreviewDrawerProps {
+  request: RemoteFilePreviewRequest | null;
+  nodeName?: string;
+  loading: boolean;
+  file: RemoteFileReadResult | null;
+  error: string | null;
+  resolvedTheme: "dark" | "light";
+  messages: Messages;
+  onClose: () => void;
+  onRefresh: () => void;
+  onOpenFile?: (path: string, line?: number) => void;
+  getCachedRemoteImage?: (path: string, workspacePath?: string) => InlineImageResult | undefined;
+  loadRemoteImage?: (path: string, workspacePath?: string) => Promise<InlineImageResult | null>;
+  onOpenLightbox?: (src: string, alt: string, resolvedPath?: string) => void;
 }
 
 function formatByteSize(bytes?: number | null): string | null {
@@ -69,168 +62,125 @@ function formatByteSize(bytes?: number | null): string | null {
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
-function isMarkdownFile(path: string, mime?: string | null): boolean {
-  const lower = path.toLowerCase();
-  if (lower.endsWith(".md") || lower.endsWith(".markdown") || lower.endsWith(".mdx")) {
-    return true;
-  }
-  return Boolean(mime && mime.toLowerCase().includes("markdown"));
+function isAbsoluteOrSchemePath(p: string): boolean {
+  const t = p.trim();
+  if (!t) return false;
+  if (/^[a-zA-Z]:[\\/]/.test(t)) return true;
+  if (t.startsWith("/") || t.startsWith("\\\\")) return true;
+  return /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(t);
 }
 
-function resolveRelativeToFile(targetPath: string, baseFilePath?: string): string {
+function resolveRelativeToFile(targetPath: string, currentFilePath?: string): string {
   const trimmed = targetPath.trim();
-  const isAbs = trimmed.startsWith("/") || /^[A-Za-z]:[\\/]/.test(trimmed);
-  if (isAbs || !baseFilePath) {
+  if (!trimmed || !currentFilePath || isAbsoluteOrSchemePath(trimmed)) {
     return trimmed;
   }
-  const normalizedBase = baseFilePath.replaceAll("\\", "/");
-  const slashIdx = normalizedBase.lastIndexOf("/");
-  const baseDir = slashIdx > 0 ? normalizedBase.slice(0, slashIdx) : "";
-  return baseDir ? `${baseDir}/${trimmed.replace(/^\.\//, "")}` : trimmed;
-}
-
-interface DiffOp {
-  kind: "ctx" | "del" | "add";
-  oldLine?: number;
-  newLine?: number;
-  text: string;
-}
-
-/**
- * Computes a clean LCS line diff for reasonable file sizes, falling back to a
- * sequential before/after diff on very large files to keep UI render instant.
- */
-function computeLineDiff(beforeText: string, afterText: string): DiffOp[] {
-  const a = beforeText.split("\n");
-  const b = afterText.split("\n");
-
-  if (a.length * b.length > 600_000) {
-    return [
-      ...a.map((text, idx) => ({ kind: "del" as const, oldLine: idx + 1, text })),
-      ...b.map((text, idx) => ({ kind: "add" as const, newLine: idx + 1, text })),
-    ];
-  }
-
-  const m = a.length;
-  const n = b.length;
-  const dp = new Int32Array((m + 1) * (n + 1));
-  const stride = n + 1;
-
-  for (let i = m - 1; i >= 0; i--) {
-    for (let j = n - 1; j >= 0; j--) {
-      if (a[i] === b[j]) {
-        dp[i * stride + j] = dp[(i + 1) * stride + (j + 1)] + 1;
-      } else {
-        const down = dp[(i + 1) * stride + j];
-        const right = dp[i * stride + (j + 1)];
-        dp[i * stride + j] = down >= right ? down : right;
+  const useBackslash = currentFilePath.includes("\\") && !currentFilePath.includes("/");
+  const sep = useBackslash ? "\\" : "/";
+  const normalizedBase = currentFilePath.replaceAll("\\", "/");
+  const lastSlash = normalizedBase.lastIndexOf("/");
+  if (lastSlash < 0) return trimmed;
+  const dir = normalizedBase.slice(0, lastSlash);
+  const parts = `${dir}/${trimmed.replaceAll("\\", "/")}`.split("/");
+  const resolved: string[] = [];
+  for (const seg of parts) {
+    if (!seg || seg === ".") {
+      if (resolved.length === 0 && normalizedBase.startsWith("/")) {
+        resolved.push("");
       }
+      continue;
     }
-  }
-
-  const ops: DiffOp[] = [];
-  let i = 0;
-  let j = 0;
-  while (i < m && j < n) {
-    if (a[i] === b[j]) {
-      ops.push({ kind: "ctx", oldLine: i + 1, newLine: j + 1, text: a[i] });
-      i++;
-      j++;
-    } else if (dp[(i + 1) * stride + j] >= dp[i * stride + (j + 1)]) {
-      ops.push({ kind: "del", oldLine: i + 1, text: a[i] });
-      i++;
-    } else {
-      ops.push({ kind: "add", newLine: j + 1, text: b[j] });
-      j++;
+    if (seg === "..") {
+      if (resolved.length > 0 && resolved[resolved.length - 1] !== "") {
+        resolved.pop();
+      }
+      continue;
     }
+    resolved.push(seg);
   }
-  while (i < m) {
-    ops.push({ kind: "del", oldLine: i + 1, text: a[i] });
-    i++;
-  }
-  while (j < n) {
-    ops.push({ kind: "add", newLine: j + 1, text: b[j] });
-    j++;
-  }
-  return ops;
+  return resolved.join(sep);
 }
 
 export function FilePreviewDrawer({
   request,
+  nodeName,
   loading,
   file,
   error,
-  nodeName,
+  resolvedTheme,
   messages,
-  onRefresh,
   onClose,
+  onRefresh,
   onOpenFile,
   getCachedRemoteImage,
   loadRemoteImage,
+  onOpenLightbox,
 }: FilePreviewDrawerProps) {
+  const [tab, setTab] = useState<PreviewTabMode>("rendered");
   const [copiedText, setCopiedText] = useState(false);
   const [copiedPath, setCopiedPath] = useState(false);
-  const [tab, setTab] = useState<PreviewTab>("raw");
-  const [zoomed, setZoomed] = useState(false);
   const [naturalDims, setNaturalDims] = useState<{ w: number; h: number } | null>(null);
-  const [drawerWidth, setDrawerWidth] = useState<number>(loadStoredPreviewWidth);
+  const [drawerWidth, setDrawerWidth] = useState<number>(readInitialDrawerWidth);
   const [resizing, setResizing] = useState(false);
-  const highlightRowRef = useRef<HTMLDivElement | null>(null);
+  const drawerWidthRef = useRef(drawerWidth);
+  drawerWidthRef.current = drawerWidth;
 
   function handleDrawerResizeStart(e: React.PointerEvent<HTMLDivElement>) {
     e.preventDefault();
     const startX = e.clientX;
-    const startW = drawerWidth;
-    let latestW = startW;
+    const startW = drawerWidthRef.current;
     setResizing(true);
-    document.body.classList.add("col-resizing");
+    document.body.style.cursor = "col-resize";
+    document.body.style.userSelect = "none";
 
     function onMove(ev: PointerEvent) {
-      const maxW = Math.max(420, Math.floor(window.innerWidth * 0.9));
-      latestW = Math.min(maxW, Math.max(MIN_PREVIEW_W, startW + (startX - ev.clientX)));
-      setDrawerWidth(latestW);
+      const maxAllowed = Math.min(
+        MAX_DRAWER_WIDTH,
+        Math.max(MIN_DRAWER_WIDTH, Math.round(window.innerWidth * 0.92)),
+      );
+      const next = Math.max(
+        MIN_DRAWER_WIDTH,
+        Math.min(maxAllowed, Math.round(startW + (startX - ev.clientX))),
+      );
+      drawerWidthRef.current = next;
+      setDrawerWidth(next);
     }
+
     function onUp() {
       setResizing(false);
-      document.body.classList.remove("col-resizing");
+      document.body.style.cursor = "";
+      document.body.style.userSelect = "";
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
       try {
-        localStorage.setItem(STORAGE_PREVIEW_W, String(Math.round(latestW)));
+        localStorage.setItem(STORAGE_DRAWER_WIDTH, String(drawerWidthRef.current));
       } catch {
         // ignore
       }
-      window.removeEventListener("pointermove", onMove);
-      window.removeEventListener("pointerup", onUp);
     }
+
     window.addEventListener("pointermove", onMove);
     window.addEventListener("pointerup", onUp);
   }
 
   function handleResetDrawerWidth() {
-    setDrawerWidth(DEFAULT_PREVIEW_W);
+    drawerWidthRef.current = DEFAULT_DRAWER_WIDTH;
+    setDrawerWidth(DEFAULT_DRAWER_WIDTH);
     try {
-      localStorage.setItem(STORAGE_PREVIEW_W, String(DEFAULT_PREVIEW_W));
+      localStorage.setItem(STORAGE_DRAWER_WIDTH, String(DEFAULT_DRAWER_WIDTH));
     } catch {
       // ignore
     }
   }
 
-  const isMarkdown = useMemo(
-    () => (file ? isMarkdownFile(file.resolvedPath || file.path, file.mimeType) : false),
-    [file],
+  const isMarkdown = Boolean(
+    file && isMarkdownFilePath(file.resolvedPath || file.path, file.mimeType),
   );
   const hasDiff = Boolean(
     file &&
       typeof file.diffBaselineText === "string" &&
       typeof file.text === "string" &&
       file.diffBaselineText !== file.text,
-  );
-
-  const diffOps = useMemo(
-    () =>
-      tab === "diff" && hasDiff && file
-        ? computeLineDiff(file.diffBaselineText ?? "", file.text ?? "")
-        : [],
-    [tab, hasDiff, file],
   );
 
   const markdownImageResolver = useMemo<RemoteImageResolver | undefined>(() => {
@@ -246,11 +196,15 @@ export function FilePreviewDrawer({
         return loadRemoteImage(resolved, request?.workspacePath);
       },
     };
-  }, [file?.path, file?.resolvedPath, getCachedRemoteImage, loadRemoteImage, request?.workspacePath]);
+  }, [
+    file?.path,
+    file?.resolvedPath,
+    getCachedRemoteImage,
+    loadRemoteImage,
+    request?.workspacePath,
+  ]);
 
-  // Reset active view mode and image zoom state when switching files
   useEffect(() => {
-    setZoomed(false);
     setNaturalDims(null);
     if (!file) return;
     if (isMarkdown && !request?.line) {
@@ -260,7 +214,6 @@ export function FilePreviewDrawer({
     }
   }, [file?.resolvedPath, file?.path, isMarkdown, request?.line]);
 
-  // Escape closes drawer
   useEffect(() => {
     if (!request) return;
     function onKey(ev: KeyboardEvent) {
@@ -272,25 +225,12 @@ export function FilePreviewDrawer({
     return () => window.removeEventListener("keydown", onKey);
   }, [request, onClose]);
 
-  // Auto-scroll target line into view
-  useEffect(() => {
-    if (
-      tab === "raw" &&
-      request?.line &&
-      typeof highlightRowRef.current?.scrollIntoView === "function"
-    ) {
-      highlightRowRef.current.scrollIntoView({ behavior: "smooth", block: "center" });
-    }
-  }, [file?.text, request?.line, tab]);
-
-  if (!request) return null;
-
-  const displayName = pathBasename(file?.resolvedPath || request.path);
-  const displayPath = file?.resolvedPath || request.path;
+  const displayName = request ? pathBasename(file?.resolvedPath || request.path) : "";
+  const displayPath = request ? file?.resolvedPath || request.path : "";
   const sizeLabel = formatByteSize(file?.byteSize);
   const imageMode = Boolean(file && isPreviewableImageFile(file));
   const imageSrc = file && imageMode ? buildPreviewImageSrc(file) : null;
-  const lines = typeof file?.text === "string" ? file.text.split("\n") : [];
+  const lineCount = typeof file?.text === "string" ? file.text.split("\n").length : 0;
 
   function handleMarkdownOpenFile(targetPath: string, line?: number) {
     if (!onOpenFile) return;
@@ -304,7 +244,7 @@ export function FilePreviewDrawer({
       setCopiedText(true);
       window.setTimeout(() => setCopiedText(false), 1600);
     } catch {
-      // ignore clipboard errors in restricted contexts
+      // ignore
     }
   }
 
@@ -315,17 +255,46 @@ export function FilePreviewDrawer({
       setCopiedPath(true);
       window.setTimeout(() => setCopiedPath(false), 1600);
     } catch {
-      // ignore clipboard errors in restricted contexts
+      // ignore
     }
   }
 
+  const pluginCtx =
+    request && file && file.exists
+      ? {
+          file,
+          tab,
+          resolvedTheme,
+          targetLine: request.line,
+          messages,
+          onOpenFile: handleMarkdownOpenFile,
+          markdownImageResolver,
+          onOpenLightbox,
+          onNaturalDimensions: setNaturalDims,
+        }
+      : null;
+  const activePlugin = pluginCtx ? defaultPreviewPlugins.resolve(pluginCtx) : null;
+
   return (
-    <div className="file-preview-layer" role="dialog" aria-label={displayName}>
-      <div className="file-preview-backdrop" onClick={onClose} />
-      <aside
-        className={`file-preview-drawer ${resizing ? "resizing" : ""}`}
-        style={{ width: `min(${drawerWidth}px, 94vw)` }}
-      >
+    <AeroPresence>
+      {request && (
+        <div className="file-preview-layer" role="dialog" aria-label={displayName}>
+          <motion.div
+            className="file-preview-backdrop"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.18 }}
+            onClick={onClose}
+          />
+          <motion.aside
+            className={`file-preview-drawer ${resizing ? "resizing" : ""}`}
+            style={{ width: `min(${drawerWidth}px, 94vw)` }}
+            initial={{ x: "100%" }}
+            animate={{ x: 0 }}
+            exit={{ x: "100%" }}
+            transition={AERO_SNAPPY}
+          >
         <div
           className="panel-resizer left"
           role="separator"
@@ -335,6 +304,7 @@ export function FilePreviewDrawer({
           onPointerDown={handleDrawerResizeStart}
           onDoubleClick={handleResetDrawerWidth}
         />
+
         <div className="file-preview-header">
           <div className="file-preview-title-block">
             <div className="file-preview-title-row">
@@ -366,26 +336,15 @@ export function FilePreviewDrawer({
 
           <div className="file-preview-actions">
             {imageSrc && (
-              <>
-                <button
-                  type="button"
-                  className={`icon-btn ${zoomed ? "active" : ""}`}
-                  title={zoomed ? messages.zoomFit : messages.zoomActual}
-                  aria-label={zoomed ? messages.zoomFit : messages.zoomActual}
-                  onClick={() => setZoomed((v) => !v)}
-                >
-                  {zoomed ? <ZoomOut size={14} /> : <ZoomIn size={14} />}
-                </button>
-                <a
-                  href={imageSrc}
-                  download={displayName}
-                  className="icon-btn"
-                  title={messages.download}
-                  aria-label={messages.download}
-                >
-                  <Download size={14} />
-                </a>
-              </>
+              <a
+                href={imageSrc}
+                download={displayName}
+                className="icon-btn"
+                title={messages.download}
+                aria-label={messages.download}
+              >
+                <Download size={14} />
+              </a>
             )}
             {file?.text && !imageMode && (
               <button
@@ -429,8 +388,8 @@ export function FilePreviewDrawer({
                 {naturalDims.w} × {naturalDims.h}
               </span>
             )}
-            {lines.length > 0 && !imageMode && (
-              <span className="pill mono">{lines.length} lines</span>
+            {lineCount > 0 && !imageMode && (
+              <span className="pill mono">{lineCount} lines</span>
             )}
             {file?.truncated && (
               <span className="pill accent mono">{messages.truncatedBadge}</span>
@@ -448,7 +407,15 @@ export function FilePreviewDrawer({
                   className={`file-preview-tab ${tab === "rendered" ? "active" : ""}`}
                   onClick={() => setTab("rendered")}
                 >
-                  {messages.renderedPreview}
+                  {tab === "rendered" && (
+                    <motion.span
+                      layoutId="preview-tab-bg"
+                      className="file-preview-tab-bg"
+                      transition={AERO_SPRING}
+                      aria-hidden="true"
+                    />
+                  )}
+                  <span className="relative z-10">{messages.renderedPreview}</span>
                 </button>
               )}
               <button
@@ -456,7 +423,15 @@ export function FilePreviewDrawer({
                 className={`file-preview-tab ${tab === "raw" ? "active" : ""}`}
                 onClick={() => setTab("raw")}
               >
-                {messages.rawSource}
+                {tab === "raw" && (
+                  <motion.span
+                    layoutId="preview-tab-bg"
+                    className="file-preview-tab-bg"
+                    transition={AERO_SPRING}
+                    aria-hidden="true"
+                  />
+                )}
+                <span className="relative z-10">{messages.rawSource}</span>
               </button>
               {hasDiff && (
                 <button
@@ -464,7 +439,15 @@ export function FilePreviewDrawer({
                   className={`file-preview-tab ${tab === "diff" ? "active" : ""}`}
                   onClick={() => setTab("diff")}
                 >
-                  {messages.diffPreview}
+                  {tab === "diff" && (
+                    <motion.span
+                      layoutId="preview-tab-bg"
+                      className="file-preview-tab-bg"
+                      transition={AERO_SPRING}
+                      aria-hidden="true"
+                    />
+                  )}
+                  <span className="relative z-10">{messages.diffPreview}</span>
                 </button>
               )}
             </div>
@@ -477,84 +460,27 @@ export function FilePreviewDrawer({
               <span className="status-dot accent pulse" />
               <span>{messages.loadingFile}</span>
             </div>
-          ) : error && !file?.text && !imageSrc ? (
+          ) : error && !file?.text && !imageSrc && !file?.base64Bytes ? (
             <div className="file-preview-error">
-              <AlertTriangle size={16} />
+              <AlertCircle size={15} />
               <span>{error}</span>
             </div>
-          ) : file && !file.exists ? (
+          ) : !file || !file.exists ? (
             <div className="file-preview-error">
-              <AlertTriangle size={16} />
-              <span>{file.error || messages.fileNotFound}</span>
+              <AlertCircle size={15} />
+              <span>{file?.error || error || messages.fileNotFound}</span>
             </div>
-          ) : imageSrc ? (
-            <div className={`file-preview-image-stage ${zoomed ? "zoomed" : ""}`}>
-              <img
-                src={imageSrc}
-                alt={displayName}
-                className={`file-preview-image ${zoomed ? "zoomed" : ""}`}
-                title={zoomed ? messages.zoomFit : messages.zoomActual}
-                onClick={() => setZoomed((v) => !v)}
-                onLoad={(ev) => {
-                  const img = ev.currentTarget;
-                  if (img.naturalWidth > 0 && img.naturalHeight > 0) {
-                    setNaturalDims({ w: img.naturalWidth, h: img.naturalHeight });
-                  }
-                }}
-              />
-            </div>
-          ) : tab === "rendered" && file?.text ? (
-            <div className="file-preview-markdown">
-              <MarkdownView
-                content={file.text}
-                copyLabel={messages.copyCode}
-                copiedLabel={messages.copied}
-                imageLabels={{
-                  inspect: messages.inspectImage,
-                  notFound: messages.imageNotFound,
-                  loading: messages.loadingImage,
-                }}
-                onOpenFile={onOpenFile ? handleMarkdownOpenFile : undefined}
-                imageResolver={markdownImageResolver}
-              />
-            </div>
-          ) : tab === "diff" && hasDiff && file ? (
-            <div className="file-preview-diff-list" role="region" aria-label="Unified diff">
-              {diffOps.map((op, i) => (
-                <div key={i} className={`diff-row diff-row-${op.kind}`}>
-                  <span className="diff-gutter-num">{op.oldLine ?? ""}</span>
-                  <span className="diff-gutter-num">{op.newLine ?? ""}</span>
-                  <span className="diff-gutter-sig">
-                    {op.kind === "del" ? "-" : op.kind === "add" ? "+" : " "}
-                  </span>
-                  <span className="diff-row-text">{op.text || " "}</span>
-                </div>
-              ))}
-            </div>
-          ) : typeof file?.text === "string" ? (
-            <div className="file-preview-code" role="region" aria-label="File source">
-              {lines.map((lineText, idx) => {
-                const lineNum = idx + 1;
-                const isTarget = request.line === lineNum;
-                return (
-                  <div
-                    key={lineNum}
-                    ref={isTarget ? highlightRowRef : undefined}
-                    className={`code-line-row ${isTarget ? "highlighted" : ""}`}
-                  >
-                    <span className="code-line-num">{lineNum}</span>
-                    <span className="code-line-text">{lineText || " "}</span>
-                  </div>
-                );
-              })}
-            </div>
+          ) : activePlugin && pluginCtx ? (
+            activePlugin.render(pluginCtx)
           ) : (
             <div className="file-preview-empty">
-              <span>{file?.error || messages.binaryBadge}</span>
+              <span>{file.error || "Binary file preview unavailable"}</span>
             </div>
           )}
         </div>
-      </aside>
-    </div>
+          </motion.aside>
+        </div>
+      )}
+    </AeroPresence>
   );
 }

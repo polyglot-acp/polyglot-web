@@ -176,4 +176,32 @@ describe("MarkdownView local file link & inline path interception", () => {
     // Markdown table is wrapped in horizontal scroll container
     expect(container.querySelector(".md-table-wrap table")).not.toBeNull();
   });
+
+  it("renders KaTeX inline/block math, highlight.js code highlighting, and Mermaid/HTML sandbox slots", () => {
+    const md = [
+      "Einstein formula $E = mc^2$ inline.",
+      "$$\\int_0^1 x^2 dx = \\frac{1}{3}$$",
+      "```typescript\nexport const answer: number = 42;\n```",
+      "```mermaid\ngraph LR\n  A[Client] --> B[Hub]\n```",
+      "```html\n<div class='demo'>Hello Sandbox</div>\n```",
+    ].join("\n\n");
+
+    const { container } = render(<MarkdownView content={md} />);
+
+    // KaTeX math spans rendered cleanly
+    expect(container.querySelectorAll(".katex").length).toBeGreaterThanOrEqual(2);
+    expect(container.querySelector(".md-math-block")).not.toBeNull();
+
+    // highlight.js syntax highlighting applied on fenced TypeScript block
+    expect(container.querySelector("code.hljs")).not.toBeNull();
+    expect(container.querySelector(".hljs-keyword")).not.toBeNull();
+
+    // Mermaid & HTML preview cards mounted safely (HTML starts in Source and toggles to sandboxed iframe)
+    expect(container.querySelector('[data-md-mermaid="true"] .code-block-shell')).not.toBeNull();
+    expect(container.querySelector('iframe[title="HTML preview"]')).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Preview" }));
+    const iframe = container.querySelector('iframe[title="HTML preview"]');
+    expect(iframe).not.toBeNull();
+    expect(iframe?.getAttribute("sandbox")).toBe("allow-scripts");
+  });
 });

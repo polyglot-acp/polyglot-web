@@ -42,11 +42,14 @@ import {
   mergeNodeInventoryIntoSessionState,
   mergeNodePresence,
   normalizeConfigOptions,
+  prependRemoteEntriesPage,
   remoteSessionKey,
   upsertNodeSessionHeader,
 } from "./remoteSessionState";
 
 const MAX_REMOTE_ASSET_CACHE = 64;
+const SUBSCRIBE_SNAPSHOT_TIMEOUT_MS = 12_000;
+const DEFAULT_REMOTE_TAIL_LIMIT = 60;
 
 function remoteAssetCacheKey(nodeId: string, path: string, workspacePath?: string): string {
   return `${nodeId}::${workspacePath ?? ""}::${path.trim()}`;
@@ -101,6 +104,7 @@ export function useC2CRemote({
   const [decidingApprovalIds, setDecidingApprovalIds] = useState<Set<string>>(() => new Set());
   const [updatingConfigId, setUpdatingConfigId] = useState<string | null>(null);
   const [switchingProvider, setSwitchingProvider] = useState(false);
+  const [loadingMoreNodeIds, setLoadingMoreNodeIds] = useState<Set<string>>(() => new Set());
 
   const [previewRequest, setPreviewRequest] = useState<RemoteFilePreviewRequest | null>(null);
   const [previewLoading, setPreviewLoading] = useState(false);
@@ -171,8 +175,31 @@ export function useC2CRemote({
       onAuthError: () => {
         onErrorRef.current("Session token expired or revoked. Please reconnect.");
       },
-      onError: (_code, message) => {
+      onError: (code, message) => {
         onErrorRef.current(message);
+        const active = activeRemoteRefCurrent.current;
+        if (
+          active &&
+          (code === "subscribe_failed" ||
+            code === "session_not_found" ||
+            code === "engine_unavailable" ||
+            code === "node_offline")
+        ) {
+          const key = remoteSessionKey(active.nodeId, active.sessionId);
+          setRemoteSessionsByKey((prev) => {
+            const cur = prev[key];
+            if (!cur || !cur.loading) return prev;
+            return {
+              ...prev,
+              [key]: {
+                ...cur,
+                loading: false,
+                subscribeTimedOut: false,
+                error: { message },
+              },
+            };
+          });
+        }
       },
       onNodePresence: (incomingNodes) => {
         setNodes((prev) => mergeNodePresence(prev, incomingNodes));
@@ -458,9 +485,143 @@ export function useC2CRemote({
           [key]: createInitialRemoteSessionState(nodeId, sessionId, seedHeader),
         }));
       }
-      hubSocketRef.current?.subscribeSession(nodeId, sessionId, existing?.seq);
+      hubSocketRef.current?.subscribeSession(
+        nodeId,
+        sessionId,
+        existing?.seq,
+        DEFAULT_REMOTE_TAIL_LIMIT,
+      );
     },
     [connection?.demoMode, onRemoteSelected],
+  );
+
+  // Guard against silent snapshot stalls (e.g. disconnected/busy remote node)
+  useEffect(() => {
+    if (!activeRemoteRef || connection?.demoMode) return;
+    const key = remoteSessionKey(activeRemoteRef.nodeId, activeRemoteRef.sessionId);
+    const cur = remoteSessionsByKey[key];
+    if (!cur || !cur.loading || cur.entries.length > 0) return;
+
+    const timer = window.setTimeout(() => {
+      setRemoteSessionsByKey((prev) => {
+        const latest = prev[key];
+        if (!latest || !latest.loading || latest.entries.length > 0) return prev;
+        return {
+          ...prev,
+          [key]: { ...latest, subscribeTimedOut: true },
+        };
+      });
+    }, SUBSCRIBE_SNAPSHOT_TIMEOUT_MS);
+    return () => window.clearTimeout(timer);
+  }, [activeRemoteRef, connection?.demoMode, remoteSessionsByKey]);
+
+  const retrySubscribeActiveSession = useCallback(() => {
+    const active = activeRemoteRefCurrent.current;
+    if (!active || connection?.demoMode) return;
+    const key = remoteSessionKey(active.nodeId, active.sessionId);
+    setRemoteSessionsByKey((prev) => {
+      const cur = prev[key];
+      if (!cur) return prev;
+      return {
+        ...prev,
+        [key]: {
+          ...cur,
+          loading: true,
+          subscribeTimedOut: false,
+          error: null,
+        },
+      };
+    });
+    hubSocketRef.current?.subscribeSession(
+      active.nodeId,
+      active.sessionId,
+      0,
+      DEFAULT_REMOTE_TAIL_LIMIT,
+    );
+  }, [connection?.demoMode]);
+
+  const loadOlderRemoteEntries = useCallback(async () => {
+    const active = activeRemoteRefCurrent.current;
+    if (!active || !connection || connection.demoMode) return;
+    const key = remoteSessionKey(active.nodeId, active.sessionId);
+    const cur = remoteSessionsRef.current[key];
+    if (!cur || !cur.hasMoreBefore || cur.loadingMoreBefore) return;
+    const socket = hubSocketRef.current;
+    if (!socket) return;
+
+    setRemoteSessionsByKey((prev) => {
+      const latest = prev[key];
+      if (!latest) return prev;
+      return { ...prev, [key]: { ...latest, loadingMoreBefore: true } };
+    });
+    try {
+      const page = await socket.fetchSessionEntriesPage({
+        nodeId: active.nodeId,
+        sessionId: active.sessionId,
+        beforeSeq: cur.oldestSeq ?? undefined,
+        limit: 50,
+      });
+      setRemoteSessionsByKey((prev) => {
+        const latest = prev[key];
+        if (!latest) return prev;
+        return { ...prev, [key]: prependRemoteEntriesPage(latest, page) };
+      });
+    } catch (err) {
+      setRemoteSessionsByKey((prev) => {
+        const latest = prev[key];
+        if (!latest) return prev;
+        return { ...prev, [key]: { ...latest, loadingMoreBefore: false } };
+      });
+      onErrorRef.current(
+        err instanceof Error ? err.message : "Failed to load earlier messages",
+      );
+    }
+  }, [connection]);
+
+  const loadMoreNodeSessions = useCallback(
+    async (nodeId: string) => {
+      if (!connection || connection.demoMode) return;
+      const node = nodesRef.current.find((n) => n.nodeId === nodeId);
+      if (!node || !node.hasMoreSessions) return;
+      const socket = hubSocketRef.current;
+      if (!socket) return;
+
+      setLoadingMoreNodeIds((prev) => {
+        const next = new Set(prev);
+        next.add(nodeId);
+        return next;
+      });
+      try {
+        const offset = node.sessions?.length ?? 0;
+        const page = await socket.listNodeSessions({ nodeId, offset, limit: 40 });
+        setNodes((prev) =>
+          prev.map((n) => {
+            if (n.nodeId !== nodeId) return n;
+            const existing = n.sessions ?? [];
+            const seen = new Set(existing.map((s) => s.id));
+            const merged = [...existing, ...page.sessions.filter((s) => !seen.has(s.id))];
+            return {
+              ...n,
+              sessions: merged,
+              totalSessionCount: Math.max(page.totalCount, merged.length),
+              activeSessionCount: Math.max(page.totalCount, merged.length),
+              hasMoreSessions: page.hasMore && merged.length < page.totalCount,
+            };
+          }),
+        );
+      } catch (err) {
+        onErrorRef.current(
+          err instanceof Error ? err.message : "Failed to load more node sessions",
+        );
+      } finally {
+        setLoadingMoreNodeIds((prev) => {
+          const next = new Set(prev);
+          next.delete(nodeId);
+          return next;
+        });
+      }
+    },
+    [connection, setNodes],
   );
 
   const createRemoteSession = useCallback(
@@ -1143,6 +1304,23 @@ export function useC2CRemote({
         return;
       }
 
+      const prevStateSnapshot = curState;
+      // Optimistically update the displayed agent so the selector transitions smoothly
+      // without flickering or waiting for the full RPC round-trip.
+      if (curState) {
+        setRemoteSessionsByKey((prev) => {
+          const cur = prev[key];
+          if (!cur) return prev;
+          return {
+            ...prev,
+            [key]: {
+              ...cur,
+              header: { ...cur.header, agentId: targetAgentId },
+            },
+          };
+        });
+      }
+
       setSwitchingProvider(true);
       try {
         const socket = hubSocketRef.current;
@@ -1186,6 +1364,12 @@ export function useC2CRemote({
           }),
         );
       } catch (err) {
+        if (prevStateSnapshot) {
+          setRemoteSessionsByKey((prev) => ({
+            ...prev,
+            [key]: prevStateSnapshot,
+          }));
+        }
         onErrorRef.current(
           err instanceof Error ? err.message : "Failed to switch remote agent",
         );
@@ -1431,6 +1615,99 @@ export function useC2CRemote({
     setPreviewLoading(false);
   }, []);
 
+  const createAndSendRemotePrompt = useCallback(
+    async (input: {
+      nodeId: string;
+      projectId?: string;
+      workspacePath?: string;
+      agentId?: string;
+      prompt: string;
+      attachments?: ComposerAttachment[];
+      workflowModeName?: string;
+    }): Promise<boolean> => {
+      if (!connection) return false;
+      const trimmed = input.prompt.trim();
+      const hasContent =
+        trimmed.length > 0 ||
+        Boolean(input.attachments && input.attachments.length > 0) ||
+        Boolean(input.workflowModeName);
+      if (!hasContent) return false;
+      onErrorRef.current(null);
+      setCreatingRemoteNodeId(input.nodeId);
+
+      try {
+        const title = trimmed.length > 48 ? `${trimmed.slice(0, 48)}…` : trimmed || undefined;
+        if (connection.demoMode) {
+          const sessionId = `sess_demo_${Date.now()}`;
+          const createdHeader: RemoteSessionHeader = {
+            id: sessionId,
+            nodeId: input.nodeId,
+            title: title || "New Desktop Session",
+            projectId: input.projectId,
+            workspacePath: input.workspacePath || "/workspace/polyglot-server",
+            worktreeBranch: "main",
+            agentId: input.agentId || "codex",
+            status: "idle",
+            entryCount: 0,
+          };
+          setNodes((prev) => upsertNodeSessionHeader(prev, input.nodeId, createdHeader));
+          const key = remoteSessionKey(input.nodeId, sessionId);
+          setRemoteSessionsByKey((prev) => ({
+            ...prev,
+            [key]: buildDemoRemoteSessionState(input.nodeId, sessionId, createdHeader),
+          }));
+          selectRemoteSession(input.nodeId, sessionId);
+          await runDemoRemoteTurn(input.nodeId, sessionId, input.prompt, {
+            attachments: input.attachments,
+            workflowModeName: input.workflowModeName,
+          });
+          return true;
+        }
+
+        const socket = hubSocketRef.current;
+        if (!socket) {
+          throw new Error("Hub WebSocket is not connected.");
+        }
+        const created = await socket.createSession({
+          nodeId: input.nodeId,
+          projectId: input.projectId,
+          workspacePath: input.workspacePath,
+          agentId: input.agentId,
+          title,
+          select: false,
+        });
+        const header: RemoteSessionHeader = created.session ?? {
+          id: created.sessionId,
+          nodeId: input.nodeId,
+          title: title || created.sessionId,
+          projectId: input.projectId,
+          workspacePath: input.workspacePath,
+          agentId: input.agentId,
+          status: "idle",
+        };
+        setNodes((prev) => upsertNodeSessionHeader(prev, input.nodeId, header));
+        selectRemoteSession(input.nodeId, created.sessionId);
+        socket.sendPrompt({
+          nodeId: input.nodeId,
+          sessionId: created.sessionId,
+          prompt: input.prompt,
+          attachments: input.attachments,
+          workflowModeName: input.workflowModeName,
+          senderDeviceName: deviceName || "Polyglot Web",
+        });
+        return true;
+      } catch (err) {
+        onErrorRef.current(
+          err instanceof Error ? err.message : "Failed to start remote session",
+        );
+        return false;
+      } finally {
+        setCreatingRemoteNodeId(null);
+      }
+    },
+    [connection, deviceName, runDemoRemoteTurn, selectRemoteSession, setNodes],
+  );
+
   return {
     wsStatus,
     activeRemoteRef,
@@ -1441,6 +1718,7 @@ export function useC2CRemote({
     decidingApprovalIds,
     updatingConfigId,
     switchingProvider,
+    loadingMoreNodeIds,
     previewRequest,
     previewLoading,
     previewFile,
@@ -1452,7 +1730,11 @@ export function useC2CRemote({
     getCachedRemoteImage,
     loadRemoteImage,
     selectRemoteSession,
+    retrySubscribeActiveSession,
+    loadOlderRemoteEntries,
+    loadMoreNodeSessions,
     createRemoteSession,
+    createAndSendRemotePrompt,
     sendRemotePrompt,
     runRemoteShell,
     highlightRemoteShell,

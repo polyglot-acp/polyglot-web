@@ -4,9 +4,9 @@ Self-contained browser Core capable of running a complete **pure C2C Desktop Rem
 
 ## Ownership
 
-- **`core/api/`**: `PolyglotClient` (REST + SSE + `POST /v1/ws-ticket` + `normalizeCloudSession`), `HubSocket` (single-use ticket WS upgrade, exponential backoff reconnect, `fromSeq` resubscribe, C2C RPCs), and `types.ts` aligned 1:1 with `polyglot-acpd/spec/hub-protocol-v1.schema.json`.
-- **`core/c2c/`**: `useC2CRemote` hook, pure `remoteSessionState` reducers, and `RemoteTranscriptView` (C2C telemetry bar + interactive single-winner `ApprovalCard`).
-- **`core/ui/`**: Unified SoT `TranscriptEntryList` (all 6 `TranscriptEntry` variants shared by C2C and `ext/chat`), `Sidebar`, `Composer`, `ContextPanel`, `CommandPalette`, `ConnectGate`, `MarkdownView`, and `ErrorBoundary`.
+- **`core/api/`**: `PolyglotClient` (REST + SSE + paginated cloud session/entry APIs + `POST /v1/ws-ticket` + `normalizeCloudSession`), `HubSocket` (single-use ticket WS upgrade, exponential backoff reconnect, `fromSeq`/`tailLimit` resubscribe, `session.entries.page`, `node.sessions.list`, and C2C RPCs), and `types.ts` aligned 1:1 with `polyglot-acpd/spec/hub-protocol-v1.schema.json`.
+- **`core/c2c/`**: `useC2CRemote` hook (with snapshot timeout/retry & pagination), pure `remoteSessionState` reducers, `RemoteTranscriptView` (Deep Space C2C telemetry bar + interactive single-winner `ApprovalCard`), `FilePreviewDrawer`, and **`core/c2c/preview/`** (`PreviewPluginRegistry` mirroring Desktop `DefaultPreviewPlugins`: lazy Monaco Editor & Diff, `react-zoom-pan-pinch` + Radix Lightbox, rendered Markdown, native PDF/Audio/Video).
+- **`core/ui/`**: Unified SoT `TranscriptEntryList` (with `@tanstack/react-virtual` & ANSI coloring), `HeroStage` (centered Home + first-class Deep Space remote launcher), `Sidebar`, `Composer`, `AerospaceSelect` (Radix Popover), `CommandPalette` (`cmdk` + Radix Dialog), `ContextPanel`, `ConnectGate`, `MarkdownView` (KaTeX + `highlight.js` core + lazy Mermaid + sandboxed HTML), and `ErrorBoundary`.
 - **`core/i18n/`**, **`core/theme/`**, **`core/demo/`**: Bilingual `zh`/`en` copy, Aerospace theme presets, and isolated demo fixtures.
 
 ## Coupling

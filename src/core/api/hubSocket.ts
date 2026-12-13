@@ -12,7 +12,9 @@ import type {
   RemoteApprovalRequest,
   RemoteCommandSummary,
   RemoteConfigOption,
+  RemoteEntriesPageResult,
   RemoteFileReadResult,
+  RemoteNodeSessionsPageResult,
   RemoteSessionHeader,
   RemoteSessionSnapshot,
   RemoteSkillSummary,
@@ -146,6 +148,7 @@ interface ActiveSubscription {
   nodeId: string;
   sessionId: string;
   lastSeq: number;
+  tailLimit?: number;
 }
 
 interface PendingRpc {
@@ -326,15 +329,98 @@ export class HubSocket {
     return { sessionId, session };
   }
 
-  subscribeSession(nodeId: string, sessionId: string, fromSeq?: number): void {
+  subscribeSession(
+    nodeId: string,
+    sessionId: string,
+    fromSeq?: number,
+    tailLimit = 60,
+  ): void {
     const key = remoteSessionKey(nodeId, sessionId);
     const existing = this.activeSubscriptions.get(key);
     const seq = fromSeq !== undefined ? fromSeq : existing?.lastSeq ?? 0;
-    this.activeSubscriptions.set(key, { nodeId, sessionId, lastSeq: seq });
+    this.activeSubscriptions.set(key, { nodeId, sessionId, lastSeq: seq, tailLimit });
 
     if (this.ws && this.ws.readyState === 1) {
-      this.sendSubscribeFrame(nodeId, sessionId, seq);
+      this.sendSubscribeFrame(nodeId, sessionId, seq, tailLimit);
     }
+  }
+
+  async fetchSessionEntriesPage(input: {
+    nodeId: string;
+    sessionId: string;
+    beforeSeq?: number;
+    limit?: number;
+  }): Promise<RemoteEntriesPageResult> {
+    const payload: Record<string, unknown> = {
+      nodeId: input.nodeId,
+      sessionId: input.sessionId,
+      limit: input.limit ?? 50,
+    };
+    if (typeof input.beforeSeq === "number") {
+      payload.beforeSeq = input.beforeSeq;
+    }
+    const ack = await this.sendRpc<{
+      ok?: boolean;
+      sessionId?: string;
+      entries?: unknown[];
+      totalEntryCount?: number;
+      hasMoreBefore?: boolean;
+      oldestSeq?: number | null;
+    }>("session.entries.page", payload, input.nodeId);
+
+    const entries = Array.isArray(ack.entries)
+      ? (ack.entries as RemoteEntriesPageResult["entries"])
+      : [];
+    return {
+      sessionId: ack.sessionId || input.sessionId,
+      entries,
+      totalEntryCount:
+        typeof ack.totalEntryCount === "number" ? ack.totalEntryCount : entries.length,
+      hasMoreBefore: Boolean(ack.hasMoreBefore),
+      oldestSeq: typeof ack.oldestSeq === "number" ? ack.oldestSeq : null,
+    };
+  }
+
+  async listNodeSessions(input: {
+    nodeId: string;
+    limit?: number;
+    offset?: number;
+    projectId?: string;
+    query?: string;
+  }): Promise<RemoteNodeSessionsPageResult> {
+    const payload: Record<string, unknown> = {
+      nodeId: input.nodeId,
+      limit: input.limit ?? 40,
+      offset: input.offset ?? 0,
+    };
+    if (input.projectId) payload.projectId = input.projectId;
+    if (input.query) payload.query = input.query;
+
+    const ack = await this.sendRpc<{
+      ok?: boolean;
+      sessions?: RemoteSessionHeader[];
+      totalCount?: number;
+      limit?: number;
+      offset?: number;
+      hasMore?: boolean;
+      nextOffset?: number;
+    }>("node.sessions.list", payload, input.nodeId);
+
+    const sessions = Array.isArray(ack.sessions)
+      ? ack.sessions.map((s) => ({ ...s, nodeId: s.nodeId || input.nodeId }))
+      : [];
+    const offset = typeof ack.offset === "number" ? ack.offset : input.offset ?? 0;
+    const totalCount =
+      typeof ack.totalCount === "number" ? ack.totalCount : offset + sessions.length;
+    return {
+      sessions,
+      totalCount,
+      limit: typeof ack.limit === "number" ? ack.limit : input.limit ?? 40,
+      offset,
+      hasMore: Boolean(ack.hasMore),
+      nextOffset:
+        typeof ack.nextOffset === "number" ? ack.nextOffset : offset + sessions.length,
+    };
   }
 
   unsubscribeSession(nodeId: string, sessionId: string): void {
@@ -530,7 +616,12 @@ export class HubSocket {
     return ack.file;
   }
 
-  private sendSubscribeFrame(nodeId: string, sessionId: string, fromSeq: number): void {
+  private sendSubscribeFrame(
+    nodeId: string,
+    sessionId: string,
+    fromSeq: number,
+    tailLimit?: number,
+  ): void {
     const payload: Record<string, unknown> = {
       nodeId,
       sessionId,
@@ -538,6 +629,9 @@ export class HubSocket {
     };
     if (fromSeq > 0) {
       payload.fromSeq = fromSeq;
+    }
+    if (tailLimit && tailLimit > 0) {
+      payload.tailLimit = tailLimit;
     }
     this.sendEnvelope("session.subscribe", payload, nodeId);
   }
@@ -613,7 +707,7 @@ export class HubSocket {
       this.setStatus("connected");
 
       for (const sub of this.activeSubscriptions.values()) {
-        this.sendSubscribeFrame(sub.nodeId, sub.sessionId, sub.lastSeq);
+        this.sendSubscribeFrame(sub.nodeId, sub.sessionId, sub.lastSeq, sub.tailLimit);
       }
     };
 

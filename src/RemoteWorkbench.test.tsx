@@ -70,9 +70,10 @@ describe("C2C Desktop WebSocket Remote Workbench", () => {
 
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === "string" ? input : input.toString();
+      const pathname = new URL(url, "http://localhost").pathname;
       const method = (init?.method ?? "GET").toUpperCase();
 
-      if (url.endsWith("/v1/health")) {
+      if (pathname === "/v1/health") {
         return new Response(
           JSON.stringify({
             ok: true,
@@ -92,7 +93,7 @@ describe("C2C Desktop WebSocket Remote Workbench", () => {
           headers: { "Content-Type": "application/json" },
         });
       }
-      if (url.endsWith("/v1/profiles") || url.endsWith("/v1/cloud-sessions")) {
+      if (pathname === "/v1/profiles" || pathname === "/v1/cloud-sessions") {
         return new Response(JSON.stringify({ ok: false, error: "Not Found" }), {
           status: 404,
           headers: { "Content-Type": "application/json" },
@@ -195,7 +196,7 @@ describe("C2C Desktop WebSocket Remote Workbench", () => {
       });
     });
 
-    expect(await screen.findByText("Studio Desktop")).toBeInTheDocument();
+    expect((await screen.findAllByText("Studio Desktop")).length).toBeGreaterThanOrEqual(1);
     expect(screen.getByText("WS 实时")).toBeInTheDocument();
     expect(nodeFetchCount).toBe(1);
   });
@@ -204,9 +205,10 @@ describe("C2C Desktop WebSocket Remote Workbench", () => {
     const now = new Date().toISOString();
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === "string" ? input : input.toString();
+      const pathname = new URL(url, "http://localhost").pathname;
       const method = (init?.method ?? "GET").toUpperCase();
 
-      if (url.endsWith("/v1/health")) {
+      if (pathname === "/v1/health") {
         return new Response(
           JSON.stringify({
             ok: true,
@@ -260,7 +262,7 @@ describe("C2C Desktop WebSocket Remote Workbench", () => {
           headers: { "Content-Type": "application/json" },
         });
       }
-      if (url.endsWith("/v1/cloud-sessions")) {
+      if (pathname === "/v1/cloud-sessions") {
         return new Response(JSON.stringify({ ok: true, sessions: [], providers: [] }), {
           status: 200,
           headers: { "Content-Type": "application/json" },
@@ -641,8 +643,9 @@ describe("C2C Desktop WebSocket Remote Workbench", () => {
     const now = new Date().toISOString();
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === "string" ? input : input.toString();
+      const pathname = new URL(url, "http://localhost").pathname;
       const method = (init?.method ?? "GET").toUpperCase();
-      if (url.endsWith("/v1/health")) {
+      if (pathname === "/v1/health") {
         return new Response(
           JSON.stringify({
             ok: true,
@@ -654,7 +657,7 @@ describe("C2C Desktop WebSocket Remote Workbench", () => {
           { status: 200, headers: { "Content-Type": "application/json" } },
         );
       }
-      if (url.endsWith("/v1/me") || url.endsWith("/v1/profiles") || url.endsWith("/v1/cloud-sessions")) {
+      if (pathname === "/v1/me" || pathname === "/v1/profiles" || pathname === "/v1/cloud-sessions") {
         return new Response(JSON.stringify({ ok: false, error: "Not Found" }), {
           status: 404,
           headers: { "Content-Type": "application/json" },
@@ -919,5 +922,49 @@ describe("C2C Desktop WebSocket Remote Workbench", () => {
 
     expect(await screen.findByText("func SwitchProvider() {}")).toBeInTheDocument();
     expect(screen.getByText("L2")).toBeInTheDocument();
+  });
+
+  it("allows collapsing sidebar project folders and nodes even when a child session is active, and supports first-class Deep Space remote launch on Hero", async () => {
+    render(<App />);
+    fireEvent.click(screen.getByRole("button", { name: /本地预览模式/ }));
+
+    // 1. Hero screen first-class remote C2C strip switches target to Deep Space Cyan
+    const heroRemoteTab = screen.getByRole("tab", { name: /Home Desktop \(C2C\)/i });
+    fireEvent.click(heroRemoteTab);
+    expect(heroRemoteTab).toHaveAttribute("aria-selected", "true");
+    expect(document.querySelector(".empty-state.remote-uplink-mode")).not.toBeNull();
+
+    // Return to Cloud target on Hero
+    const heroCloudTab = screen.getByRole("tab", { name: /云端直连|Cloud Direct/i });
+    fireEvent.click(heroCloudTab);
+    expect(heroCloudTab).toHaveAttribute("aria-selected", "true");
+    expect(document.querySelector(".empty-state.remote-uplink-mode")).toBeNull();
+
+    // 2. Expand Demo Desktop node and select active remote session inside project folder
+    const nodeBtn = screen.getByRole("button", { name: /^Home Desktop \(C2C\)/ });
+    fireEvent.click(nodeBtn);
+    const sessionBtn = screen.getByRole("button", { name: /Verify Hub WS ticket auth/ });
+    fireEvent.click(sessionBtn);
+
+    expect(
+      await screen.findByText(/Run Hub WebSocket ticket unit tests/),
+    ).toBeInTheDocument();
+
+    // 3. Click the project folder header while its child session is active -> MUST collapse!
+    const projectBtn = screen.getByRole("button", { name: /^polyglot-server/ });
+    expect(projectBtn).toHaveAttribute("aria-expanded", "true");
+    fireEvent.click(projectBtn);
+    expect(projectBtn).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByRole("button", { name: /Verify Hub WS ticket auth/ })).toBeNull();
+
+    // Re-expand project folder
+    fireEvent.click(projectBtn);
+    expect(projectBtn).toHaveAttribute("aria-expanded", "true");
+
+    // 4. Click the node header while its child session is active -> MUST collapse!
+    expect(nodeBtn).toHaveAttribute("aria-expanded", "true");
+    fireEvent.click(nodeBtn);
+    expect(nodeBtn).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByRole("button", { name: /^polyglot-server/ })).toBeNull();
   });
 });

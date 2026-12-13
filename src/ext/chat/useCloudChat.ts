@@ -3,6 +3,7 @@ import { useCallback, useMemo, useRef, useState } from "react";
 import type { PolyglotClient } from "../../core/api/client";
 import type {
   CloudSessionRecord,
+  CloudSessionsPageResult,
   ConnectionConfig,
   ExecutionTrack,
   HubNodeInfo,
@@ -39,6 +40,11 @@ export function useCloudChat({
   onError,
 }: UseCloudChatOptions) {
   const [sessions, setSessions] = useState<CloudSessionRecord[]>([]);
+  const [totalSessions, setTotalSessions] = useState(0);
+  const [hasMoreSessions, setHasMoreSessions] = useState(false);
+  const [nextSessionsOffset, setNextSessionsOffset] = useState(0);
+  const [loadingMoreSessions, setLoadingMoreSessions] = useState(false);
+  const [loadingOlderEntries, setLoadingOlderEntries] = useState(false);
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
   const [telemetryBySession, setTelemetryBySession] = useState<
     Record<string, SessionTelemetry>
@@ -48,6 +54,8 @@ export function useCloudChat({
   const [switchingTrack, setSwitchingTrack] = useState(false);
 
   const abortRef = useRef<AbortController | null>(null);
+  const sessionsRef = useRef<CloudSessionRecord[]>([]);
+  sessionsRef.current = sessions;
 
   const activeSession = useMemo(
     () => sessions.find((s) => s.id === activeSessionId) ?? null,
@@ -70,12 +78,131 @@ export function useCloudChat({
     abortRef.current?.abort();
     abortRef.current = null;
     setSessions([]);
+    setTotalSessions(0);
+    setHasMoreSessions(false);
+    setNextSessionsOffset(0);
+    setLoadingMoreSessions(false);
+    setLoadingOlderEntries(false);
     setActiveSessionId(null);
     setTelemetryBySession({});
     setStreamingSessionId(null);
     setStreamingDraft("");
     setSwitchingTrack(false);
   }, []);
+
+  const hydrateCloudSessionsPage = useCallback((page: CloudSessionsPageResult) => {
+    setSessions((prev) => {
+      const prevById = new Map(prev.map((s) => [s.id, s]));
+      return page.sessions.map((incoming) => {
+        const cached = prevById.get(incoming.id);
+        if (cached && cached.entriesLoaded && incoming.entries.length === 0) {
+          return {
+            ...incoming,
+            entries: cached.entries,
+            transcript: cached.transcript,
+            entriesLoaded: true,
+            hasMoreBefore: cached.hasMoreBefore,
+            oldestSeq: cached.oldestSeq,
+          };
+        }
+        return {
+          ...incoming,
+          entriesLoaded:
+            incoming.entries.length > 0 || (incoming.entryCount ?? 0) === 0,
+        };
+      });
+    });
+    setTotalSessions(page.totalCount);
+    setHasMoreSessions(page.hasMore);
+    setNextSessionsOffset(page.nextOffset);
+  }, []);
+
+  const loadMoreCloudSessions = useCallback(async () => {
+    if (!client || !connection || connection.demoMode || loadingMoreSessions || !hasMoreSessions) {
+      return;
+    }
+    setLoadingMoreSessions(true);
+    try {
+      const page = await client.listCloudSessions({
+        limit: 40,
+        offset: nextSessionsOffset,
+      });
+      setSessions((prev) => {
+        const seen = new Set(prev.map((s) => s.id));
+        const fresh = page.sessions
+          .filter((s) => !seen.has(s.id))
+          .map((s) => ({
+            ...s,
+            entriesLoaded: s.entries.length > 0 || (s.entryCount ?? 0) === 0,
+          }));
+        return [...prev, ...fresh];
+      });
+      setTotalSessions(page.totalCount);
+      setHasMoreSessions(page.hasMore);
+      setNextSessionsOffset(page.nextOffset);
+    } catch (err) {
+      onError(err instanceof Error ? err.message : "Failed to load more cloud sessions");
+    } finally {
+      setLoadingMoreSessions(false);
+    }
+  }, [client, connection, hasMoreSessions, loadingMoreSessions, nextSessionsOffset, onError]);
+
+  const selectCloudSession = useCallback(
+    async (sessionId: string) => {
+      setActiveSessionId(sessionId);
+      if (!client || !connection || connection.demoMode) return;
+      const existing = sessionsRef.current.find((s) => s.id === sessionId);
+      if (existing?.entriesLoaded) return;
+      try {
+        const detail = await client.getCloudSession(sessionId, { limit: 60 });
+        setSessions((prev) =>
+          prev.map((s) => (s.id === sessionId ? { ...s, ...detail.session } : s)),
+        );
+      } catch (err) {
+        onError(err instanceof Error ? err.message : "Failed to load cloud session");
+      }
+    },
+    [client, connection, onError],
+  );
+
+  const loadOlderCloudEntries = useCallback(
+    async (sessionId: string) => {
+      if (!client || !connection || connection.demoMode || loadingOlderEntries) return;
+      const target = sessionsRef.current.find((s) => s.id === sessionId);
+      if (!target || !target.hasMoreBefore || target.oldestSeq === null || target.oldestSeq === undefined) {
+        return;
+      }
+      setLoadingOlderEntries(true);
+      try {
+        const detail = await client.getCloudSession(sessionId, {
+          limit: 60,
+          beforeSeq: target.oldestSeq,
+        });
+        setSessions((prev) =>
+          prev.map((s) => {
+            if (s.id !== sessionId) return s;
+            const seen = new Set(s.entries.map((e) => e.id));
+            const older = detail.session.entries.filter((e) => !seen.has(e.id));
+            const mergedEntries = [...older, ...s.entries];
+            return {
+              ...s,
+              entries: mergedEntries,
+              transcript: [...detail.session.transcript, ...s.transcript],
+              entryCount: Math.max(detail.totalEntryCount, mergedEntries.length),
+              hasMoreBefore: detail.hasMoreBefore,
+              oldestSeq: detail.oldestSeq,
+              entriesLoaded: true,
+            };
+          }),
+        );
+      } catch (err) {
+        onError(err instanceof Error ? err.message : "Failed to load earlier messages");
+      } finally {
+        setLoadingOlderEntries(false);
+      }
+    },
+    [client, connection, loadingOlderEntries, onError],
+  );
 
   const runDemoTurn = useCallback(
     async (prompt: string) => {
@@ -431,6 +558,14 @@ export function useCloudChat({
   return {
     sessions,
     setSessions,
+    totalSessions,
+    hasMoreSessions,
+    loadingMoreSessions,
+    loadingOlderEntries,
+    hydrateCloudSessionsPage,
+    loadMoreCloudSessions,
+    selectCloudSession,
+    loadOlderCloudEntries,
     activeSessionId,
     setActiveSessionId,
     activeSession,

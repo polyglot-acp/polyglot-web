@@ -1,5 +1,7 @@
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { MotionConfig, motion } from "motion/react";
 import { ArrowDown, Moon, PanelLeft, PanelRight, Search, Sun } from "lucide-react";
+import { Toaster, toast } from "sonner";
 
 import { ApiError, PolyglotClient } from "./core/api/client";
 import type {
@@ -12,6 +14,7 @@ import type {
   ProfileRecord,
 } from "./core/api/types";
 import { FilePreviewDrawer } from "./core/c2c/FilePreviewDrawer";
+import { ImageLightboxDialog } from "./core/c2c/preview/ZoomPanImagePlugin";
 import { RemoteTranscriptView } from "./core/c2c/RemoteTranscriptView";
 import { useC2CRemote } from "./core/c2c/useC2CRemote";
 import { buildDemoHealth, buildDemoMe, buildDemoNodes } from "./core/demo/fixtures";
@@ -24,7 +27,6 @@ import {
   type ResolvedTheme,
   type ThemeMode,
 } from "./core/theme/presets";
-import { AerospaceAtmosphere } from "./core/ui/AerospaceAtmosphere";
 import { CommandPalette, type PaletteCommand } from "./core/ui/CommandPalette";
 import { Composer, type ComposerSubmitPayload } from "./core/ui/Composer";
 import type { UniversalCommandActionId } from "./core/ui/composerCatalog";
@@ -32,6 +34,8 @@ import type { SessionReferenceOption } from "./core/ui/ComposerOverlays";
 import { ConnectGate } from "./core/ui/ConnectGate";
 import { ContextPanel } from "./core/ui/ContextPanel";
 import { CreateRemoteSessionModal } from "./core/ui/CreateRemoteSessionModal";
+import { HeroStage, type HeroRemoteDraftTarget } from "./core/ui/HeroStage";
+import { AERO_GENTLE, AERO_SNAPPY, AeroPresence } from "./core/ui/motionPresets";
 import { ProviderGlyph } from "./core/ui/ProviderGlyph";
 import { Sidebar, type ActivePage } from "./core/ui/Sidebar";
 import { CloudTranscriptView } from "./ext/chat/CloudTranscriptView";
@@ -154,6 +158,19 @@ export function App() {
   const [profiles, setProfiles] = useState<ProfileRecord[]>([]);
   const [nodes, setNodes] = useState<HubNodeInfo[]>([]);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
+  const [selectedHeroNodeId, setSelectedHeroNodeId] = useState<string | null>(null);
+  const [lightboxImage, setLightboxImage] = useState<{
+    src: string;
+    alt: string;
+    resolvedPath?: string;
+  } | null>(null);
+
+  const reportError = useCallback((msg: string | null) => {
+    setErrorBanner(msg);
+    if (msg) {
+      toast.error(msg);
+    }
+  }, []);
 
   // Composer state
   const [composerText, setComposerText] = useState("");
@@ -186,7 +203,7 @@ export function App() {
     model,
     modePreference,
     enableGoogleSearch,
-    onError: setErrorBanner,
+    onError: reportError,
   });
 
   // ── Core: src/core/c2c (Realtime WebSocket + Desktop Remote Control) ────────
@@ -202,7 +219,7 @@ export function App() {
     setNodes,
     deviceName: me?.device?.name,
     locale,
-    onError: setErrorBanner,
+    onError: reportError,
     onRemoteSelected: handleRemoteSelected,
   });
 
@@ -231,7 +248,7 @@ export function App() {
     return () => mq.removeEventListener("change", listener);
   }, [themeMode, accent]);
 
-  const setSessions = cloudChat.setSessions;
+  const hydrateCloudSessionsPage = cloudChat.hydrateCloudSessionsPage;
   const refreshHubState = useCallback(async () => {
     if (!connection) return;
     if (connection.demoMode) {
@@ -258,9 +275,15 @@ export function App() {
           throw err;
         }),
         client.listNodes(),
-        client.listCloudSessions().catch((err) => {
+        client.listCloudSessions({ limit: 40, offset: 0 }).catch((err) => {
           if (isOptionalCloudRouteError(err)) {
-            return { sessions: [] as CloudSessionRecord[], providers: [] as string[] };
+            return {
+              sessions: [] as CloudSessionRecord[],
+              providers: [] as string[],
+              totalCount: 0,
+              hasMore: false,
+              nextOffset: 0,
+            };
           }
           throw err;
         }),
@@ -269,15 +292,15 @@ export function App() {
       setMe(m);
       setProfiles(p);
       setNodes(n);
-      setSessions(cs.sessions);
+      hydrateCloudSessionsPage(cs);
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) {
-        setErrorBanner("Session token expired or revoked. Please reconnect.");
+        reportError("Session token expired or revoked. Please reconnect.");
       } else {
-        setErrorBanner(err instanceof Error ? err.message : "Failed to sync with Hub");
+        reportError(err instanceof Error ? err.message : "Failed to sync with Hub");
       }
     }
-  }, [client, connection, setSessions]);
+  }, [client, connection, hydrateCloudSessionsPage, reportError]);
 
   // One-shot initial Hub state hydration (zero 15s HTTP polling)
   useEffect(() => {
@@ -748,7 +771,8 @@ export function App() {
         : messages.settings;
 
   return (
-    <div className="app-shell">
+    <MotionConfig reducedMotion="user">
+      <div className="app-shell">
       <header className="topbar">
         <div className="topbar-left">
           <button
@@ -832,9 +856,14 @@ export function App() {
           resizing={sidebarResizing}
           activePage={activePage}
           sessions={cloudChat.sessions}
+          hasMoreCloudSessions={cloudChat.hasMoreSessions}
+          loadingMoreCloudSessions={cloudChat.loadingMoreSessions}
+          onLoadMoreCloudSessions={() => void cloudChat.loadMoreCloudSessions()}
           activeSessionId={cloudChat.activeSessionId}
           activeRemoteRef={c2c.activeRemoteRef}
           nodes={nodes}
+          loadingMoreNodeIds={c2c.loadingMoreNodeIds}
+          onLoadMoreNodeSessions={(nodeId) => void c2c.loadMoreNodeSessions(nodeId)}
           messages={messages}
           onStartResize={handleStartSidebarResize}
           onResetWidth={handleResetSidebarWidth}
@@ -843,7 +872,7 @@ export function App() {
           onSelectSession={(id) => {
             detachRemote();
             setActivePage("workbench");
-            setActiveSessionId(id);
+            void cloudChat.selectCloudSession(id);
             const found = cloudChat.sessions.find((s) => s.id === id);
             if (found) {
               setProviderId(found.providerId);
@@ -926,22 +955,37 @@ export function App() {
                       onDecideApproval={c2c.decideApproval}
                       onOpenFile={(path, line) => void c2c.openRemoteFile(path, line)}
                       imageResolver={c2c.remoteImageResolver}
+                      onOpenLightbox={(src, alt, resolvedPath) =>
+                        setLightboxImage({ src, alt, resolvedPath })
+                      }
+                      scrollElementRef={transcriptScrollRef}
+                      onRetrySubscribe={c2c.retrySubscribeActiveSession}
+                      onLoadEarlier={() => void c2c.loadOlderRemoteEntries()}
                     />
                     <div ref={transcriptEndRef} />
                   </div>
                 </div>
 
                 <div className="composer-dock">
-                  {showJumpToBottom && (
-                    <button
-                      type="button"
-                      className="jump-to-bottom-btn"
-                      onClick={() => scrollTranscriptToBottom(true)}
-                    >
-                      <ArrowDown size={13} />
-                      <span>{messages.jumpToLatest}</span>
-                    </button>
-                  )}
+                  <AeroPresence>
+                    {showJumpToBottom && (
+                      <motion.button
+                        key="jump-to-latest"
+                        type="button"
+                        className="jump-to-bottom-btn"
+                        initial={{ opacity: 0, y: 12, scale: 0.92 }}
+                        animate={{ opacity: 1, y: 0, scale: 1 }}
+                        exit={{ opacity: 0, y: 10, scale: 0.92 }}
+                        transition={AERO_SNAPPY}
+                        whileHover={{ y: -1.5 }}
+                        whileTap={{ scale: 0.96 }}
+                        onClick={() => scrollTranscriptToBottom(true)}
+                      >
+                        <ArrowDown size={13} />
+                        <span>{messages.jumpToLatest}</span>
+                      </motion.button>
+                    )}
+                  </AeroPresence>
                   <Composer
                     value={composerText}
                     onChange={setComposerText}
@@ -1000,22 +1044,37 @@ export function App() {
                       activeModel={model}
                       telemetry={activeTelemetry}
                       messages={messages}
+                      scrollElementRef={transcriptScrollRef}
+                      loadingOlderEntries={cloudChat.loadingOlderEntries}
+                      onLoadEarlier={() => void cloudChat.loadOlderCloudEntries(activeSession.id)}
+                      onOpenLightbox={(src, alt, resolvedPath) =>
+                        setLightboxImage({ src, alt, resolvedPath })
+                      }
                     />
                     <div ref={transcriptEndRef} />
                   </div>
                 </div>
 
                 <div className="composer-dock">
-                  {showJumpToBottom && (
-                    <button
-                      type="button"
-                      className="jump-to-bottom-btn"
-                      onClick={() => scrollTranscriptToBottom(true)}
-                    >
-                      <ArrowDown size={13} />
-                      <span>{messages.jumpToLatest}</span>
-                    </button>
-                  )}
+                  <AeroPresence>
+                    {showJumpToBottom && (
+                      <motion.button
+                        key="jump-to-latest"
+                        type="button"
+                        className="jump-to-bottom-btn"
+                        initial={{ opacity: 0, y: 12, scale: 0.92 }}
+                        animate={{ opacity: 1, y: 0, scale: 1 }}
+                        exit={{ opacity: 0, y: 10, scale: 0.92 }}
+                        transition={AERO_SNAPPY}
+                        whileHover={{ y: -1.5 }}
+                        whileTap={{ scale: 0.96 }}
+                        onClick={() => scrollTranscriptToBottom(true)}
+                      >
+                        <ArrowDown size={13} />
+                        <span>{messages.jumpToLatest}</span>
+                      </motion.button>
+                    )}
+                  </AeroPresence>
                   <Composer
                     value={composerText}
                     onChange={setComposerText}
@@ -1040,119 +1099,100 @@ export function App() {
                 </div>
               </>
             ) : (
-              <div className="empty-state">
-                <AerospaceAtmosphere />
-                <div className="empty-hero">
-                  <div className="hero-heading">
-                    <h1>{messages.heroTitle}</h1>
-                    <p>{messages.heroSubtitle}</p>
-                  </div>
-
-                  <Composer
-                    heroMode
-                    value={composerText}
-                    onChange={setComposerText}
-                    onSubmit={(payload) => void handleSubmitPrompt(payload)}
-                    onStop={handleStop}
-                    busy={cloudChat.streamingSessionId !== null}
-                    providerId={providerId}
-                    model={model}
-                    modePreference={modePreference}
-                    enableGoogleSearch={enableGoogleSearch}
-                    onSelectProvider={handleSelectProvider}
-                    onSelectModel={setModel}
-                    onSelectMode={setModePreference}
-                    onToggleGoogleSearch={() => setEnableGoogleSearch((v) => !v)}
-                    availableSessions={availableMentionSessions}
-                    onUniversalCommand={handleUniversalCommand}
-                    locale={locale}
-                    textareaRef={composerRef}
-                    messages={messages}
-                  />
-
-                  <div className="starter-chips">
-                    {starterPrompts.map((prompt) => (
-                      <button
-                        key={prompt}
-                        type="button"
-                        className="starter-chip"
-                        onClick={() => {
-                          setComposerText(prompt);
-                          composerRef.current?.focus();
-                        }}
-                      >
-                        {prompt}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                <div className="status-strip">
-                  <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-                    <span className="status-dot ok" />
-                    {connection.demoMode ? messages.demoModeBadge : messages.hubConnected}
-                  </span>
-                  {!connection.demoMode && (
-                    <>
-                      <span>·</span>
-                      <span
-                        className={`ws-link-label ${c2c.wsStatus === "connected" ? "ok" : ""}`}
-                      >
-                        {c2c.wsStatus === "connected"
-                          ? messages.wsLive
-                          : c2c.wsStatus === "reconnecting"
-                            ? messages.wsReconnecting
-                            : messages.wsOffline}
-                      </span>
-                    </>
-                  )}
-                  <span>·</span>
-                  <span>
-                    {health?.directLLM?.persistent
-                      ? messages.sqlitePersistent
-                      : health?.storageDriver ?? "sqlite"}
-                  </span>
-                  <span>·</span>
-                  <span>
-                    {health?.vaultConfigured
-                      ? messages.vaultActive
-                      : messages.vaultUnconfigured}
-                  </span>
-                  <span>·</span>
-                  <span>{messages.onlineNodesCount(nodes.length)}</span>
-                </div>
-              </div>
+              <HeroStage
+                connection={connection}
+                health={health}
+                wsStatus={c2c.wsStatus}
+                nodes={nodes}
+                locale={locale}
+                messages={messages}
+                composerText={composerText}
+                onChangeComposerText={setComposerText}
+                composerRef={composerRef}
+                busy={cloudChat.streamingSessionId !== null}
+                creatingRemote={c2c.creatingRemoteNodeId !== null}
+                providerId={providerId}
+                model={model}
+                modePreference={modePreference}
+                enableGoogleSearch={enableGoogleSearch}
+                onSelectProvider={handleSelectProvider}
+                onSelectModel={setModel}
+                onSelectMode={setModePreference}
+                onToggleGoogleSearch={() => setEnableGoogleSearch((v) => !v)}
+                availableMentionSessions={availableMentionSessions}
+                onUniversalCommand={handleUniversalCommand}
+                starterPrompts={starterPrompts}
+                selectedHeroNodeId={selectedHeroNodeId}
+                onSelectHeroNodeId={setSelectedHeroNodeId}
+                onSubmitCloudPrompt={(payload) => void handleSubmitPrompt(payload)}
+                onSubmitHeroRemotePrompt={(
+                  target: HeroRemoteDraftTarget,
+                  payload: ComposerSubmitPayload,
+                ) => {
+                  const text = payload.text.trim();
+                  if (!text && payload.attachments.length === 0 && !payload.workflowModeName) {
+                    return;
+                  }
+                  setComposerText("");
+                  void c2c.createAndSendRemotePrompt({
+                    nodeId: target.nodeId,
+                    projectId: target.projectId,
+                    workspacePath: target.workspacePath,
+                    agentId: target.agentId,
+                    prompt: payload.text,
+                    attachments: payload.attachments,
+                    workflowModeName: payload.workflowModeName,
+                  });
+                }}
+                onStop={handleStop}
+              />
             ))}
 
           {activePage === "admin" && (
-            <Suspense fallback={null}>
-              <AdminView
-                client={client}
-                demoMode={connection.demoMode}
-                me={me}
-                messages={messages}
-                onRefreshMe={refreshHubState}
-              />
-            </Suspense>
+            <motion.div
+              key="page-admin"
+              className="page-transition-stage"
+              initial={{ opacity: 0, y: 6 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={AERO_GENTLE}
+            >
+              <Suspense fallback={null}>
+                <AdminView
+                  client={client}
+                  demoMode={connection.demoMode}
+                  me={me}
+                  messages={messages}
+                  onRefreshMe={refreshHubState}
+                />
+              </Suspense>
+            </motion.div>
           )}
 
           {activePage === "settings" && (
-            <Suspense fallback={null}>
-              <SettingsView
-                themeMode={themeMode}
-                resolvedTheme={resolvedTheme}
-                accent={accent}
-                locale={locale}
-                connection={connection}
-                health={health}
-                me={me}
-                messages={messages}
-                onChangeTheme={setThemeMode}
-                onChangeAccent={setAccent}
-                onChangeLocale={setLocale}
-                onDisconnect={handleDisconnect}
-              />
-            </Suspense>
+            <motion.div
+              key="page-settings"
+              className="page-transition-stage"
+              initial={{ opacity: 0, y: 6 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={AERO_GENTLE}
+            >
+              <Suspense fallback={null}>
+                <SettingsView
+                  themeMode={themeMode}
+                  resolvedTheme={resolvedTheme}
+                  accent={accent}
+                  locale={locale}
+                  connection={connection}
+                  health={health}
+                  me={me}
+                  messages={messages}
+                  onChangeTheme={setThemeMode}
+                  onChangeAccent={setAccent}
+                  onChangeLocale={setLocale}
+                  onDisconnect={handleDisconnect}
+                />
+              </Suspense>
+            </motion.div>
           )}
         </main>
 
@@ -1205,6 +1245,7 @@ export function App() {
         loading={c2c.previewLoading}
         file={c2c.previewFile}
         error={c2c.previewError}
+        resolvedTheme={resolvedTheme}
         nodeName={c2c.activeRemoteNode?.name || c2c.activeRemoteSession?.nodeId}
         messages={messages}
         onRefresh={() => void c2c.refreshRemoteFile()}
@@ -1212,7 +1253,22 @@ export function App() {
         onOpenFile={(path, line) => void c2c.openRemoteFile(path, line)}
         getCachedRemoteImage={c2c.getCachedRemoteImage}
         loadRemoteImage={c2c.loadRemoteImage}
+        onOpenLightbox={(src, alt, resolvedPath) =>
+          setLightboxImage({ src, alt, resolvedPath })
+        }
       />
-    </div>
+
+      <ImageLightboxDialog
+        open={Boolean(lightboxImage)}
+        src={lightboxImage?.src ?? null}
+        alt={lightboxImage?.alt ?? ""}
+        resolvedPath={lightboxImage?.resolvedPath}
+        onClose={() => setLightboxImage(null)}
+        onOpenInDrawer={(path) => void c2c.openRemoteFile(path)}
+      />
+
+      <Toaster theme={resolvedTheme} position="bottom-right" richColors closeButton />
+      </div>
+    </MotionConfig>
   );
 }

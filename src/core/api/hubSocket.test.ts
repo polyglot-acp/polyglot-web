@@ -124,6 +124,7 @@ describe("HubSocket", () => {
       nodeId: "node-1",
       sessionId: "sess-1",
       includeThoughts: true,
+      tailLimit: 60,
     });
 
     // Deliver snapshot seq 3 and delta seq 5
@@ -186,6 +187,7 @@ describe("HubSocket", () => {
       sessionId: "sess-1",
       fromSeq: 5,
       includeThoughts: true,
+      tailLimit: 60,
     });
 
     // Clean close stops all reconnect timers permanently
@@ -395,6 +397,96 @@ describe("HubSocket", () => {
     const fileRes = await filePromise;
     expect(fileRes.exists).toBe(true);
     expect(fileRes.text).toBe("export function App() {}");
+    sock.close();
+  });
+
+  it("handles session.entries.page and node.sessions.list pagination RPCs", async () => {
+    const mockClient = {
+      baseUrl: "http://localhost:8787",
+      issueWSTicket: vi.fn(async () => ({
+        ok: true,
+        ticket: "pgtkt_page",
+        expiresAt: new Date(Date.now() + 30_000).toISOString(),
+        ttlSeconds: 30,
+      })),
+    };
+
+    const sock = new HubSocket(
+      mockClient,
+      {},
+      { WebSocketImpl: FakeWebSocket as unknown as typeof WebSocket },
+    );
+    sock.connect();
+    await Promise.resolve();
+    const ws = FakeWebSocket.instances[0];
+    ws.simulateOpen();
+
+    // 1. session.entries.page
+    const pagePromise = sock.fetchSessionEntriesPage({
+      nodeId: "node-a",
+      sessionId: "sess-1",
+      beforeSeq: 41,
+      limit: 25,
+    });
+    const pageEnv = ws.parsedSent()[0];
+    expect(pageEnv.type).toBe("session.entries.page");
+    expect(pageEnv.payload).toEqual({
+      nodeId: "node-a",
+      sessionId: "sess-1",
+      beforeSeq: 41,
+      limit: 25,
+    });
+    ws.simulateMessage({
+      type: "ack",
+      nodeId: "node-a",
+      correlationId: pageEnv.id,
+      payload: {
+        ok: true,
+        sessionId: "sess-1",
+        totalEntryCount: 100,
+        hasMoreBefore: true,
+        oldestSeq: 16,
+        entries: [{ type: "user_prompt", id: "e_16", text: "older turn" }],
+      },
+    });
+    const pageRes = await pagePromise;
+    expect(pageRes.totalEntryCount).toBe(100);
+    expect(pageRes.hasMoreBefore).toBe(true);
+    expect(pageRes.oldestSeq).toBe(16);
+    expect(pageRes.entries).toHaveLength(1);
+
+    // 2. node.sessions.list
+    const listPromise = sock.listNodeSessions({
+      nodeId: "node-a",
+      limit: 20,
+      offset: 50,
+    });
+    const listEnv = ws.parsedSent()[1];
+    expect(listEnv.type).toBe("node.sessions.list");
+    expect(listEnv.payload).toEqual({
+      nodeId: "node-a",
+      limit: 20,
+      offset: 50,
+    });
+    ws.simulateMessage({
+      type: "ack",
+      nodeId: "node-a",
+      correlationId: listEnv.id,
+      payload: {
+        ok: true,
+        totalCount: 90,
+        limit: 20,
+        offset: 50,
+        hasMore: true,
+        nextOffset: 70,
+        sessions: [{ id: "sess_51", title: "Older Desktop Session" }],
+      },
+    });
+    const listRes = await listPromise;
+    expect(listRes.totalCount).toBe(90);
+    expect(listRes.hasMore).toBe(true);
+    expect(listRes.nextOffset).toBe(70);
+    expect(listRes.sessions[0].nodeId).toBe("node-a");
     sock.close();
   });
 });

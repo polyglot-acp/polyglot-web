@@ -167,6 +167,8 @@ export interface HubNodeInfo {
   activeWorkspacePath?: string | null;
   activeSessionId?: string | null;
   activeSessionCount?: number;
+  totalSessionCount?: number;
+  hasMoreSessions?: boolean;
   runningSessionCount?: number;
   pendingApprovalCount?: number;
   agents?: HubNodeAgent[];
@@ -447,12 +449,32 @@ export interface RemoteSessionSnapshot {
   header: RemoteSessionHeader;
   seq: number;
   entries: TranscriptEntry[];
+  totalEntryCount?: number;
+  hasMoreBefore?: boolean;
+  oldestSeq?: number | null;
   configOptions?: unknown[];
   pendingApproval?: RemoteApprovalRequest | null;
   pendingApprovals?: RemoteApprovalRequest[];
   plan?: RemotePlanEntry[];
   usage?: RemoteSessionUsage;
   error?: RemoteSessionError | null;
+}
+
+export interface RemoteEntriesPageResult {
+  sessionId: string;
+  entries: TranscriptEntry[];
+  totalEntryCount: number;
+  hasMoreBefore: boolean;
+  oldestSeq: number | null;
+}
+
+export interface RemoteNodeSessionsPageResult {
+  sessions: RemoteSessionHeader[];
+  totalCount: number;
+  limit: number;
+  offset: number;
+  hasMore: boolean;
+  nextOffset: number;
 }
 
 export interface DeltaOp {
@@ -506,6 +528,8 @@ export interface NodeInventoryPayload {
   nodeId: string;
   projects?: HubNodeProject[];
   sessions?: RemoteSessionHeader[];
+  totalSessionCount?: number;
+  hasMoreSessions?: boolean;
   agents?: HubNodeAgent[];
   activeWorkspacePath?: string | null;
   activeSessionId?: string | null;
@@ -522,12 +546,17 @@ export interface RemoteSessionState {
   header: RemoteSessionHeader;
   seq: number;
   entries: TranscriptEntry[];
+  totalEntryCount?: number;
+  hasMoreBefore?: boolean;
+  oldestSeq?: number | null;
+  loadingMoreBefore?: boolean;
   configOptions: RemoteConfigOption[];
   pendingApprovals: RemoteApprovalRequest[];
   plan: RemotePlanEntry[];
   usage?: RemoteSessionUsage;
   error?: RemoteSessionError | null;
   loading: boolean;
+  subscribeTimedOut?: boolean;
 }
 
 export type ComposerShellMode = "agentAware" | "localOnly";
@@ -671,10 +700,29 @@ export interface CloudSessionRecord {
   nodeId?: string;
   upgradedFrom?: string;
   hydrated?: boolean;
+  entryCount?: number;
+  entriesLoaded?: boolean;
+  hasMoreBefore?: boolean;
+  oldestSeq?: number | null;
   entries: TranscriptEntry[];
   transcript: ChatMessage[];
   createdAt: string;
   updatedAt: string;
+}
+
+export interface CloudSessionsPageResult {
+  sessions: CloudSessionRecord[];
+  providers: string[];
+  totalCount: number;
+  hasMore: boolean;
+  nextOffset: number;
+}
+
+export interface CloudSessionDetailPageResult {
+  session: CloudSessionRecord;
+  totalEntryCount: number;
+  hasMoreBefore: boolean;
+  oldestSeq: number | null;
 }
 
 export interface SessionTelemetry {

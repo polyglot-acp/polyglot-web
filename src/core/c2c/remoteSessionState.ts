@@ -80,6 +80,14 @@ export function applyNodeInventory(
     if (node.nodeId !== nodeId) return node;
     found = true;
     const nextSessions = stampedSessions ?? node.sessions ?? [];
+    const totalCount =
+      typeof inventory.totalSessionCount === "number"
+        ? Math.max(inventory.totalSessionCount, nextSessions.length)
+        : Math.max(node.totalSessionCount ?? 0, nextSessions.length);
+    const hasMoreSessions =
+      inventory.hasMoreSessions !== undefined
+        ? inventory.hasMoreSessions
+        : totalCount > nextSessions.length;
     return {
       ...node,
       online: true,
@@ -94,7 +102,9 @@ export function applyNodeInventory(
         inventory.activeSessionId !== undefined
           ? inventory.activeSessionId
           : node.activeSessionId,
-      activeSessionCount: nextSessions.length,
+      activeSessionCount: totalCount,
+      totalSessionCount: totalCount,
+      hasMoreSessions,
       runningSessionCount: nextSessions.filter((s) => isRunningSessionStatus(s.status)).length,
     };
   });
@@ -102,6 +112,10 @@ export function applyNodeInventory(
   if (found) return updated;
 
   const sessions = stampedSessions ?? [];
+  const totalCount =
+    typeof inventory.totalSessionCount === "number"
+      ? Math.max(inventory.totalSessionCount, sessions.length)
+      : sessions.length;
   return [
     ...updated,
     {
@@ -113,7 +127,9 @@ export function applyNodeInventory(
       agents: Array.isArray(inventory.agents) ? inventory.agents : [],
       activeWorkspacePath: inventory.activeWorkspacePath,
       activeSessionId: inventory.activeSessionId,
-      activeSessionCount: sessions.length,
+      activeSessionCount: totalCount,
+      totalSessionCount: totalCount,
+      hasMoreSessions: Boolean(inventory.hasMoreSessions) || totalCount > sessions.length,
       runningSessionCount: sessions.filter((s) => isRunningSessionStatus(s.status)).length,
     },
   ];
@@ -518,18 +534,60 @@ export function applySessionSnapshot(
     }
   }
 
+  const totalEntryCount =
+    typeof snapshot.totalEntryCount === "number"
+      ? Math.max(snapshot.totalEntryCount, entries.length)
+      : entries.length;
+  const hasMoreBefore =
+    typeof snapshot.hasMoreBefore === "boolean"
+      ? snapshot.hasMoreBefore
+      : totalEntryCount > entries.length;
+  const oldestSeq =
+    typeof snapshot.oldestSeq === "number"
+      ? snapshot.oldestSeq
+      : hasMoreBefore
+        ? Math.max(0, totalEntryCount - entries.length)
+        : 0;
+
   return {
     nodeId,
     sessionId,
     header: mergedHeader,
     seq: typeof snapshot.seq === "number" ? snapshot.seq : current?.seq ?? 0,
     entries,
+    totalEntryCount,
+    hasMoreBefore,
+    oldestSeq,
+    loadingMoreBefore: false,
     configOptions,
     pendingApprovals,
     plan: Array.isArray(snapshot.plan) ? snapshot.plan : current?.plan ?? [],
     usage: snapshot.usage ?? current?.usage,
     error: snapshot.error ?? null,
     loading: false,
+    subscribeTimedOut: false,
+  };
+}
+
+export function prependRemoteEntriesPage(
+  state: RemoteSessionState,
+  page: {
+    entries: TranscriptEntry[];
+    totalEntryCount: number;
+    hasMoreBefore: boolean;
+    oldestSeq: number | null;
+  },
+): RemoteSessionState {
+  const existingIds = new Set(state.entries.map((e) => e.id));
+  const freshOlder = page.entries.filter((e) => !existingIds.has(e.id));
+  const merged = [...freshOlder, ...state.entries];
+  return {
+    ...state,
+    entries: merged,
+    totalEntryCount: Math.max(page.totalEntryCount, merged.length),
+    hasMoreBefore: page.hasMoreBefore,
+    oldestSeq: page.oldestSeq,
+    loadingMoreBefore: false,
   };
 }
 

@@ -1,5 +1,7 @@
 import { useEffect, useState } from "react";
-import { FileSearch, GitBranch, ShieldAlert } from "lucide-react";
+import type { RefObject } from "react";
+import { motion } from "motion/react";
+import { FileSearch, GitBranch, RefreshCw, Satellite, ShieldAlert } from "lucide-react";
 
 import type { HubSocketStatus } from "../api/hubSocket";
 import type {
@@ -10,6 +12,7 @@ import type {
 } from "../api/types";
 import type { Messages } from "../i18n/messages";
 import type { RemoteImageResolver } from "../ui/MarkdownView";
+import { AERO_SNAPPY, AeroPresence } from "../ui/motionPresets";
 import { TranscriptEntryList, pathBasename } from "../ui/TranscriptEntryList";
 
 export interface RemoteTranscriptViewProps {
@@ -23,6 +26,10 @@ export interface RemoteTranscriptViewProps {
   onDecideApproval: (approval: RemoteApprovalRequest, outcome: ApprovalOutcome) => void;
   onOpenFile?: (path: string, line?: number) => void;
   imageResolver?: RemoteImageResolver;
+  onOpenLightbox?: (src: string, alt: string, resolvedPath?: string) => void;
+  scrollElementRef?: RefObject<HTMLDivElement | null>;
+  onRetrySubscribe?: () => void;
+  onLoadEarlier?: () => void;
 }
 
 function ApprovalCard({
@@ -246,6 +253,10 @@ export function RemoteTranscriptView({
   onDecideApproval,
   onOpenFile,
   imageResolver,
+  onOpenLightbox,
+  scrollElementRef,
+  onRetrySubscribe,
+  onLoadEarlier,
 }: RemoteTranscriptViewProps) {
   const [quickOpenVisible, setQuickOpenVisible] = useState(false);
   const [quickPath, setQuickPath] = useState("");
@@ -286,8 +297,9 @@ export function RemoteTranscriptView({
 
   return (
     <>
-      <div className="remote-status-strip">
+      <div className="remote-status-strip remote-uplink-strip">
         <div className="remote-status-left">
+          <Satellite size={11.5} style={{ color: "var(--remote-accent)", flexShrink: 0 }} />
           <span className={`status-dot ${statusDotClass}`} />
           <span className="remote-status-node">{nodeName}</span>
           {workspaceLabel && (
@@ -365,8 +377,23 @@ export function RemoteTranscriptView({
         <div className="tonal-card" style={{ alignItems: "center", padding: "22px 16px" }}>
           <span className="turn-meta">
             <span className="status-dot accent pulse" />
-            <span>{messages.syncingRemoteSession}</span>
+            <span>
+              {session.subscribeTimedOut
+                ? "Snapshot sync is taking longer than expected."
+                : messages.syncingRemoteSession}
+            </span>
           </span>
+          {session.subscribeTimedOut && onRetrySubscribe && (
+            <button
+              type="button"
+              className="btn-secondary"
+              style={{ marginTop: 6 }}
+              onClick={onRetrySubscribe}
+            >
+              <RefreshCw size={12.5} />
+              <span>Retry sync</span>
+            </button>
+          )}
         </div>
       ) : session.entries.length === 0 && session.pendingApprovals.length === 0 ? (
         <div className="tonal-card" style={{ padding: "18px 16px" }}>
@@ -384,18 +411,33 @@ export function RemoteTranscriptView({
           messages={messages}
           onOpenFile={onOpenFile}
           imageResolver={imageResolver}
+          onOpenLightbox={onOpenLightbox}
+          scrollElementRef={scrollElementRef}
+          hasMoreBefore={session.hasMoreBefore}
+          totalEntryCount={session.totalEntryCount}
+          loadingMoreBefore={session.loadingMoreBefore}
+          onLoadEarlier={onLoadEarlier}
         />
       )}
 
-      {session.pendingApprovals.map((approval) => (
-        <ApprovalCard
-          key={approval.approvalId}
-          approval={approval}
-          disabled={decidingApprovalIds.has(approval.approvalId)}
-          messages={messages}
-          onDecide={onDecideApproval}
-        />
-      ))}
+      <AeroPresence initial={false}>
+        {session.pendingApprovals.map((approval) => (
+          <motion.div
+            key={approval.approvalId}
+            initial={{ opacity: 0, y: 10, scale: 0.985 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: -6, scale: 0.98 }}
+            transition={AERO_SNAPPY}
+          >
+            <ApprovalCard
+              approval={approval}
+              disabled={decidingApprovalIds.has(approval.approvalId)}
+              messages={messages}
+              onDecide={onDecideApproval}
+            />
+          </motion.div>
+        ))}
+      </AeroPresence>
 
       {session.error?.message && (
         <div className="error-callout">

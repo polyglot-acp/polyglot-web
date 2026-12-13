@@ -1,10 +1,11 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { motion } from "motion/react";
 import {
   Check,
-  ChevronDown,
   ChevronRight,
   Folder,
   FolderOpen,
+  Loader2,
   MessageSquare,
   Monitor,
   Pencil,
@@ -24,6 +25,7 @@ import type {
   RemoteSessionRef,
 } from "../api/types";
 import type { Messages } from "../i18n/messages";
+import { AERO_ACCORDION, AERO_SPRING, AeroPresence } from "./motionPresets";
 import { ProviderGlyph } from "./ProviderGlyph";
 
 export type ActivePage = "workbench" | "admin" | "settings";
@@ -41,9 +43,14 @@ export interface SidebarProps {
   resizing?: boolean;
   activePage: ActivePage;
   sessions: CloudSessionRecord[];
+  hasMoreCloudSessions?: boolean;
+  loadingMoreCloudSessions?: boolean;
+  onLoadMoreCloudSessions?: () => void;
   activeSessionId: string | null;
   activeRemoteRef: RemoteSessionRef | null;
   nodes: HubNodeInfo[];
+  loadingMoreNodeIds?: ReadonlySet<string>;
+  onLoadMoreNodeSessions?: (nodeId: string) => void;
   messages: Messages;
   onStartResize?: (e: React.PointerEvent<HTMLDivElement>) => void;
   onResetWidth?: () => void;
@@ -164,9 +171,14 @@ export function Sidebar({
   resizing = false,
   activePage,
   sessions,
+  hasMoreCloudSessions = false,
+  loadingMoreCloudSessions = false,
+  onLoadMoreCloudSessions,
   activeSessionId,
   activeRemoteRef,
   nodes,
+  loadingMoreNodeIds,
+  onLoadMoreNodeSessions,
   messages,
   onStartResize,
   onResetWidth,
@@ -181,8 +193,32 @@ export function Sidebar({
   const [query, setQuery] = useState("");
   const [editingSessionId, setEditingSessionId] = useState<string | null>(null);
   const [editingTitle, setEditingTitle] = useState("");
+  // Nodes start collapsed by default; user clicks always win!
   const [expandedNodeIds, setExpandedNodeIds] = useState<Record<string, boolean>>({});
   const [collapsedProjectKeys, setCollapsedProjectKeys] = useState<Record<string, boolean>>({});
+  const [expandedBucketLimits, setExpandedBucketLimits] = useState<Record<string, number>>({});
+
+  // Auto-expand ONLY once when activeRemoteRef changes, never fighting manual collapse clicks.
+  useEffect(() => {
+    if (!activeRemoteRef) return;
+    setExpandedNodeIds((prev) =>
+      prev[activeRemoteRef.nodeId] ? prev : { ...prev, [activeRemoteRef.nodeId]: true },
+    );
+    const node = nodes.find((n) => n.nodeId === activeRemoteRef.nodeId);
+    if (!node) return;
+    const { buckets } = groupNodeSessions(node, node.sessions ?? []);
+    const owner = buckets.find((b) =>
+      b.sessions.some((s) => s.id === activeRemoteRef.sessionId),
+    );
+    if (owner) {
+      const pKey = `${node.nodeId}::${owner.key}`;
+      setCollapsedProjectKeys((prev) =>
+        prev[pKey] ? { ...prev, [pKey]: false } : prev,
+      );
+    }
+    // Intentionally depend only on activeRemoteRef identity so user collapse clicks are preserved.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeRemoteRef?.nodeId, activeRemoteRef?.sessionId]);
 
   const q = query.trim().toLowerCase();
 
@@ -236,6 +272,14 @@ export function Sidebar({
         className={`session-item remote-session-item ${isActive ? "active" : ""}`}
         onClick={() => onSelectRemoteSession(node.nodeId, sess.id)}
       >
+        {isActive && (
+          <motion.span
+            layoutId="sidebar-active-rail"
+            className="sidebar-active-rail remote"
+            transition={AERO_SPRING}
+            aria-hidden="true"
+          />
+        )}
         <div className="session-item-row1">
           <span className={`status-dot ${remoteStatusDotClass(sess)}`} />
           <span className="session-item-title">{label}</span>
@@ -379,6 +423,14 @@ export function Sidebar({
                       className={`session-item ${isActive ? "active" : ""}`}
                       onClick={() => onSelectSession(sess.id)}
                     >
+                      {isActive && (
+                        <motion.span
+                          layoutId="sidebar-active-rail"
+                          className="sidebar-active-rail cloud"
+                          transition={AERO_SPRING}
+                          aria-hidden="true"
+                        />
+                      )}
                       <div className="session-item-row1">
                         <span
                           className={`status-dot ${
@@ -435,6 +487,19 @@ export function Sidebar({
                 );
               })
             )}
+            {hasMoreCloudSessions && onLoadMoreCloudSessions && !q && (
+              <button
+                type="button"
+                className="sidebar-load-more-btn"
+                disabled={loadingMoreCloudSessions}
+                onClick={() => onLoadMoreCloudSessions()}
+              >
+                {loadingMoreCloudSessions ? (
+                  <Loader2 size={12} className="spin-icon" />
+                ) : null}
+                <span>Load more sessions</span>
+              </button>
+            )}
           </div>
 
           <div>
@@ -458,10 +523,14 @@ export function Sidebar({
                   : nodeSessions;
 
                 const isExpanded =
-                  Boolean(expandedNodeIds[node.nodeId]) ||
-                  activeRemoteRef?.nodeId === node.nodeId ||
-                  (q.length > 0 && visibleSessions.length > 0);
+                  (q.length > 0 && visibleSessions.length > 0) ||
+                  Boolean(expandedNodeIds[node.nodeId]);
                 const { buckets, unassigned } = groupNodeSessions(node, visibleSessions);
+                const totalNodeSessions = Math.max(
+                  node.totalSessionCount ?? 0,
+                  nodeSessions.length,
+                );
+                const isLoadingMoreNode = Boolean(loadingMoreNodeIds?.has(node.nodeId));
 
                 return (
                   <div key={node.nodeId} className="node-group">
@@ -473,11 +542,10 @@ export function Sidebar({
                         onClick={() => toggleNodeExpanded(node.nodeId)}
                       >
                         <div className="session-item-row1">
-                          {isExpanded ? (
-                            <ChevronDown size={12} className="tree-chevron" />
-                          ) : (
-                            <ChevronRight size={12} className="tree-chevron" />
-                          )}
+                          <ChevronRight
+                            size={12}
+                            className={`tree-chevron ${isExpanded ? "expanded" : ""}`}
+                          />
                           <span className="status-dot ok" />
                           <span className="session-item-title">
                             {node.name || node.nodeId}
@@ -495,7 +563,7 @@ export function Sidebar({
                                   {node.pendingApprovalCount}
                                 </span>
                               )}
-                            {nodeSessions.length}
+                            {totalNodeSessions}
                           </span>
                         </div>
                       </button>
@@ -514,8 +582,17 @@ export function Sidebar({
                       </button>
                     </div>
 
-                    {isExpanded && (
-                      <div className="node-sessions-tree">
+                    <AeroPresence initial={false}>
+                      {isExpanded && (
+                        <motion.div
+                          key={`node-tree-${node.nodeId}`}
+                          className="node-sessions-tree"
+                          initial={{ opacity: 0, height: 0 }}
+                          animate={{ opacity: 1, height: "auto" }}
+                          exit={{ opacity: 0, height: 0 }}
+                          transition={AERO_ACCORDION}
+                          style={{ overflow: "hidden" }}
+                        >
                         {visibleSessions.length === 0 && buckets.length === 0 ? (
                           <div className="sidebar-empty" style={{ paddingLeft: 14 }}>
                             {messages.noRemoteSessions}
@@ -525,15 +602,12 @@ export function Sidebar({
                             {buckets.map((bucket) => {
                               if (q && bucket.sessions.length === 0) return null;
                               const pKey = `${node.nodeId}::${bucket.key}`;
-                              const hasActiveInBucket =
-                                activeRemoteRef?.nodeId === node.nodeId &&
-                                bucket.sessions.some(
-                                  (s) => s.id === activeRemoteRef.sessionId,
-                                );
                               const projExpanded =
-                                q.length > 0 ||
-                                hasActiveInBucket ||
-                                !collapsedProjectKeys[pKey];
+                                q.length > 0 || !collapsedProjectKeys[pKey];
+                              const bucketLimit =
+                                q.length > 0 ? bucket.sessions.length : expandedBucketLimits[pKey] ?? 15;
+                              const visibleBucketSessions = bucket.sessions.slice(0, bucketLimit);
+                              const hiddenInBucket = bucket.sessions.length - visibleBucketSessions.length;
                               return (
                                 <div key={pKey} className="project-branch">
                                   <div className="project-row">
@@ -545,7 +619,7 @@ export function Sidebar({
                                       onClick={() => toggleProjectExpanded(pKey)}
                                     >
                                       {projExpanded ? (
-                                        <FolderOpen size={12} className="project-folder-icon" />
+                                        <FolderOpen size={12} className="project-folder-icon open" />
                                       ) : (
                                         <Folder size={12} className="project-folder-icon" />
                                       )}
@@ -571,29 +645,107 @@ export function Sidebar({
                                       <Plus size={11.5} />
                                     </button>
                                   </div>
-                                  {projExpanded && bucket.sessions.length > 0 && (
-                                    <div className="project-sessions-list">
-                                      {bucket.sessions.map((sess) =>
-                                        renderRemoteSessionRow(node, sess),
-                                      )}
-                                    </div>
-                                  )}
+                                  <AeroPresence initial={false}>
+                                    {projExpanded && bucket.sessions.length > 0 && (
+                                      <motion.div
+                                        key={`proj-list-${pKey}`}
+                                        className="project-sessions-list"
+                                        initial={{ opacity: 0, height: 0 }}
+                                        animate={{ opacity: 1, height: "auto" }}
+                                        exit={{ opacity: 0, height: 0 }}
+                                        transition={AERO_ACCORDION}
+                                        style={{ overflow: "hidden" }}
+                                      >
+                                        {visibleBucketSessions.map((sess) =>
+                                          renderRemoteSessionRow(node, sess),
+                                        )}
+                                        {hiddenInBucket > 0 && (
+                                          <button
+                                            type="button"
+                                            className="sidebar-load-more-btn"
+                                            onClick={() =>
+                                              setExpandedBucketLimits((prev) => ({
+                                                ...prev,
+                                                [pKey]: (prev[pKey] ?? 15) + 20,
+                                              }))
+                                            }
+                                          >
+                                            +{hiddenInBucket} more
+                                          </button>
+                                        )}
+                                      </motion.div>
+                                    )}
+                                  </AeroPresence>
                                 </div>
                               );
                             })}
-                            {unassigned.length > 0 && (
-                              <div className="project-sessions-list unassigned">
-                                {unassigned.map((sess) => renderRemoteSessionRow(node, sess))}
-                              </div>
+                            {unassigned.length > 0 && (() => {
+                              const uKey = `${node.nodeId}::__unassigned__`;
+                              const uLimit =
+                                q.length > 0 ? unassigned.length : expandedBucketLimits[uKey] ?? 12;
+                              const visibleUnassigned = unassigned.slice(0, uLimit);
+                              const hiddenUnassigned = unassigned.length - visibleUnassigned.length;
+                              return (
+                                <div className="project-sessions-list unassigned">
+                                  {visibleUnassigned.map((sess) =>
+                                    renderRemoteSessionRow(node, sess),
+                                  )}
+                                  {hiddenUnassigned > 0 && (
+                                    <button
+                                      type="button"
+                                      className="sidebar-load-more-btn"
+                                      onClick={() =>
+                                        setExpandedBucketLimits((prev) => ({
+                                          ...prev,
+                                          [uKey]: (prev[uKey] ?? 12) + 20,
+                                        }))
+                                      }
+                                    >
+                                      +{hiddenUnassigned} more
+                                    </button>
+                                  )}
+                                </div>
+                              );
+                            })()}
+                            {node.hasMoreSessions && onLoadMoreNodeSessions && !q && (
+                              <button
+                                type="button"
+                                className="sidebar-load-more-btn"
+                                disabled={isLoadingMoreNode}
+                                onClick={() => onLoadMoreNodeSessions(node.nodeId)}
+                              >
+                                {isLoadingMoreNode ? (
+                                  <Loader2 size={12} className="spin-icon" />
+                                ) : null}
+                                <span>
+                                  Load more ({Math.max(0, totalNodeSessions - nodeSessions.length)} left)
+                                </span>
+                              </button>
                             )}
                           </>
                         ) : (
                           <div className="project-sessions-list">
                             {visibleSessions.map((sess) => renderRemoteSessionRow(node, sess))}
+                            {node.hasMoreSessions && onLoadMoreNodeSessions && !q && (
+                              <button
+                                type="button"
+                                className="sidebar-load-more-btn"
+                                disabled={isLoadingMoreNode}
+                                onClick={() => onLoadMoreNodeSessions(node.nodeId)}
+                              >
+                                {isLoadingMoreNode ? (
+                                  <Loader2 size={12} className="spin-icon" />
+                                ) : null}
+                                <span>
+                                  Load more ({Math.max(0, totalNodeSessions - nodeSessions.length)} left)
+                                </span>
+                              </button>
+                            )}
                           </div>
                         )}
-                      </div>
-                    )}
+                        </motion.div>
+                      )}
+                    </AeroPresence>
                   </div>
                 );
               })
@@ -602,30 +754,34 @@ export function Sidebar({
         </div>
 
         <nav className="sidebar-footer" aria-label="Primary navigation">
-          <button
-            type="button"
-            className={`nav-item ${activePage === "workbench" ? "active" : ""}`}
-            onClick={() => onSelectPage("workbench")}
-          >
-            <MessageSquare size={14} />
-            <span>{messages.workbench}</span>
-          </button>
-          <button
-            type="button"
-            className={`nav-item ${activePage === "admin" ? "active" : ""}`}
-            onClick={() => onSelectPage("admin")}
-          >
-            <Shield size={14} />
-            <span>{messages.adminConsole}</span>
-          </button>
-          <button
-            type="button"
-            className={`nav-item ${activePage === "settings" ? "active" : ""}`}
-            onClick={() => onSelectPage("settings")}
-          >
-            <Settings size={14} />
-            <span>{messages.settings}</span>
-          </button>
+          {(
+            [
+              { id: "workbench" as const, icon: MessageSquare, label: messages.workbench },
+              { id: "admin" as const, icon: Shield, label: messages.adminConsole },
+              { id: "settings" as const, icon: Settings, label: messages.settings },
+            ] as const
+          ).map(({ id, icon: Icon, label }) => {
+            const active = activePage === id;
+            return (
+              <button
+                key={id}
+                type="button"
+                className={`nav-item ${active ? "active" : ""}`}
+                onClick={() => onSelectPage(id)}
+              >
+                {active && (
+                  <motion.span
+                    layoutId="sidebar-nav-pill"
+                    className="nav-item-pill-bg"
+                    transition={AERO_SPRING}
+                    aria-hidden="true"
+                  />
+                )}
+                <Icon size={14} className="relative z-10" />
+                <span className="relative z-10">{label}</span>
+              </button>
+            );
+          })}
         </nav>
       </div>
 

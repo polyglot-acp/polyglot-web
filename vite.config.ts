@@ -1,10 +1,11 @@
 import { defineConfig } from "vitest/config";
 import react from "@vitejs/plugin-react";
+import tailwindcss from "@tailwindcss/vite";
 
 const devProxyTarget = process.env.VITE_DEV_PROXY_TARGET?.trim();
 
 export default defineConfig({
-  plugins: [react()],
+  plugins: [tailwindcss(), react()],
   server: devProxyTarget
     ? {
         proxy: {
@@ -31,8 +32,20 @@ export default defineConfig({
             return "react";
           }
           if (
+            id.includes("node_modules/@radix-ui/") ||
+            id.includes("node_modules/cmdk/") ||
+            id.includes("node_modules/sonner/") ||
+            id.includes("node_modules/motion/") ||
+            id.includes("node_modules/framer-motion/")
+          ) {
+            return "ui-primitives";
+          }
+          if (
             id.includes("node_modules/marked/") ||
-            id.includes("node_modules/dompurify/")
+            id.includes("node_modules/dompurify/") ||
+            id.includes("node_modules/katex/") ||
+            id.includes("node_modules/highlight.js/") ||
+            id.includes("node_modules/anser/")
           ) {
             return "markdown";
           }

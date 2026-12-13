@@ -102,7 +102,8 @@ describe("Polyglot Web Aerospace Shell", () => {
     const now = new Date().toISOString();
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const url = typeof input === "string" ? input : input.toString();
-      if (url.endsWith("/v1/health")) {
+      const pathname = new URL(url, "http://localhost").pathname;
+      if (pathname === "/v1/health") {
         return new Response(
           JSON.stringify({
             ok: true,
@@ -162,7 +163,7 @@ describe("Polyglot Web Aerospace Shell", () => {
           headers: { "Content-Type": "application/json" },
         });
       }
-      if (url.endsWith("/v1/cloud-sessions")) {
+      if (pathname === "/v1/cloud-sessions") {
         return new Response(JSON.stringify({ ok: true, sessions: [], providers: ["gemini"] }), {
           status: 200,
           headers: { "Content-Type": "application/json" },
@@ -195,8 +196,9 @@ describe("Polyglot Web Aerospace Shell", () => {
     const now = new Date().toISOString();
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === "string" ? input : input.toString();
+      const pathname = new URL(url, "http://localhost").pathname;
       const method = (init?.method ?? "GET").toUpperCase();
-      if (url.endsWith("/v1/health")) {
+      if (pathname === "/v1/health") {
         return new Response(
           JSON.stringify({
             ok: true,
@@ -275,13 +277,13 @@ describe("Polyglot Web Aerospace Shell", () => {
           headers: { "Content-Type": "application/json" },
         });
       }
-      if (url.endsWith("/v1/cloud-sessions") && method === "GET") {
+      if (pathname === "/v1/cloud-sessions" && method === "GET") {
         return new Response(JSON.stringify({ ok: true, sessions: [], providers: ["gemini"] }), {
           status: 200,
           headers: { "Content-Type": "application/json" },
         });
       }
-      if (url.endsWith("/v1/cloud-sessions") && method === "POST") {
+      if (pathname === "/v1/cloud-sessions" && method === "POST") {
         // Simulate server returning transcript: null on brand-new session
         return new Response(
           JSON.stringify({
@@ -399,8 +401,9 @@ describe("Polyglot Web Aerospace Shell", () => {
 
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === "string" ? input : input.toString();
+      const pathname = new URL(url, "http://localhost").pathname;
       const method = (init?.method ?? "GET").toUpperCase();
-      if (url.endsWith("/v1/health")) {
+      if (pathname === "/v1/health") {
         return new Response(
           JSON.stringify({
             ok: true,
@@ -425,9 +428,19 @@ describe("Polyglot Web Aerospace Shell", () => {
           headers: { "Content-Type": "application/json" },
         });
       }
-      if (url.endsWith("/v1/cloud-sessions") && method === "GET") {
+      if (pathname === "/v1/cloud-sessions" && method === "GET") {
         return new Response(
           JSON.stringify({ ok: true, sessions: [initialSession], providers: ["gemini"] }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (pathname === "/v1/cloud-sessions/csess_sot_1" && method === "GET") {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            session: initialSession,
+            pagination: { totalEntryCount: 2, hasMoreBefore: false, oldestSeq: 1 },
+          }),
           { status: 200, headers: { "Content-Type": "application/json" } },
         );
       }

@@ -89,6 +89,7 @@ export interface ComposerProps {
   onStop: () => void;
   busy: boolean;
   heroMode?: boolean;
+  remoteTheme?: boolean;
   providerId: string;
   model: string;
   modePreference: ModePreference;
@@ -222,6 +223,7 @@ export function Composer({
   onStop,
   busy,
   heroMode = false,
+  remoteTheme,
   providerId,
   model,
   modePreference,
@@ -1067,11 +1069,11 @@ export function Composer({
                 variant="ghost"
                 placement="top"
                 menuHeader={slots.model.name || messages.modelLabel}
-                disabled={
-                  Boolean(remoteContext.offline) ||
-                  Boolean(remoteContext.switchingProvider)
+                disabled={Boolean(remoteContext.offline)}
+                busy={
+                  Boolean(remoteContext.switchingProvider) ||
+                  remoteContext.updatingConfigId === slots.model.id
                 }
-                busy={remoteContext.updatingConfigId === slots.model.id}
                 title={slots.model.description || slots.model.name}
                 onChange={(val) => remoteContext.onSetConfig?.(slots.model!.id, val)}
               />
@@ -1104,11 +1106,11 @@ export function Composer({
                 }
                 menuHeader={slots.thought.name || messages.reasoningEffortLabel}
                 menuFooter={speedFooter}
-                disabled={
-                  Boolean(remoteContext.offline) ||
-                  Boolean(remoteContext.switchingProvider)
+                disabled={Boolean(remoteContext.offline)}
+                busy={
+                  Boolean(remoteContext.switchingProvider) ||
+                  remoteContext.updatingConfigId === slots.thought.id
                 }
-                busy={remoteContext.updatingConfigId === slots.thought.id}
                 title={slots.thought.description || slots.thought.name}
                 onChange={(val) => remoteContext.onSetConfig?.(slots.thought!.id, val)}
               />
@@ -1133,11 +1135,11 @@ export function Composer({
                 icon={<Shield size={11.5} />}
                 menuHeader={slots.mode.name || messages.executionModeLabel}
                 menuFooter={collabFooter}
-                disabled={
-                  Boolean(remoteContext.offline) ||
-                  Boolean(remoteContext.switchingProvider)
+                disabled={Boolean(remoteContext.offline)}
+                busy={
+                  Boolean(remoteContext.switchingProvider) ||
+                  remoteContext.updatingConfigId === slots.mode.id
                 }
-                busy={remoteContext.updatingConfigId === slots.mode.id}
                 title={slots.mode.description || slots.mode.name}
                 onChange={(val) => remoteContext.onSetConfig?.(slots.mode!.id, val)}
               />
@@ -1384,18 +1386,22 @@ export function Composer({
     </div>
   );
 
+  const isRemoteUplinkCard =
+    shellMode === null && Boolean(remoteTheme ?? remoteContext);
   const shellCardClass =
     shellMode !== null
       ? `shell-mode ${isRemoteShell ? "shell-remote" : isLocalOnlyShell ? "shell-private" : "shell-shared"}`
       : workflowMode !== null
         ? "workflow-mode"
-        : "";
+        : isRemoteUplinkCard
+          ? "remote-uplink"
+          : "";
 
   if (heroMode) {
     return (
       <div className="composer-anchor">
         {activePopover}
-        <div className={`composer-card hero ${shellCardClass}`}>
+        <div className={`composer-card hero ${shellCardClass} ${busy ? "is-busy" : ""}`}>
           {modePillsAndAttachments}
           <div className="composer-hero-input-wrap">{textareaElement}</div>
           <div className="composer-toolbar hero">
@@ -1410,7 +1416,7 @@ export function Composer({
   return (
     <div className="composer-anchor">
       {activePopover}
-      <div className={`composer-card docked ${shellCardClass}`}>
+      <div className={`composer-card docked ${shellCardClass} ${busy ? "is-busy" : ""}`}>
         {modePillsAndAttachments}
         <div className="composer-docked-row">
           {textareaElement}

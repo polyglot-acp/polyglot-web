@@ -39,6 +39,13 @@
   --accent-primary: #f06428;
   --accent-secondary: #d9a45b;
   --accent-on-primary: #fffdf8;
+  --remote-accent: #38bdf8;
+  --remote-accent-subtle: rgba(56, 189, 248, 0.14);
+  --remote-surface: color-mix(in srgb, #38bdf8 9.5%, #171c2a);
+  --remote-border: rgba(56, 189, 248, 0.54);
+  --scrollbar-track: transparent;
+  --scrollbar-thumb: rgba(148, 163, 184, 0.34);
+  --scrollbar-thumb-hover: rgba(148, 163, 184, 0.58);
   --status-ok: #22c55e;
   --status-ok-subtle: #11281b;
   --status-warn: #d9a45b;
@@ -78,6 +85,13 @@
   --accent-primary: #d94e18;
   --accent-secondary: #b58030;
   --accent-on-primary: #fffdf9;
+  --remote-accent: #0284c7;
+  --remote-accent-subtle: rgba(2, 132, 199, 0.11);
+  --remote-surface: color-mix(in srgb, #0284c7 5.5%, #fffdf9);
+  --remote-border: rgba(2, 132, 199, 0.48);
+  --scrollbar-track: transparent;
+  --scrollbar-thumb: rgba(100, 116, 139, 0.34);
+  --scrollbar-thumb-hover: rgba(71, 85, 105, 0.58);
   --status-ok: #16803c;
   --status-ok-subtle: #e2f5e9;
   --status-warn: #b57e28;

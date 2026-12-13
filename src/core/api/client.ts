@@ -1,7 +1,9 @@
 import type {
   CapabilityPolicy,
   ChatMessage,
+  CloudSessionDetailPageResult,
   CloudSessionRecord,
+  CloudSessionsPageResult,
   CredentialBindingView,
   DeviceView,
   ExecutionTrack,
@@ -156,15 +158,76 @@ export class PolyglotClient {
     });
   }
 
-  async listCloudSessions(): Promise<{ sessions: CloudSessionRecord[]; providers: string[] }> {
+  async listCloudSessions(opts?: {
+    limit?: number;
+    offset?: number;
+  }): Promise<CloudSessionsPageResult> {
+    const params = new URLSearchParams();
+    if (opts?.limit && opts.limit > 0) params.set("limit", String(opts.limit));
+    if (opts?.offset && opts.offset > 0) params.set("offset", String(opts.offset));
+    const qs = params.toString();
     const res = await this.request<{
       ok: boolean;
       sessions: CloudSessionRecord[] | null;
       providers: string[] | null;
-    }>("/v1/cloud-sessions");
+      totalCount?: number;
+      hasMore?: boolean;
+      nextOffset?: number;
+    }>(`/v1/cloud-sessions${qs ? `?${qs}` : ""}`);
+    const sessions = (res.sessions ?? []).map(normalizeCloudSession);
+    const totalCount =
+      typeof res.totalCount === "number" ? res.totalCount : sessions.length;
+    const nextOffset =
+      typeof res.nextOffset === "number"
+        ? res.nextOffset
+        : (opts?.offset ?? 0) + sessions.length;
     return {
-      sessions: (res.sessions ?? []).map(normalizeCloudSession),
+      sessions,
       providers: res.providers ?? [],
+      totalCount,
+      hasMore: Boolean(res.hasMore),
+      nextOffset,
+    };
+  }
+
+  async getCloudSession(
+    sessionId: string,
+    opts?: { limit?: number; beforeSeq?: number },
+  ): Promise<CloudSessionDetailPageResult> {
+    const params = new URLSearchParams();
+    if (opts?.limit && opts.limit > 0) params.set("limit", String(opts.limit));
+    if (opts?.beforeSeq !== undefined && opts.beforeSeq >= 0) {
+      params.set("beforeSeq", String(opts.beforeSeq));
+    }
+    const qs = params.toString();
+    const res = await this.request<{
+      ok: boolean;
+      session: CloudSessionRecord;
+      pagination?: {
+        totalEntryCount?: number;
+        hasMoreBefore?: boolean;
+        oldestSeq?: number | null;
+      };
+    }>(`/v1/cloud-sessions/${encodeURIComponent(sessionId)}${qs ? `?${qs}` : ""}`);
+    const normalized = normalizeCloudSession(res.session);
+    const totalEntryCount =
+      typeof res.pagination?.totalEntryCount === "number"
+        ? res.pagination.totalEntryCount
+        : normalized.entryCount ?? normalized.entries.length;
+    const hasMoreBefore = Boolean(res.pagination?.hasMoreBefore);
+    const oldestSeq =
+      typeof res.pagination?.oldestSeq === "number" ? res.pagination.oldestSeq : null;
+    return {
+      session: {
+        ...normalized,
+        entryCount: totalEntryCount,
+        entriesLoaded: true,
+        hasMoreBefore,
+        oldestSeq,
+      },
+      totalEntryCount,
+      hasMoreBefore,
+      oldestSeq,
     };
   }
 

@@ -1,10 +1,12 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import * as Dialog from "@radix-ui/react-dialog";
+import { Command } from "cmdk";
 import { Search } from "lucide-react";
 
 export interface PaletteCommand {
   id: string;
   label: string;
   hint?: string;
+  group?: string;
   run: () => void;
 }
 
@@ -21,98 +23,50 @@ export function CommandPalette({
   placeholder,
   onClose,
 }: CommandPaletteProps) {
-  const [query, setQuery] = useState("");
-  const [selectedIndex, setSelectedIndex] = useState(0);
-  const inputRef = useRef<HTMLInputElement>(null);
-
-  const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    if (!q) return commands;
-    return commands.filter(
-      (c) =>
-        c.label.toLowerCase().includes(q) ||
-        (c.hint ?? "").toLowerCase().includes(q),
-    );
-  }, [commands, query]);
-
-  useEffect(() => {
-    if (open) {
-      setQuery("");
-      setSelectedIndex(0);
-      window.setTimeout(() => inputRef.current?.focus(), 0);
-    }
-  }, [open]);
-
-  if (!open) return null;
-
-  function handleKeyDown(e: React.KeyboardEvent<HTMLInputElement>) {
-    if (e.key === "Escape") {
-      e.preventDefault();
-      onClose();
-    } else if (e.key === "ArrowDown") {
-      e.preventDefault();
-      setSelectedIndex((idx) => (filtered.length > 0 ? (idx + 1) % filtered.length : 0));
-    } else if (e.key === "ArrowUp") {
-      e.preventDefault();
-      setSelectedIndex((idx) =>
-        filtered.length > 0 ? (idx - 1 + filtered.length) % filtered.length : 0,
-      );
-    } else if (e.key === "Enter" && filtered[selectedIndex]) {
-      e.preventDefault();
-      filtered[selectedIndex].run();
-      onClose();
-    }
-  }
-
   return (
-    <div
-      className="palette-backdrop"
-      role="dialog"
-      aria-modal="true"
-      aria-label="Command Palette"
-      onClick={onClose}
-    >
-      <div className="palette-modal" onClick={(e) => e.stopPropagation()}>
-        <div className="palette-input-row">
-          <Search size={15} />
-          <input
-            ref={inputRef}
-            type="text"
-            placeholder={placeholder}
-            value={query}
-            onChange={(e) => {
-              setQuery(e.target.value);
-              setSelectedIndex(0);
-            }}
-            onKeyDown={handleKeyDown}
-          />
-          <span className="kbd-chip">ESC</span>
-        </div>
-
-        <div className="palette-list">
-          {filtered.length === 0 ? (
-            <div className="sidebar-empty" style={{ padding: "12px 10px" }}>
-              No matching commands
+    <Dialog.Root open={open} onOpenChange={(next) => !next && onClose()}>
+      <Dialog.Portal>
+        <Dialog.Overlay className="palette-backdrop" />
+        <Dialog.Content
+          className="palette-dialog-content"
+          aria-label="Command Palette"
+          aria-describedby={undefined}
+        >
+          <Dialog.Title className="sr-only">Command Palette</Dialog.Title>
+          <Command className="palette-modal" loop>
+            <div className="palette-input-row">
+              <Search size={15} />
+              <Command.Input
+                autoFocus
+                placeholder={placeholder}
+                className="palette-cmdk-input"
+              />
+              <span className="kbd-chip">ESC</span>
             </div>
-          ) : (
-            filtered.map((cmd, idx) => (
-              <button
-                key={cmd.id}
-                type="button"
-                className={`palette-item ${idx === selectedIndex ? "selected" : ""}`}
-                onMouseEnter={() => setSelectedIndex(idx)}
-                onClick={() => {
-                  cmd.run();
-                  onClose();
-                }}
-              >
-                <span>{cmd.label}</span>
-                {cmd.hint && <span className="kbd-chip">{cmd.hint}</span>}
-              </button>
-            ))
-          )}
-        </div>
-      </div>
-    </div>
+
+            <Command.List className="palette-list">
+              <Command.Empty className="sidebar-empty" style={{ padding: "14px 12px" }}>
+                No matching commands
+              </Command.Empty>
+
+              {commands.map((cmd) => (
+                <Command.Item
+                  key={cmd.id}
+                  value={`${cmd.label} ${cmd.hint ?? ""}`}
+                  className="palette-item"
+                  onSelect={() => {
+                    cmd.run();
+                    onClose();
+                  }}
+                >
+                  <span>{cmd.label}</span>
+                  {cmd.hint && <span className="kbd-chip">{cmd.hint}</span>}
+                </Command.Item>
+              ))}
+            </Command.List>
+          </Command>
+        </Dialog.Content>
+      </Dialog.Portal>
+    </Dialog.Root>
   );
 }

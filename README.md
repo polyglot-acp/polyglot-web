@@ -8,8 +8,9 @@ Aerospace-styled React + TypeScript + Vite web client for [Polyglot](https://git
 
 - **Family Chat & Direct LLM Streaming**: Sub-second Server-Sent Events (`SSE`) streaming over `POST /v1/cloud-sessions/{id}/turns` targeting `polyglot-server`'s sandbox-free direct track (`gemini-4-hydrogen` default with optional Google Search grounding, plus OpenAI and Anthropic providers).
 - **Seamless Execution Track Switching**: Inspect session routing telemetry in the collapsible right **Context Panel** (`Ctrl+J` / `⌘J`) and upgrade/switch active sessions between `direct`, isolated `worker`, and paired personal desktop `c2c` nodes via `POST /v1/cloud-sessions/{id}/switch`.
-- **C2C Desktop Remote Workbench (Zero-Plugin Ready)**: Connects over a single reconnecting WebSocket (`POST /v1/ws-ticket` -> `/v1/ws?ticket=...`) for live `node.presence`/`node.inventory` pushes, remote session creation, `fromSeq` delta streaming, and interactive permission approvals—working even on a pure C2C relay with zero cloud extensions enabled.
-- **Unified SoT Transcript & Durable Session Lifecycle**: Renders canonical `hub-protocol-v1.schema.json` `TranscriptEntry` items identically across C2C Desktop sessions and SQLite-persisted cloud sessions, with inline session rename (`PATCH /v1/cloud-sessions/{id}`) and delete (`DELETE /v1/cloud-sessions/{id}`).
+- **C2C Desktop Remote Workbench (First-Class & Zero-Plugin Ready)**: Connects over a single reconnecting WebSocket (`POST /v1/ws-ticket` -> `/v1/ws?ticket=...`) for live `node.presence`/`node.inventory` pushes, first-class **Deep Space** remote session launch directly from the centered Home/Hero screen, `fromSeq` delta streaming, paginated history (`session.subscribe` tail limit + `session.entries.page` + `node.sessions.list`), and interactive permission approvals—working even on a pure C2C relay with zero cloud extensions enabled.
+- **Unified SoT Transcript & Durable Session Lifecycle**: Renders canonical `hub-protocol-v1.schema.json` `TranscriptEntry` items identically across C2C Desktop sessions and SQLite-persisted cloud sessions, with `@tanstack/react-virtual` virtualization for long threads, KaTeX math, `highlight.js` syntax highlighting, lazy Mermaid diagrams, sandboxed HTML preview cards, ANSI terminal coloring, and inline session rename (`PATCH /v1/cloud-sessions/{id}`) and delete (`DELETE /v1/cloud-sessions/{id}`).
+- **Extensible Preview Plugin Registry**: Mirrors Desktop `DefaultPreviewPlugins` inside `src/core/c2c/preview/` — lazy-loaded Monaco Editor & Diff Editor (`@monaco-editor/react`), hardware-accelerated pan/zoom images & fullscreen Radix Lightbox (`react-zoom-pan-pinch`), rendered Markdown, and native PDF/Audio/Video preview.
 - **Admin & Vault Console**: Manage Profiles, bind encrypted AES-256-GCM provider credentials (`api_key`), create member accounts, mint 12-character single-use pairing codes, inspect Roles & Capability Policies, and revoke paired devices.
 
 ## Architecture (Mirrors `polyglot-server` Loose Federation)
@@ -19,8 +20,8 @@ src/
 ├── App.tsx                 # Thin composition root wiring Core + optional vertical capabilities
 ├── core/                   # Minimal Frozen Core (runs complete pure C2C Desktop Workbench alone)
 │   ├── api/                # PolyglotClient (HTTP/SSE), HubSocket (WS ticket + reconnect), SoT types
-│   ├── c2c/                # useC2CRemote hook, remoteSessionState reducers, RemoteTranscriptView
-│   ├── ui/                 # Unified SoT TranscriptEntryList, Sidebar, Composer, ContextPanel, Shell UI
+│   ├── c2c/                # useC2CRemote hook, remoteSessionState reducers, RemoteTranscriptView, preview/ plugin registry
+│   ├── ui/                 # Unified SoT TranscriptEntryList, HeroStage, Sidebar, Composer, Radix/cmdk primitives, Shell UI
 │   ├── i18n/               # Bilingual zh/en messages
 │   ├── theme/              # Aerospace Deep Field / Flight Manual presets
 │   └── demo/               # Isolated local preview fixtures
