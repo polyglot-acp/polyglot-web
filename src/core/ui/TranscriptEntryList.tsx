@@ -25,6 +25,7 @@ export interface TranscriptEntryListProps {
   fallbackModel?: string;
   trackLabel?: string;
   messages: Messages;
+  onOpenFile?: (path: string, line?: number) => void;
 }
 
 export function formatDurationMs(ms?: number | null): string | null {
@@ -56,7 +57,13 @@ function formatContentValue(content: Record<string, unknown>): string {
   }
 }
 
-function ToolCallContentView({ item }: { item: ToolCallContent }) {
+function ToolCallContentView({
+  item,
+  onOpenFile,
+}: {
+  item: ToolCallContent;
+  onOpenFile?: (path: string, line?: number) => void;
+}) {
   if (item.type === "terminal") {
     return (
       <div className="remote-tool-subblock">
@@ -81,10 +88,22 @@ function ToolCallContentView({ item }: { item: ToolCallContent }) {
     return (
       <div className="remote-tool-subblock">
         <div className="remote-tool-subhead">
-          <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
-            <FileCode2 size={12} />
-            {item.path}
-          </span>
+          {onOpenFile ? (
+            <button
+              type="button"
+              className="file-link-inline"
+              onClick={() => onOpenFile(item.path)}
+              title={item.path}
+            >
+              <FileCode2 size={12} />
+              <span>{item.path}</span>
+            </button>
+          ) : (
+            <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
+              <FileCode2 size={12} />
+              {item.path}
+            </span>
+          )}
         </div>
         <pre className="remote-diff-preview">
           {oldLines.map((line, i) => (
@@ -111,7 +130,13 @@ function ToolCallContentView({ item }: { item: ToolCallContent }) {
   );
 }
 
-function ToolCallCard({ entry }: { entry: ToolCallEntry }) {
+function ToolCallCard({
+  entry,
+  onOpenFile,
+}: {
+  entry: ToolCallEntry;
+  onOpenFile?: (path: string, line?: number) => void;
+}) {
   const status = entry.status || "pending";
   const hasDetails =
     (entry.content && entry.content.length > 0) ||
@@ -153,12 +178,28 @@ function ToolCallCard({ entry }: { entry: ToolCallEntry }) {
 
       {entry.locations && entry.locations.length > 0 && (
         <div className="remote-tool-locations">
-          {entry.locations.map((loc, idx) => (
-            <span key={`${loc.path}-${idx}`} className="kbd-chip">
-              {loc.path}
-              {loc.line ? `:${loc.line}` : ""}
-            </span>
-          ))}
+          {entry.locations.map((loc, idx) =>
+            onOpenFile ? (
+              <button
+                key={`${loc.path}-${idx}`}
+                type="button"
+                className="file-loc-chip"
+                title={loc.path}
+                onClick={() => onOpenFile(loc.path, loc.line ?? undefined)}
+              >
+                <FileCode2 size={11} />
+                <span>
+                  {loc.path}
+                  {loc.line ? `:${loc.line}` : ""}
+                </span>
+              </button>
+            ) : (
+              <span key={`${loc.path}-${idx}`} className="kbd-chip">
+                {loc.path}
+                {loc.line ? `:${loc.line}` : ""}
+              </span>
+            ),
+          )}
         </div>
       )}
 
@@ -173,16 +214,29 @@ function ToolCallCard({ entry }: { entry: ToolCallEntry }) {
           </summary>
           <div className="remote-tool-body">
             {entry.content?.map((item, idx) => (
-              <ToolCallContentView key={idx} item={item} />
+              <ToolCallContentView key={idx} item={item} onOpenFile={onOpenFile} />
             ))}
             {entry.output && <pre className="remote-shell-out">{entry.output}</pre>}
             {entry.diffFiles && entry.diffFiles.length > 0 && (
               <div className="remote-tool-locations">
-                {entry.diffFiles.map((file) => (
-                  <span key={file} className="kbd-chip">
-                    {file}
-                  </span>
-                ))}
+                {entry.diffFiles.map((file) =>
+                  onOpenFile ? (
+                    <button
+                      key={file}
+                      type="button"
+                      className="file-loc-chip"
+                      title={file}
+                      onClick={() => onOpenFile(file)}
+                    >
+                      <FileCode2 size={11} />
+                      <span>{file}</span>
+                    </button>
+                  ) : (
+                    <span key={file} className="kbd-chip">
+                      {file}
+                    </span>
+                  ),
+                )}
               </div>
             )}
             {!entry.content?.length && !entry.output && entry.rawOutput !== undefined && (
@@ -241,6 +295,7 @@ export function TranscriptEntryList({
   fallbackModel,
   trackLabel = "c2c",
   messages,
+  onOpenFile,
 }: TranscriptEntryListProps) {
   return (
     <>
@@ -288,7 +343,7 @@ export function TranscriptEntryList({
           }
 
           case "tool_call":
-            return <ToolCallCard key={entry.id} entry={entry} />;
+            return <ToolCallCard key={entry.id} entry={entry} onOpenFile={onOpenFile} />;
 
           case "local_shell":
             return <LocalShellCard key={entry.id} entry={entry} />;

@@ -2,9 +2,151 @@ import type {
   HealthResponse,
   HubNodeInfo,
   MeResponse,
+  RemoteConfigOption,
+  RemoteFileReadResult,
   RemoteSessionHeader,
   RemoteSessionState,
 } from "../api/types";
+
+export function buildDemoConfigOptions(agentId = "codex"): RemoteConfigOption[] {
+  if (agentId === "antigravity" || agentId === "agy") {
+    return [
+      {
+        id: "model",
+        name: "Model",
+        category: "model",
+        currentValue: "gemini-4-hydrogen",
+        options: [
+          {
+            value: "gemini-4-hydrogen",
+            name: "Gemini 4 Hydrogen",
+            description: "Flagship coding & reasoning",
+          },
+          {
+            value: "gemini-4-neon",
+            name: "Gemini 4 Neon",
+            description: "Fast balanced iteration",
+          },
+        ],
+      },
+      {
+        id: "thought_level",
+        name: "Reasoning Effort",
+        category: "thought_level",
+        currentValue: "high",
+        options: [
+          { value: "low", name: "Low" },
+          { value: "medium", name: "Medium" },
+          { value: "high", name: "High" },
+        ],
+      },
+      {
+        id: "mode",
+        name: "Mode",
+        category: "mode",
+        currentValue: "default",
+        options: [
+          { value: "default", name: "Ask before edits" },
+          { value: "auto_edit", name: "Auto-approve edits" },
+          { value: "plan", name: "Plan only" },
+        ],
+      },
+    ];
+  }
+
+  return [
+    {
+      id: "model",
+      name: "Model",
+      category: "model",
+      currentValue: "gpt-5-codex",
+      options: [
+        {
+          value: "gpt-5-codex",
+          name: "gpt-5-codex",
+          description: "High-precision agentic engineering",
+        },
+        {
+          value: "gpt-5-mini",
+          name: "gpt-5-mini",
+          description: "Fast lightweight edits",
+        },
+      ],
+    },
+    {
+      id: "reasoning_effort",
+      name: "Reasoning Effort",
+      category: "thought_level",
+      currentValue: "high",
+      options: [
+        { value: "low", name: "Low" },
+        { value: "medium", name: "Medium" },
+        { value: "high", name: "High" },
+        { value: "xhigh", name: "Extra High" },
+      ],
+    },
+    {
+      id: "mode",
+      name: "Mode",
+      category: "mode",
+      currentValue: "default",
+      options: [
+        { value: "default", name: "Ask Approval" },
+        { value: "full_auto", name: "Workspace Write" },
+        { value: "read_only", name: "Read Only" },
+      ],
+    },
+  ];
+}
+
+export function buildDemoRemoteFileReadResult(
+  path: string,
+  workspacePath = "/workspace/polyglot-server",
+): RemoteFileReadResult {
+  const clean = path.replaceAll("\\", "/").trim();
+  const resolved = clean.startsWith("/") ? clean : `${workspacePath.replace(/\/+$/, "")}/${clean}`;
+  if (clean.endsWith(".md") || clean.endsWith(".markdown")) {
+    return {
+      path,
+      resolvedPath: resolved,
+      exists: true,
+      isBinary: false,
+      mimeType: "text/markdown",
+      byteSize: 420,
+      text: `# ${clean.split("/").pop() || "README.md"}\n\nRemote Markdown preview streamed over **Hub Protocol v1** (\`node.file.read\`).\n\n- Zero local checkout required\n- Supports code, Markdown, and inline images\n`,
+    };
+  }
+  return {
+    path,
+    resolvedPath: resolved,
+    exists: true,
+    isBinary: false,
+    mimeType: clean.endsWith(".go") ? "text/x-go" : "text/plain",
+    byteSize: 642,
+    text: `package auth
+
+import (
+\t"crypto/rand"
+\t"encoding/hex"
+\t"time"
+)
+
+// IssueWSTicket mints a single-use short-lived WebSocket upgrade ticket.
+func (s *Store) IssueWSTicket(deviceID string) (WSTicket, error) {
+\tvar buf [16]byte
+\tif _, err := rand.Read(buf[:]); err != nil {
+\t\treturn WSTicket{}, err
+\t}
+\tticket := "pgtkt_" + hex.EncodeToString(buf[:])
+\texpiresAt := time.Now().UTC().Add(30 * time.Second)
+\ts.mu.Lock()
+\ts.wsTickets[ticket] = wsTicketEntry{DeviceID: deviceID, ExpiresAt: expiresAt}
+\ts.mu.Unlock()
+\treturn WSTicket{Ticket: ticket, ExpiresAt: expiresAt, TTLSeconds: 30}, nil
+}
+`,
+  };
+}
 
 export function buildDemoMe(): MeResponse {
   const now = new Date().toISOString();
@@ -152,6 +294,7 @@ export function buildDemoRemoteSessionState(
       },
       seq: 1,
       entries: [],
+      configOptions: buildDemoConfigOptions(seedHeader?.agentId || "codex"),
       pendingApprovals: [],
       plan: [],
       loading: false,
@@ -168,11 +311,15 @@ export function buildDemoRemoteSessionState(
       workspacePath: "/workspace/polyglot-server",
       worktreeBranch: "main",
       agentId: "codex",
+      currentModelId: "gpt-5-codex",
       currentModelLabel: "gpt-5-codex",
+      currentThoughtLevelLabel: "High",
+      currentModeId: "default",
       status: "needs_permission",
       hasPendingPermission: true,
     },
     seq: 4,
+    configOptions: buildDemoConfigOptions("codex"),
     entries: [
       {
         type: "user_prompt",

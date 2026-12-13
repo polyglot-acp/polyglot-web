@@ -11,6 +11,7 @@ import type {
   UserRecord,
 } from "../../core/api/types";
 import type { Messages } from "../../core/i18n/messages";
+import { AerospaceSelect } from "../../core/ui/AerospaceSelect";
 
 export interface AdminViewProps {
   client: PolyglotClient | null;
@@ -505,31 +506,64 @@ export function AdminView({
               <div className="form-grid">
                 <div className="field">
                   <label htmlFor="cred-provider">Provider</label>
-                  <select
+                  <AerospaceSelect
                     id="cred-provider"
-                    className="text-input"
+                    ariaLabel="Provider"
                     value={credProvider}
-                    onChange={(e) => setCredProvider(e.target.value)}
-                  >
-                    <option value="gemini">gemini (Gemini 4 Hydrogen / Flash)</option>
-                    <option value="openai">openai</option>
-                    <option value="anthropic">anthropic</option>
-                  </select>
+                    size="md"
+                    fullWidth
+                    options={[
+                      {
+                        value: "gemini",
+                        label: "Gemini",
+                        description: "Gemini 4 Hydrogen / Flash",
+                        dotColor: "#4b8bf5",
+                      },
+                      {
+                        value: "openai",
+                        label: "OpenAI",
+                        description: "GPT-5 / Codex",
+                        dotColor: "#10a37f",
+                      },
+                      {
+                        value: "anthropic",
+                        label: "Anthropic",
+                        description: "Claude Sonnet / Opus",
+                        dotColor: "#d97757",
+                      },
+                    ]}
+                    onChange={setCredProvider}
+                  />
                 </div>
                 <div className="field">
                   <label htmlFor="cred-mode">Mode</label>
-                  <select
+                  <AerospaceSelect
                     id="cred-mode"
-                    className="text-input"
+                    ariaLabel="Mode"
                     value={credMode}
-                    onChange={(e) =>
-                      setCredMode(e.target.value as "api_key" | "oauth_home" | "remote_node")
+                    size="md"
+                    fullWidth
+                    options={[
+                      {
+                        value: "api_key",
+                        label: "api_key",
+                        description: "Sandbox-Free Direct + Worker",
+                      },
+                      {
+                        value: "remote_node",
+                        label: "remote_node",
+                        description: "Personal C2C Desktop",
+                      },
+                      {
+                        value: "oauth_home",
+                        label: "oauth_home",
+                        description: "Isolated Worker Only",
+                      },
+                    ]}
+                    onChange={(v) =>
+                      setCredMode(v as "api_key" | "oauth_home" | "remote_node")
                     }
-                  >
-                    <option value="api_key">api_key (Sandbox-Free Direct + Worker)</option>
-                    <option value="remote_node">remote_node (Personal C2C Desktop)</option>
-                    <option value="oauth_home">oauth_home (Isolated Worker Only)</option>
-                  </select>
+                  />
                 </div>
                 {credMode === "remote_node" ? (
                   <div className="field">
@@ -658,22 +692,23 @@ export function AdminView({
                 </div>
                 <div className="field">
                   <label htmlFor="new-role">Role</label>
-                  <select
+                  <AerospaceSelect
                     id="new-role"
-                    className="text-input"
+                    ariaLabel="Role"
                     value={newRoleId}
-                    onChange={(e) => setNewRoleId(e.target.value)}
-                  >
-                    {roles.length === 0 ? (
-                      <option value="role_member">role_member (M)</option>
-                    ) : (
-                      roles.map((r) => (
-                        <option key={r.id} value={r.id}>
-                          {r.name} ({r.baseTier})
-                        </option>
-                      ))
-                    )}
-                  </select>
+                    size="md"
+                    fullWidth
+                    options={
+                      roles.length === 0
+                        ? [{ value: "role_member", label: "role_member", badge: "M" }]
+                        : roles.map((r) => ({
+                            value: r.id,
+                            label: r.name,
+                            badge: r.baseTier,
+                          }))
+                    }
+                    onChange={setNewRoleId}
+                  />
                 </div>
               </div>
               <div>

@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { GitBranch, Monitor, ShieldAlert } from "lucide-react";
+import { FileSearch, GitBranch, Monitor, ShieldAlert, Sparkles } from "lucide-react";
 
 import type { HubSocketStatus } from "../api/hubSocket";
 import type {
@@ -19,6 +19,7 @@ export interface RemoteTranscriptViewProps {
   decidingApprovalIds: ReadonlySet<string>;
   messages: Messages;
   onDecideApproval: (approval: RemoteApprovalRequest, outcome: ApprovalOutcome) => void;
+  onOpenFile?: (path: string, line?: number) => void;
 }
 
 function ApprovalCard({
@@ -239,7 +240,11 @@ export function RemoteTranscriptView({
   decidingApprovalIds,
   messages,
   onDecideApproval,
+  onOpenFile,
 }: RemoteTranscriptViewProps) {
+  const [quickOpenVisible, setQuickOpenVisible] = useState(false);
+  const [quickPath, setQuickPath] = useState("");
+
   const { header } = session;
   const nodeName = node?.name || session.nodeId;
   const workspaceLabel = header.worktreeBranch || pathBasename(header.workspacePath);
@@ -250,6 +255,21 @@ export function RemoteTranscriptView({
       : status === "needs_permission" || status === "needsPermission" || status === "error"
         ? "danger"
         : "ok";
+
+  function handleQuickOpenSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    const raw = quickPath.trim();
+    if (!raw || !onOpenFile) return;
+    // Support optional `path:line` syntax (ignoring Windows drive letter `C:\...`)
+    const lineMatch = raw.match(/^(.*):(\d+)$/);
+    if (lineMatch && lineMatch[1].length > 1) {
+      onOpenFile(lineMatch[1], Number(lineMatch[2]));
+    } else {
+      onOpenFile(raw);
+    }
+    setQuickPath("");
+    setQuickOpenVisible(false);
+  }
 
   return (
     <>
@@ -268,8 +288,26 @@ export function RemoteTranscriptView({
         {(header.currentModelLabel || header.currentModelId) && (
           <span className="pill mono">{header.currentModelLabel ?? header.currentModelId}</span>
         )}
+        {header.currentThoughtLevelLabel && (
+          <span className="pill mono" title={messages.reasoningEffortLabel}>
+            <Sparkles size={10} />
+            {header.currentThoughtLevelLabel}
+          </span>
+        )}
         <span className={`pill mono ${statusPillClass}`}>{status}</span>
         <span className="remote-telemetry-right">
+          {onOpenFile && (
+            <button
+              type="button"
+              className={`telemetry-action-btn ${quickOpenVisible ? "active" : ""}`}
+              title={messages.previewFile}
+              aria-label={messages.previewFile}
+              onClick={() => setQuickOpenVisible((v) => !v)}
+            >
+              <FileSearch size={12} />
+              <span>{messages.previewFile}</span>
+            </button>
+          )}
           <span>seq #{session.seq}</span>
           <span>·</span>
           <span className={`ws-link-label ${demoMode || wsStatus === "connected" ? "ok" : ""}`}>
@@ -283,6 +321,29 @@ export function RemoteTranscriptView({
           </span>
         </span>
       </div>
+
+      {quickOpenVisible && onOpenFile && (
+        <form className="quick-file-bar" onSubmit={handleQuickOpenSubmit}>
+          <FileSearch size={13} style={{ color: "var(--text-muted)", flexShrink: 0 }} />
+          <input
+            type="text"
+            className="quick-file-input"
+            value={quickPath}
+            onChange={(e) => setQuickPath(e.target.value)}
+            placeholder={messages.previewFilePlaceholder}
+            aria-label={messages.previewFilePlaceholder}
+            autoFocus
+          />
+          <button
+            type="submit"
+            className="btn-primary"
+            style={{ height: 26, fontSize: 11.5, padding: "0 10px" }}
+            disabled={!quickPath.trim()}
+          >
+            {messages.openFileAction}
+          </button>
+        </form>
+      )}
 
       {!demoMode && !node && (
         <div className="error-callout">
@@ -308,8 +369,10 @@ export function RemoteTranscriptView({
         <TranscriptEntryList
           entries={session.entries}
           fallbackAgentId={header.agentId}
+          fallbackModel={header.currentModelLabel ?? header.currentModelId ?? undefined}
           trackLabel="c2c"
           messages={messages}
+          onOpenFile={onOpenFile}
         />
       )}
 

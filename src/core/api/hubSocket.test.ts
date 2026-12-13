@@ -278,4 +278,123 @@ describe("HubSocket", () => {
     expect(failingClient.issueWSTicket).toHaveBeenCalledTimes(1);
     authSock.close();
   });
+
+  it("handles setSessionConfig, switchProvider, and readNodeFile correlated RPCs", async () => {
+    const mockClient = {
+      baseUrl: "http://localhost:8787",
+      issueWSTicket: vi.fn(async () => ({
+        ok: true,
+        ticket: "pgtkt_rpc_parity",
+        expiresAt: new Date(Date.now() + 30_000).toISOString(),
+        ttlSeconds: 30,
+      })),
+    };
+
+    const sock = new HubSocket(
+      mockClient,
+      {},
+      { WebSocketImpl: FakeWebSocket as unknown as typeof WebSocket },
+    );
+    sock.connect();
+    await Promise.resolve();
+    const ws = FakeWebSocket.instances[0];
+    ws.simulateOpen();
+
+    // 1. session.config.set
+    const cfgPromise = sock.setSessionConfig({
+      nodeId: "node-a",
+      sessionId: "sess-1",
+      configId: "thought_level",
+      value: "high",
+    });
+    const cfgEnv = ws.parsedSent()[0];
+    expect(cfgEnv.type).toBe("session.config.set");
+    expect(cfgEnv.payload).toMatchObject({
+      nodeId: "node-a",
+      sessionId: "sess-1",
+      configId: "thought_level",
+      value: "high",
+    });
+    ws.simulateMessage({
+      type: "ack",
+      nodeId: "node-a",
+      correlationId: cfgEnv.id,
+      payload: { ok: true },
+    });
+    await cfgPromise;
+
+    // 2. session.switch_provider
+    const switchPromise = sock.switchProvider({
+      nodeId: "node-a",
+      sessionId: "sess-1",
+      targetAgentId: "antigravity",
+    });
+    const switchEnv = ws.parsedSent()[1];
+    expect(switchEnv.type).toBe("session.switch_provider");
+    expect(switchEnv.payload).toMatchObject({
+      nodeId: "node-a",
+      sessionId: "sess-1",
+      targetAgentId: "antigravity",
+    });
+    ws.simulateMessage({
+      type: "ack",
+      nodeId: "node-a",
+      correlationId: switchEnv.id,
+      payload: {
+        ok: true,
+        session: {
+          id: "sess-1",
+          nodeId: "node-a",
+          agentId: "antigravity",
+          title: "Switched Thread",
+        },
+        configOptions: [
+          {
+            id: "model",
+            name: "Model",
+            category: "model",
+            currentValue: "gemini-4-hydrogen",
+            options: [{ value: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen" }],
+          },
+        ],
+      },
+    });
+    const switched = await switchPromise;
+    expect(switched.session?.agentId).toBe("antigravity");
+    expect(switched.configOptions).toHaveLength(1);
+
+    // 3. node.file.read
+    const filePromise = sock.readNodeFile({
+      nodeId: "node-a",
+      path: "src/App.tsx",
+      workspacePath: "/workspace/demo",
+    });
+    const fileEnv = ws.parsedSent()[2];
+    expect(fileEnv.type).toBe("node.file.read");
+    expect(fileEnv.payload).toMatchObject({
+      nodeId: "node-a",
+      path: "src/App.tsx",
+      workspacePath: "/workspace/demo",
+    });
+    ws.simulateMessage({
+      type: "ack",
+      nodeId: "node-a",
+      correlationId: fileEnv.id,
+      payload: {
+        ok: true,
+        file: {
+          path: "src/App.tsx",
+          resolvedPath: "/workspace/demo/src/App.tsx",
+          exists: true,
+          isBinary: false,
+          mimeType: "text/typescript",
+          text: "export function App() {}",
+        },
+      },
+    });
+    const fileRes = await filePromise;
+    expect(fileRes.exists).toBe(true);
+    expect(fileRes.text).toBe("export function App() {}");
+    sock.close();
+  });
 });

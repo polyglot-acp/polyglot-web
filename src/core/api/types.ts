@@ -411,10 +411,43 @@ export interface RemoteSessionError {
   fixHint?: string | null;
 }
 
+export interface RemoteConfigOptionChoice {
+  value: string;
+  name: string;
+  description?: string | null;
+  group?: string | null;
+}
+
+export interface RemoteConfigOption {
+  id: string;
+  name: string;
+  category?: string | null;
+  description?: string | null;
+  type?: string;
+  currentValue: string;
+  options: RemoteConfigOptionChoice[];
+}
+
+export interface RemoteFileReadResult {
+  path: string;
+  resolvedPath: string;
+  exists: boolean;
+  isBinary: boolean;
+  mimeType?: string | null;
+  byteSize?: number | null;
+  truncated?: boolean;
+  text?: string | null;
+  base64Bytes?: string | null;
+  diffBaselineText?: string | null;
+  modifiedAtMs?: number | null;
+  error?: string | null;
+}
+
 export interface RemoteSessionSnapshot {
   header: RemoteSessionHeader;
   seq: number;
   entries: TranscriptEntry[];
+  configOptions?: unknown[];
   pendingApproval?: RemoteApprovalRequest | null;
   pendingApprovals?: RemoteApprovalRequest[];
   plan?: RemotePlanEntry[];
@@ -449,9 +482,11 @@ export interface DeltaOp {
   terminalMetaId?: string;
   terminalExitCode?: number;
   entries?: RemotePlanEntry[];
+  configOptions?: unknown[];
   usage?: RemoteSessionUsage;
   error?: RemoteSessionError | null;
   agentId?: string;
+  customTitle?: string | null;
   updatedAt?: string;
 }
 
@@ -487,6 +522,7 @@ export interface RemoteSessionState {
   header: RemoteSessionHeader;
   seq: number;
   entries: TranscriptEntry[];
+  configOptions: RemoteConfigOption[];
   pendingApprovals: RemoteApprovalRequest[];
   plan: RemotePlanEntry[];
   usage?: RemoteSessionUsage;

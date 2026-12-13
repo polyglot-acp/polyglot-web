@@ -8,6 +8,8 @@ import type {
   NodeInventoryPayload,
   NodePresencePayload,
   RemoteApprovalRequest,
+  RemoteConfigOption,
+  RemoteFileReadResult,
   RemoteSessionHeader,
   RemoteSessionSnapshot,
   SessionDeltaPayload,
@@ -68,6 +70,35 @@ export interface DecideApprovalInput {
   nodeId: string;
   sessionId: string;
   outcome: ApprovalOutcome;
+}
+
+export interface SetRemoteSessionConfigInput {
+  nodeId: string;
+  sessionId: string;
+  configId: string;
+  value: string;
+}
+
+export interface SwitchRemoteProviderInput {
+  nodeId: string;
+  sessionId: string;
+  targetAgentId: string;
+  targetModelId?: string;
+  targetThoughtLevel?: string;
+  targetModeId?: string;
+  summaryNote?: string;
+}
+
+export interface SwitchRemoteProviderResult {
+  session?: RemoteSessionHeader;
+  configOptions?: RemoteConfigOption[];
+}
+
+export interface ReadNodeFileInput {
+  nodeId: string;
+  path: string;
+  workspacePath?: string;
+  maxBytes?: number;
 }
 
 interface ActiveSubscription {
@@ -306,6 +337,65 @@ export class HubSocket {
       },
       input.nodeId,
     );
+  }
+
+  async setSessionConfig(input: SetRemoteSessionConfigInput): Promise<void> {
+    await this.sendRpc<{ ok?: boolean }>(
+      "session.config.set",
+      {
+        nodeId: input.nodeId,
+        sessionId: input.sessionId,
+        configId: input.configId,
+        value: input.value,
+      },
+      input.nodeId,
+    );
+  }
+
+  async switchProvider(
+    input: SwitchRemoteProviderInput,
+  ): Promise<SwitchRemoteProviderResult> {
+    const payload: Record<string, unknown> = {
+      nodeId: input.nodeId,
+      sessionId: input.sessionId,
+      targetAgentId: input.targetAgentId,
+    };
+    if (input.targetModelId) payload.targetModelId = input.targetModelId;
+    if (input.targetThoughtLevel) payload.targetThoughtLevel = input.targetThoughtLevel;
+    if (input.targetModeId) payload.targetModeId = input.targetModeId;
+    if (input.summaryNote) payload.summaryNote = input.summaryNote;
+
+    const ack = await this.sendRpc<{
+      ok?: boolean;
+      session?: RemoteSessionHeader;
+      configOptions?: RemoteConfigOption[];
+    }>("session.switch_provider", payload, input.nodeId);
+
+    return {
+      session: ack.session,
+      configOptions: Array.isArray(ack.configOptions) ? ack.configOptions : undefined,
+    };
+  }
+
+  async readNodeFile(input: ReadNodeFileInput): Promise<RemoteFileReadResult> {
+    const payload: Record<string, unknown> = {
+      nodeId: input.nodeId,
+      path: input.path,
+    };
+    if (input.workspacePath) payload.workspacePath = input.workspacePath;
+    if (typeof input.maxBytes === "number" && input.maxBytes > 0) {
+      payload.maxBytes = input.maxBytes;
+    }
+
+    const ack = await this.sendRpc<{
+      ok?: boolean;
+      file?: RemoteFileReadResult;
+    }>("node.file.read", payload, input.nodeId);
+
+    if (!ack.file) {
+      throw new Error("Remote node did not return a file payload");
+    }
+    return ack.file;
   }
 
   private sendSubscribeFrame(nodeId: string, sessionId: string, fromSeq: number): void {

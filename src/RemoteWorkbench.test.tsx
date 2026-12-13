@@ -621,4 +621,267 @@ describe("C2C Desktop WebSocket Remote Workbench", () => {
       { timeout: 3000 },
     );
   });
+
+  it("syncs coalesced title_update + config_options_replace, switches reasoning effort & agent handoff, and previews remote files via node.file.read", async () => {
+    const now = new Date().toISOString();
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = (init?.method ?? "GET").toUpperCase();
+      if (url.endsWith("/v1/health")) {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            service: "polyglot-server",
+            version: "0.5.0",
+            protocolVersion: 1,
+            onlineNodes: 1,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.endsWith("/v1/me") || url.endsWith("/v1/profiles") || url.endsWith("/v1/cloud-sessions")) {
+        return new Response(JSON.stringify({ ok: false, error: "Not Found" }), {
+          status: 404,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.endsWith("/v1/nodes")) {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            nodes: [
+              {
+                nodeId: "node-parity",
+                name: "Parity Desktop",
+                kind: "desktop",
+                platform: "windows",
+                online: true,
+                agents: [
+                  { id: "codex", name: "Codex CLI", installed: true },
+                  { id: "agy", name: "Antigravity", installed: true },
+                ],
+                sessions: [
+                  {
+                    id: "sess_new_1",
+                    nodeId: "node-parity",
+                    title: "New Session",
+                    workspacePath: "/workspace/polyglot",
+                    agentId: "codex",
+                    status: "idle",
+                  },
+                ],
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.endsWith("/v1/ws-ticket") && method === "POST") {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            ticket: "pgtkt_parity",
+            expiresAt: new Date(Date.now() + 30_000).toISOString(),
+            ttlSeconds: 30,
+          }),
+          { status: 201, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response(JSON.stringify({ ok: false }), { status: 404 });
+    });
+
+    vi.stubGlobal("fetch", fetchMock);
+    vi.stubGlobal("WebSocket", MockBrowserWebSocket);
+    localStorage.setItem(
+      "polyglot_web_connection_v1",
+      JSON.stringify({ hubUrl: "http://localhost:8787", token: "pgt_parity", demoMode: false }),
+    );
+
+    render(<App />);
+    await waitFor(() => expect(MockBrowserWebSocket.instances).toHaveLength(1));
+    const ws = MockBrowserWebSocket.instances[0];
+    act(() => ws.emitOpen());
+
+    fireEvent.click(await screen.findByRole("button", { name: /^Parity Desktop/ }));
+    fireEvent.click(await screen.findByRole("button", { name: /New Session/ }));
+
+    // Snapshot delivers initial tool_call with clickable location + configOptions
+    act(() => {
+      ws.emitFrame({
+        type: "session.snapshot",
+        nodeId: "node-parity",
+        payload: {
+          header: {
+            id: "sess_new_1",
+            nodeId: "node-parity",
+            title: "New Session",
+            workspacePath: "/workspace/polyglot",
+            agentId: "codex",
+            status: "idle",
+          },
+          seq: 1,
+          configOptions: [
+            {
+              id: "model",
+              name: "Model",
+              category: "model",
+              currentValue: "gpt-5-codex",
+              options: [
+                { value: "gpt-5-codex", name: "gpt-5-codex" },
+                { value: "gpt-5-mini", name: "gpt-5-mini" },
+              ],
+            },
+            {
+              id: "reasoning_effort",
+              name: "Reasoning Effort",
+              category: "thought_level",
+              currentValue: "medium",
+              options: [
+                { value: "low", name: "Low" },
+                { value: "medium", name: "Medium" },
+                { value: "high", name: "High" },
+              ],
+            },
+          ],
+          entries: [
+            {
+              type: "tool_call",
+              id: "tc_preview_1",
+              toolCallId: "call_1",
+              title: "Inspect hub.go",
+              kind: "read",
+              status: "completed",
+              locations: [{ path: "internal/hub/hub.go", line: 2 }],
+            },
+          ],
+        },
+      });
+    });
+
+    // 1. Coalesced delta with status_update FIRST and title_update SECOND updates
+    //    BOTH the topbar and the sidebar session label (no dropped title_update!).
+    act(() => {
+      ws.emitFrame({
+        type: "session.delta",
+        nodeId: "node-parity",
+        payload: {
+          nodeId: "node-parity",
+          sessionId: "sess_new_1",
+          seq: 2,
+          ops: [
+            { op: "status_update", status: "idle", activityState: "idle" },
+            { op: "title_update", title: "Live Synced Aerospace Title" },
+          ],
+        },
+      });
+    });
+
+    const titleMatches = await screen.findAllByText("Live Synced Aerospace Title");
+    expect(titleMatches.length).toBeGreaterThanOrEqual(2);
+
+    // 2. Switch Reasoning Effort via AerospaceSelect -> sends session.config.set
+    const effortCombo = screen.getByRole("combobox", { name: "推理强度" });
+    fireEvent.click(effortCombo);
+    fireEvent.click(screen.getByRole("option", { name: "High" }));
+
+    const cfgFrame = ws.parsedSent().find((f) => f.type === "session.config.set");
+    expect(cfgFrame?.payload).toMatchObject({
+      nodeId: "node-parity",
+      sessionId: "sess_new_1",
+      configId: "reasoning_effort",
+      value: "high",
+    });
+    act(() => {
+      ws.emitFrame({
+        type: "ack",
+        nodeId: "node-parity",
+        correlationId: cfgFrame!.id,
+        payload: { ok: true },
+      });
+    });
+
+    // 3. Switch Agent mid-thread -> sends session.switch_provider
+    const agentCombo = screen.getByRole("combobox", { name: "接力 Agent" });
+    fireEvent.click(agentCombo);
+    fireEvent.click(screen.getByRole("option", { name: /Antigravity/ }));
+
+    const switchFrame = ws.parsedSent().find((f) => f.type === "session.switch_provider");
+    expect(switchFrame?.payload).toMatchObject({
+      nodeId: "node-parity",
+      sessionId: "sess_new_1",
+      targetAgentId: "agy",
+    });
+    act(() => {
+      ws.emitFrame({
+        type: "ack",
+        nodeId: "node-parity",
+        correlationId: switchFrame!.id,
+        payload: {
+          ok: true,
+          session: {
+            id: "sess_new_1",
+            nodeId: "node-parity",
+            title: "Live Synced Aerospace Title",
+            agentId: "agy",
+            status: "idle",
+          },
+        },
+      });
+      ws.emitFrame({
+        type: "session.delta",
+        nodeId: "node-parity",
+        payload: {
+          nodeId: "node-parity",
+          sessionId: "sess_new_1",
+          seq: 3,
+          ops: [
+            {
+              op: "entry_append",
+              entry: {
+                type: "provider_handoff",
+                id: "ho_1",
+                timestamp: now,
+                fromAgentId: "codex",
+                toAgentId: "agy",
+                toAgentName: "Antigravity",
+              },
+            },
+          ],
+        },
+      });
+    });
+
+    expect(await screen.findByText(/codex → Antigravity/)).toBeInTheDocument();
+
+    // 4. Click file location chip -> sends node.file.read and renders FilePreviewDrawer
+    fireEvent.click(screen.getByRole("button", { name: /internal\/hub\/hub\.go:2/ }));
+    const fileFrame = ws.parsedSent().find((f) => f.type === "node.file.read");
+    expect(fileFrame?.payload).toMatchObject({
+      nodeId: "node-parity",
+      path: "internal/hub/hub.go",
+      workspacePath: "/workspace/polyglot",
+    });
+    act(() => {
+      ws.emitFrame({
+        type: "ack",
+        nodeId: "node-parity",
+        correlationId: fileFrame!.id,
+        payload: {
+          ok: true,
+          file: {
+            path: "internal/hub/hub.go",
+            resolvedPath: "/workspace/polyglot/internal/hub/hub.go",
+            exists: true,
+            isBinary: false,
+            mimeType: "text/x-go",
+            byteSize: 64,
+            text: "package hub\nfunc SwitchProvider() {}",
+          },
+        },
+      });
+    });
+
+    expect(await screen.findByText("func SwitchProvider() {}")).toBeInTheDocument();
+    expect(screen.getByText("L2")).toBeInTheDocument();
+  });
 });

@@ -93,6 +93,23 @@ export interface Messages {
   renameSession: string;
   deleteSession: string;
   sqlitePersistent: string;
+  switchAgentLabel: string;
+  switchingAgent: string;
+  reasoningEffortLabel: string;
+  executionModeLabel: string;
+  modelLabel: string;
+  previewFile: string;
+  previewFilePlaceholder: string;
+  loadingFile: string;
+  fileNotFound: string;
+  rawSource: string;
+  renderedPreview: string;
+  diffPreview: string;
+  truncatedBadge: string;
+  binaryBadge: string;
+  refresh: string;
+  openFileAction: string;
+  notInstalled: string;
 }
 
 export const MESSAGES: Record<Locale, Messages> = {
@@ -189,6 +206,23 @@ export const MESSAGES: Record<Locale, Messages> = {
     renameSession: "重命名会话",
     deleteSession: "删除会话",
     sqlitePersistent: "SQLite 持久化",
+    switchAgentLabel: "接力 Agent",
+    switchingAgent: "接力中…",
+    reasoningEffortLabel: "推理强度",
+    executionModeLabel: "权限模式",
+    modelLabel: "模型",
+    previewFile: "预览文件",
+    previewFilePlaceholder: "输入工作区路径，如 src/App.tsx",
+    loadingFile: "正在从远程桌面读取文件…",
+    fileNotFound: "远程节点上未找到该文件",
+    rawSource: "源码",
+    renderedPreview: "渲染",
+    diffPreview: "差异",
+    truncatedBadge: "已截断",
+    binaryBadge: "二进制",
+    refresh: "刷新",
+    openFileAction: "打开",
+    notInstalled: "未安装",
   },
   en: {
     appName: "Polyglot",
@@ -283,5 +317,22 @@ export const MESSAGES: Record<Locale, Messages> = {
     renameSession: "Rename session",
     deleteSession: "Delete session",
     sqlitePersistent: "SQLite Persistent",
+    switchAgentLabel: "Handoff Agent",
+    switchingAgent: "Switching…",
+    reasoningEffortLabel: "Reasoning",
+    executionModeLabel: "Mode",
+    modelLabel: "Model",
+    previewFile: "Preview File",
+    previewFilePlaceholder: "Workspace path, e.g. src/App.tsx",
+    loadingFile: "Loading file from remote Desktop…",
+    fileNotFound: "File not found on remote node",
+    rawSource: "Raw",
+    renderedPreview: "Preview",
+    diffPreview: "Diff",
+    truncatedBadge: "truncated",
+    binaryBadge: "binary",
+    refresh: "Refresh",
+    openFileAction: "Open",
+    notInstalled: "not installed",
   },
 };

@@ -11,6 +11,7 @@ import type {
   ModePreference,
   ProfileRecord,
 } from "./core/api/types";
+import { FilePreviewDrawer } from "./core/c2c/FilePreviewDrawer";
 import { RemoteTranscriptView } from "./core/c2c/RemoteTranscriptView";
 import { useC2CRemote } from "./core/c2c/useC2CRemote";
 import { buildDemoHealth, buildDemoMe, buildDemoNodes } from "./core/demo/fixtures";
@@ -622,6 +623,7 @@ export function App() {
                       decidingApprovalIds={c2c.decidingApprovalIds}
                       messages={messages}
                       onDecideApproval={c2c.decideApproval}
+                      onOpenFile={(path, line) => void c2c.openRemoteFile(path, line)}
                     />
                     <div ref={transcriptEndRef} />
                   </div>
@@ -646,6 +648,13 @@ export function App() {
                       nodeName: c2c.activeRemoteNode?.name || c2c.activeRemoteSession.nodeId,
                       agentId: c2c.activeRemoteSession.header.agentId,
                       offline: !connection.demoMode && !c2c.activeRemoteNode,
+                      agents: c2c.activeRemoteNode?.agents,
+                      configOptions: c2c.activeRemoteSession.configOptions,
+                      updatingConfigId: c2c.updatingConfigId,
+                      switchingProvider: c2c.switchingProvider,
+                      onSetConfig: (configId, val) => void c2c.setRemoteConfig(configId, val),
+                      onSwitchProvider: (targetAgentId) =>
+                        void c2c.switchRemoteProvider(targetAgentId),
                     }}
                     textareaRef={composerRef}
                     messages={messages}
@@ -822,6 +831,17 @@ export function App() {
         commands={paletteCommands}
         placeholder={`${messages.commandPalette}…`}
         onClose={() => setPaletteOpen(false)}
+      />
+
+      <FilePreviewDrawer
+        request={c2c.previewRequest}
+        loading={c2c.previewLoading}
+        file={c2c.previewFile}
+        error={c2c.previewError}
+        nodeName={c2c.activeRemoteNode?.name || c2c.activeRemoteSession?.nodeId}
+        messages={messages}
+        onRefresh={() => void c2c.refreshRemoteFile()}
+        onClose={c2c.closeRemoteFile}
       />
     </div>
   );

@@ -3,6 +3,8 @@ import type {
   HubNodeInfo,
   NodeInventoryPayload,
   RemoteApprovalRequest,
+  RemoteConfigOption,
+  RemoteConfigOptionChoice,
   RemoteSessionHeader,
   RemoteSessionSnapshot,
   RemoteSessionState,
@@ -142,6 +144,180 @@ export function upsertNodeSessionHeader(
   });
 }
 
+function isPlaceholderTitle(title: string | null | undefined, sessionId: string): boolean {
+  const trimmed = (title ?? "").trim();
+  if (!trimmed) return true;
+  if (trimmed === sessionId) return true;
+  const lower = trimmed.toLowerCase();
+  return lower === "new session" || lower === "new desktop session" || lower === "新建会话";
+}
+
+/**
+ * Mirrors Desktop `SessionSnapshot.displayTitle`: derives a clean single-line
+ * title from the first `user_prompt` entry when no custom/auto title exists yet.
+ */
+export function deriveFallbackTitle(entries: TranscriptEntry[]): string | undefined {
+  for (const entry of entries) {
+    if (entry.type === "user_prompt" && typeof entry.text === "string") {
+      const firstLine = entry.text
+        .trim()
+        .split(/\r?\n/)[0]
+        ?.trim();
+      if (firstLine) {
+        return firstLine.length <= 72 ? firstLine : `${firstLine.slice(0, 72)}…`;
+      }
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Normalizes ACP wire `configOptions` (handling both flat choice arrays and
+ * nested group `{ name, options: [...] }` structures emitted by ACP providers).
+ */
+export function normalizeConfigOptions(raw: unknown): RemoteConfigOption[] {
+  if (!Array.isArray(raw)) return [];
+  const result: RemoteConfigOption[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const obj = item as Record<string, unknown>;
+    const id = typeof obj.id === "string" ? obj.id.trim() : "";
+    if (!id) continue;
+    const name = typeof obj.name === "string" && obj.name.trim() ? obj.name.trim() : id;
+    const category = typeof obj.category === "string" ? obj.category : null;
+    const description = typeof obj.description === "string" ? obj.description : null;
+    const type = typeof obj.type === "string" ? obj.type : "select";
+    const currentValue =
+      obj.currentValue !== undefined && obj.currentValue !== null
+        ? String(obj.currentValue)
+        : "";
+
+    const choices: RemoteConfigOptionChoice[] = [];
+    if (Array.isArray(obj.options)) {
+      for (const rawOpt of obj.options) {
+        if (!rawOpt || typeof rawOpt !== "object") continue;
+        const optObj = rawOpt as Record<string, unknown>;
+        if (Array.isArray(optObj.options)) {
+          const groupName =
+            (typeof optObj.name === "string" && optObj.name) ||
+            (typeof optObj.group === "string" && optObj.group) ||
+            null;
+          for (const nested of optObj.options) {
+            if (!nested || typeof nested !== "object") continue;
+            const nObj = nested as Record<string, unknown>;
+            const val =
+              nObj.value !== undefined && nObj.value !== null ? String(nObj.value) : "";
+            if (!val) continue;
+            choices.push({
+              value: val,
+              name: typeof nObj.name === "string" && nObj.name.trim() ? nObj.name : val,
+              description: typeof nObj.description === "string" ? nObj.description : null,
+              group: groupName,
+            });
+          }
+        } else {
+          const val =
+            optObj.value !== undefined && optObj.value !== null ? String(optObj.value) : "";
+          if (!val) continue;
+          choices.push({
+            value: val,
+            name: typeof optObj.name === "string" && optObj.name.trim() ? optObj.name : val,
+            description: typeof optObj.description === "string" ? optObj.description : null,
+            group: typeof optObj.group === "string" ? optObj.group : null,
+          });
+        }
+      }
+    }
+
+    result.push({
+      id,
+      name,
+      category,
+      description,
+      type,
+      currentValue,
+      options: choices,
+    });
+  }
+  return result;
+}
+
+export function classifyConfigOptionSlot(
+  opt: RemoteConfigOption,
+): "model" | "thought" | "mode" | "other" {
+  const cat = (opt.category ?? "").toLowerCase();
+  const id = opt.id.toLowerCase();
+  if (cat === "model" || id === "model" || id.includes("model")) return "model";
+  if (
+    cat === "thought_level" ||
+    id === "thought_level" ||
+    id === "reasoning_effort" ||
+    id === "reasoning" ||
+    id === "effort" ||
+    id.includes("thought") ||
+    id.includes("reasoning")
+  ) {
+    return "thought";
+  }
+  if (cat === "mode" || id === "mode" || id.includes("mode")) return "mode";
+  return "other";
+}
+
+export function extractHeaderConfigSummary(
+  configOptions: RemoteConfigOption[],
+): Partial<RemoteSessionHeader> {
+  const patch: Partial<RemoteSessionHeader> = {};
+  for (const opt of configOptions) {
+    const label =
+      opt.options.find((c) => c.value === opt.currentValue)?.name ?? opt.currentValue;
+    const slot = classifyConfigOptionSlot(opt);
+    if (slot === "model" && opt.currentValue) {
+      patch.currentModelId = opt.currentValue;
+      patch.currentModelLabel = label || opt.currentValue;
+    } else if (slot === "thought" && opt.currentValue) {
+      patch.currentThoughtLevelLabel = label || opt.currentValue;
+    } else if (slot === "mode" && opt.currentValue) {
+      patch.currentModeId = opt.currentValue;
+    }
+  }
+  return patch;
+}
+
+/**
+ * Applies a fresh `node.inventory` session header onto a cached remote session
+ * state so topbar titles, agent IDs, and model/effort badges stay in sync even
+ * when updated on Desktop or via another connected client.
+ */
+export function mergeNodeInventoryIntoSessionState(
+  state: RemoteSessionState,
+  incoming: RemoteSessionHeader,
+): RemoteSessionState {
+  const nextCustomTitle =
+    incoming.customTitle !== undefined ? incoming.customTitle : state.header.customTitle;
+  const incomingTitle = incoming.title?.trim();
+  const nextTitle =
+    incomingTitle && !isPlaceholderTitle(incomingTitle, state.sessionId)
+      ? incomingTitle
+      : state.header.title || incomingTitle || state.sessionId;
+
+  return {
+    ...state,
+    header: {
+      ...state.header,
+      ...incoming,
+      id: state.sessionId,
+      nodeId: state.nodeId,
+      title: nextTitle,
+      customTitle: nextCustomTitle,
+      currentModelId: incoming.currentModelId ?? state.header.currentModelId,
+      currentModelLabel: incoming.currentModelLabel ?? state.header.currentModelLabel,
+      currentThoughtLevelLabel:
+        incoming.currentThoughtLevelLabel ?? state.header.currentThoughtLevelLabel,
+      currentModeId: incoming.currentModeId ?? state.header.currentModeId,
+    },
+  };
+}
+
 export function createInitialRemoteSessionState(
   nodeId: string,
   sessionId: string,
@@ -158,6 +334,7 @@ export function createInitialRemoteSessionState(
     },
     seq: 0,
     entries: [],
+    configOptions: [],
     pendingApprovals: [],
     plan: [],
     loading: true,
@@ -209,17 +386,35 @@ export function applySessionSnapshot(
     ? mergePendingApprovals(current.pendingApprovals, snapshotApprovals)
     : snapshotApprovals;
 
+  const configOptions = Array.isArray(snapshot.configOptions)
+    ? normalizeConfigOptions(snapshot.configOptions)
+    : current?.configOptions ?? [];
+  const entries = Array.isArray(snapshot.entries) ? snapshot.entries : [];
+  const configSummary = extractHeaderConfigSummary(configOptions);
+  const mergedHeader: RemoteSessionHeader = {
+    ...(current?.header ?? { id: sessionId }),
+    ...snapshot.header,
+    ...configSummary,
+    id: sessionId,
+    nodeId,
+  };
+  if (
+    !mergedHeader.customTitle &&
+    isPlaceholderTitle(mergedHeader.title, sessionId)
+  ) {
+    const derived = deriveFallbackTitle(entries);
+    if (derived) {
+      mergedHeader.title = derived;
+    }
+  }
+
   return {
     nodeId,
     sessionId,
-    header: {
-      ...(current?.header ?? { id: sessionId }),
-      ...snapshot.header,
-      id: sessionId,
-      nodeId,
-    },
+    header: mergedHeader,
     seq: typeof snapshot.seq === "number" ? snapshot.seq : current?.seq ?? 0,
-    entries: Array.isArray(snapshot.entries) ? snapshot.entries : [],
+    entries,
+    configOptions,
     pendingApprovals,
     plan: Array.isArray(snapshot.plan) ? snapshot.plan : current?.plan ?? [],
     usage: snapshot.usage ?? current?.usage,
@@ -269,7 +464,24 @@ function applySingleDeltaOp(state: RemoteSessionState, op: DeltaOp): RemoteSessi
         idx >= 0
           ? state.entries.map((e, i) => (i === idx ? op.entry! : e))
           : [...state.entries, op.entry];
-      return { ...state, entries: nextEntries };
+      let nextHeader = state.header;
+      if (
+        op.entry.type === "user_prompt" &&
+        !state.header.customTitle &&
+        isPlaceholderTitle(state.header.title, state.sessionId)
+      ) {
+        const derived = deriveFallbackTitle(nextEntries);
+        if (derived) {
+          nextHeader = { ...nextHeader, title: derived };
+        }
+      } else if (op.entry.type === "provider_handoff") {
+        nextHeader = {
+          ...nextHeader,
+          agentId: op.entry.toAgentId || nextHeader.agentId,
+          ...(op.entry.toModelLabel ? { currentModelLabel: op.entry.toModelLabel } : {}),
+        };
+      }
+      return { ...state, header: nextHeader, entries: nextEntries };
     }
 
     case "entry_update": {
@@ -434,8 +646,23 @@ function applySingleDeltaOp(state: RemoteSessionState, op: DeltaOp): RemoteSessi
         header: {
           ...state.header,
           title: nextTitle,
+          ...(op.customTitle !== undefined ? { customTitle: op.customTitle } : {}),
           agentId: op.agentId ?? state.header.agentId,
           updatedAt: op.updatedAt ?? state.header.updatedAt,
+        },
+      };
+    }
+
+    case "config_options_replace": {
+      if (!Array.isArray(op.configOptions)) return state;
+      const nextOpts = normalizeConfigOptions(op.configOptions);
+      const summary = extractHeaderConfigSummary(nextOpts);
+      return {
+        ...state,
+        configOptions: nextOpts,
+        header: {
+          ...state.header,
+          ...summary,
         },
       };
     }

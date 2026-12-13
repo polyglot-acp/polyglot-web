@@ -23,6 +23,7 @@ import type {
 } from "../api/types";
 import type { Messages } from "../i18n/messages";
 import { PROVIDER_CATALOG } from "../theme/presets";
+import { AerospaceSelect } from "./AerospaceSelect";
 
 export type ActivePage = "workbench" | "admin" | "settings";
 
@@ -448,41 +449,44 @@ export function Sidebar({
                         {workspaces.length > 0 && (
                           <div className="field">
                             <label htmlFor={`ws-${node.nodeId}`}>{messages.workspaceLabel}</label>
-                            <select
+                            <AerospaceSelect
                               id={`ws-${node.nodeId}`}
-                              className="quiet-select"
-                              style={{ width: "100%" }}
+                              ariaLabel={messages.workspaceLabel}
                               value={selectedWorkspaceKey}
-                              onChange={(e) => setSelectedWorkspaceKey(e.target.value)}
+                              options={workspaces.map((ws) => ({
+                                value: ws.key,
+                                label: ws.label,
+                              }))}
+                              placement="bottom"
+                              fullWidth
                               disabled={isCreating}
-                            >
-                              {workspaces.map((ws) => (
-                                <option key={ws.key} value={ws.key}>
-                                  {ws.label}
-                                </option>
-                              ))}
-                            </select>
+                              onChange={setSelectedWorkspaceKey}
+                            />
                           </div>
                         )}
 
                         {agents.length > 0 && (
                           <div className="field">
                             <label htmlFor={`agent-${node.nodeId}`}>{messages.agentLabel}</label>
-                            <select
+                            <AerospaceSelect
                               id={`agent-${node.nodeId}`}
-                              className="quiet-select"
-                              style={{ width: "100%" }}
+                              ariaLabel={messages.agentLabel}
                               value={selectedAgentId}
-                              onChange={(e) => setSelectedAgentId(e.target.value)}
+                              options={agents.map((agent) => ({
+                                value: agent.id,
+                                label: agent.name,
+                                dotColor:
+                                  agent.installed === false
+                                    ? "var(--text-muted)"
+                                    : "var(--status-ok)",
+                                badge:
+                                  agent.installed === false ? messages.notInstalled : null,
+                              }))}
+                              placement="bottom"
+                              fullWidth
                               disabled={isCreating}
-                            >
-                              {agents.map((agent) => (
-                                <option key={agent.id} value={agent.id}>
-                                  {agent.name}
-                                  {agent.installed === false ? " (not installed)" : ""}
-                                </option>
-                              ))}
-                            </select>
+                              onChange={setSelectedAgentId}
+                            />
                           </div>
                         )}
 

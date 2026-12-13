@@ -8,11 +8,16 @@ import type {
   ConnectionConfig,
   HubNodeInfo,
   RemoteApprovalRequest,
+  RemoteFileReadResult,
   RemoteSessionHeader,
   RemoteSessionRef,
   RemoteSessionState,
 } from "../api/types";
-import { buildDemoRemoteSessionState } from "../demo/fixtures";
+import {
+  buildDemoConfigOptions,
+  buildDemoRemoteFileReadResult,
+  buildDemoRemoteSessionState,
+} from "../demo/fixtures";
 import type { Locale } from "../i18n/messages";
 import type { CreateRemoteSessionFormInput } from "../ui/Sidebar";
 import {
@@ -22,10 +27,20 @@ import {
   applySessionDelta,
   applySessionSnapshot,
   createInitialRemoteSessionState,
+  extractHeaderConfigSummary,
+  mergeNodeInventoryIntoSessionState,
   mergeNodePresence,
+  normalizeConfigOptions,
   remoteSessionKey,
   upsertNodeSessionHeader,
 } from "./remoteSessionState";
+
+export interface RemoteFilePreviewRequest {
+  nodeId: string;
+  path: string;
+  line?: number;
+  workspacePath?: string;
+}
 
 export interface UseC2CRemoteOptions {
   client: PolyglotClient | null;
@@ -55,8 +70,16 @@ export function useC2CRemote({
   >({});
   const [creatingRemoteNodeId, setCreatingRemoteNodeId] = useState<string | null>(null);
   const [decidingApprovalIds, setDecidingApprovalIds] = useState<Set<string>>(() => new Set());
+  const [updatingConfigId, setUpdatingConfigId] = useState<string | null>(null);
+  const [switchingProvider, setSwitchingProvider] = useState(false);
+
+  const [previewRequest, setPreviewRequest] = useState<RemoteFilePreviewRequest | null>(null);
+  const [previewLoading, setPreviewLoading] = useState(false);
+  const [previewFile, setPreviewFile] = useState<RemoteFileReadResult | null>(null);
+  const [previewError, setPreviewError] = useState<string | null>(null);
 
   const demoRemoteAbortRef = useRef<AbortController | null>(null);
+  const previewReqSeqRef = useRef(0);
   const hubSocketRef = useRef<HubSocket | null>(null);
   const activeRemoteRefCurrent = useRef<RemoteSessionRef | null>(null);
   const remoteSessionsRef = useRef<Record<string, RemoteSessionState>>({});
@@ -115,21 +138,47 @@ export function useC2CRemote({
       },
       onNodeInventory: (inventory) => {
         setNodes((prev) => applyNodeInventory(prev, inventory));
+        if (inventory.nodeId && Array.isArray(inventory.sessions) && inventory.sessions.length > 0) {
+          setRemoteSessionsByKey((prev) => {
+            let mutated = false;
+            const next: Record<string, RemoteSessionState> = { ...prev };
+            for (const sess of inventory.sessions ?? []) {
+              const key = remoteSessionKey(inventory.nodeId, sess.id);
+              const cached = next[key];
+              if (cached) {
+                next[key] = mergeNodeInventoryIntoSessionState(cached, sess);
+                mutated = true;
+              }
+            }
+            return mutated ? next : prev;
+          });
+        }
       },
       onSessionSnapshot: (nodeId, snapshot) => {
         const sessionId = snapshot.header?.id;
         if (!sessionId) return;
         const key = remoteSessionKey(nodeId, sessionId);
-        setRemoteSessionsByKey((prev) => ({
-          ...prev,
-          [key]: applySessionSnapshot(prev[key], nodeId, snapshot),
-        }));
-        if (snapshot.header) {
-          setNodes((prev) => upsertNodeSessionHeader(prev, nodeId, snapshot.header));
+        let mergedHeader: RemoteSessionHeader | null = null;
+        setRemoteSessionsByKey((prev) => {
+          const nextState = applySessionSnapshot(prev[key], nodeId, snapshot);
+          mergedHeader = nextState.header;
+          return {
+            ...prev,
+            [key]: nextState,
+          };
+        });
+        const headerToSync = mergedHeader ?? snapshot.header;
+        if (headerToSync) {
+          setNodes((prev) => upsertNodeSessionHeader(prev, nodeId, headerToSync));
         }
       },
       onSessionDelta: (nodeId, delta) => {
         const key = remoteSessionKey(nodeId, delta.sessionId);
+        const currentState =
+          remoteSessionsRef.current[key] ??
+          createInitialRemoteSessionState(nodeId, delta.sessionId);
+        const nextState = applySessionDelta(currentState, delta);
+
         setRemoteSessionsByKey((prev) => {
           const base =
             prev[key] ?? createInitialRemoteSessionState(nodeId, delta.sessionId);
@@ -139,22 +188,42 @@ export function useC2CRemote({
           };
         });
 
-        const statusOp = delta.ops?.find(
-          (op) =>
-            op.op === "status_update" ||
-            op.op === "title_update" ||
-            op.op === "session_meta_update",
-        );
-        if (statusOp) {
+        // Sync every header-affecting change across the entire coalesced delta
+        // batch (title_update, first user_prompt displayTitle, status_update,
+        // config_options_replace, provider_handoff) into the Sidebar node list.
+        const prevH = currentState.header;
+        const nextH = nextState.header;
+        const headerChanged =
+          prevH.title !== nextH.title ||
+          prevH.customTitle !== nextH.customTitle ||
+          prevH.status !== nextH.status ||
+          prevH.activityState !== nextH.activityState ||
+          prevH.agentId !== nextH.agentId ||
+          prevH.currentModelId !== nextH.currentModelId ||
+          prevH.currentModelLabel !== nextH.currentModelLabel ||
+          prevH.currentThoughtLevelLabel !== nextH.currentThoughtLevelLabel ||
+          prevH.currentModeId !== nextH.currentModeId;
+
+        if (headerChanged) {
           setNodes((prev) =>
             upsertNodeSessionHeader(prev, nodeId, {
               id: delta.sessionId,
               nodeId,
-              ...(statusOp.status ? { status: statusOp.status } : {}),
-              ...(statusOp.activityState ? { activityState: statusOp.activityState } : {}),
-              ...(typeof statusOp.title === "string" && statusOp.title.trim()
-                ? { title: statusOp.title.trim() }
+              ...(nextH.title ? { title: nextH.title } : {}),
+              ...(nextH.customTitle !== undefined ? { customTitle: nextH.customTitle } : {}),
+              ...(nextH.status ? { status: nextH.status } : {}),
+              ...(nextH.activityState ? { activityState: nextH.activityState } : {}),
+              ...(nextH.agentId ? { agentId: nextH.agentId } : {}),
+              ...(nextH.currentModelId !== undefined
+                ? { currentModelId: nextH.currentModelId }
                 : {}),
+              ...(nextH.currentModelLabel !== undefined
+                ? { currentModelLabel: nextH.currentModelLabel }
+                : {}),
+              ...(nextH.currentThoughtLevelLabel !== undefined
+                ? { currentThoughtLevelLabel: nextH.currentThoughtLevelLabel }
+                : {}),
+              ...(nextH.currentModeId !== undefined ? { currentModeId: nextH.currentModeId } : {}),
             }),
           );
         }
@@ -280,6 +349,9 @@ export function useC2CRemote({
     demoRemoteAbortRef.current?.abort();
     demoRemoteAbortRef.current = null;
     setActiveRemoteRef(null);
+    setPreviewRequest(null);
+    setPreviewFile(null);
+    setPreviewError(null);
   }, []);
 
   const resetRemote = useCallback(() => {
@@ -291,6 +363,11 @@ export function useC2CRemote({
     setActiveRemoteRef(null);
     setRemoteSessionsByKey({});
     setDecidingApprovalIds(new Set());
+    setUpdatingConfigId(null);
+    setSwitchingProvider(false);
+    setPreviewRequest(null);
+    setPreviewFile(null);
+    setPreviewError(null);
   }, []);
 
   const selectRemoteSession = useCallback(
@@ -640,6 +717,256 @@ export function useC2CRemote({
     [activeRemoteRef?.nodeId, connection, setNodes],
   );
 
+  const setRemoteConfig = useCallback(
+    async (configId: string, value: string) => {
+      const target = activeRemoteRefCurrent.current;
+      if (!target || !connection || !configId) return;
+      onErrorRef.current(null);
+      const key = remoteSessionKey(target.nodeId, target.sessionId);
+      const prevState = remoteSessionsRef.current[key];
+      if (!prevState) return;
+
+      // Optimistically update local configOptions & header summary.
+      const optimisticOptions = prevState.configOptions.map((opt) =>
+        opt.id === configId ? { ...opt, currentValue: value } : opt,
+      );
+      const summaryPatch = extractHeaderConfigSummary(optimisticOptions);
+      setRemoteSessionsByKey((prev) => {
+        const cur = prev[key];
+        if (!cur) return prev;
+        return {
+          ...prev,
+          [key]: {
+            ...cur,
+            configOptions: optimisticOptions,
+            header: { ...cur.header, ...summaryPatch },
+          },
+        };
+      });
+      setNodes((prev) =>
+        upsertNodeSessionHeader(prev, target.nodeId, {
+          id: target.sessionId,
+          nodeId: target.nodeId,
+          ...summaryPatch,
+        }),
+      );
+
+      if (connection.demoMode) {
+        return;
+      }
+
+      setUpdatingConfigId(configId);
+      try {
+        const socket = hubSocketRef.current;
+        if (!socket) {
+          throw new Error("Hub WebSocket is not connected.");
+        }
+        await socket.setSessionConfig({
+          nodeId: target.nodeId,
+          sessionId: target.sessionId,
+          configId,
+          value,
+        });
+      } catch (err) {
+        // Roll back optimistic state on error.
+        setRemoteSessionsByKey((prev) => ({
+          ...prev,
+          [key]: prevState,
+        }));
+        onErrorRef.current(
+          err instanceof Error ? err.message : "Failed to update remote session config",
+        );
+      } finally {
+        setUpdatingConfigId(null);
+      }
+    },
+    [connection, setNodes],
+  );
+
+  const switchRemoteProvider = useCallback(
+    async (targetAgentId: string, opts?: { targetModelId?: string }) => {
+      const target = activeRemoteRefCurrent.current;
+      if (!target || !connection || !targetAgentId || isRemoteBusy) return;
+      onErrorRef.current(null);
+      const key = remoteSessionKey(target.nodeId, target.sessionId);
+      const curState = remoteSessionsRef.current[key];
+      const fromAgentId = curState?.header.agentId || "agent";
+      if (fromAgentId === targetAgentId && !opts?.targetModelId) return;
+
+      const node = nodesRef.current.find((n) => n.nodeId === target.nodeId);
+      const targetAgentName =
+        node?.agents?.find((a) => a.id === targetAgentId)?.name || targetAgentId;
+
+      if (connection.demoMode) {
+        const nextConfigOptions = buildDemoConfigOptions(targetAgentId);
+        const summary = extractHeaderConfigSummary(nextConfigOptions);
+        setRemoteSessionsByKey((prev) => {
+          const cur = prev[key];
+          if (!cur) return prev;
+          const handoffApplied = applySessionDelta(cur, {
+            nodeId: target.nodeId,
+            sessionId: target.sessionId,
+            seq: cur.seq + 1,
+            ops: [
+              {
+                op: "entry_append",
+                entry: {
+                  type: "provider_handoff",
+                  id: `demo_ho_${Date.now()}`,
+                  timestamp: new Date().toISOString(),
+                  fromAgentId,
+                  toAgentId: targetAgentId,
+                  toAgentName: targetAgentName,
+                  toModelLabel: summary.currentModelLabel ?? null,
+                },
+              },
+              {
+                op: "config_options_replace",
+                configOptions: nextConfigOptions,
+              },
+            ],
+          });
+          return { ...prev, [key]: handoffApplied };
+        });
+        setNodes((prev) =>
+          upsertNodeSessionHeader(prev, target.nodeId, {
+            id: target.sessionId,
+            nodeId: target.nodeId,
+            agentId: targetAgentId,
+            ...summary,
+          }),
+        );
+        return;
+      }
+
+      setSwitchingProvider(true);
+      try {
+        const socket = hubSocketRef.current;
+        if (!socket) {
+          throw new Error("Hub WebSocket is not connected.");
+        }
+        const res = await socket.switchProvider({
+          nodeId: target.nodeId,
+          sessionId: target.sessionId,
+          targetAgentId,
+          targetModelId: opts?.targetModelId,
+        });
+        const nextConfigOptions = res.configOptions
+          ? normalizeConfigOptions(res.configOptions)
+          : null;
+        const summary = nextConfigOptions ? extractHeaderConfigSummary(nextConfigOptions) : {};
+        setRemoteSessionsByKey((prev) => {
+          const cur = prev[key];
+          if (!cur) return prev;
+          return {
+            ...prev,
+            [key]: {
+              ...cur,
+              configOptions: nextConfigOptions ?? cur.configOptions,
+              header: {
+                ...cur.header,
+                ...(res.session ?? {}),
+                agentId: res.session?.agentId || targetAgentId,
+                ...summary,
+              },
+            },
+          };
+        });
+        setNodes((prev) =>
+          upsertNodeSessionHeader(prev, target.nodeId, {
+            ...(res.session ?? { id: target.sessionId }),
+            id: target.sessionId,
+            nodeId: target.nodeId,
+            agentId: res.session?.agentId || targetAgentId,
+            ...summary,
+          }),
+        );
+      } catch (err) {
+        onErrorRef.current(
+          err instanceof Error ? err.message : "Failed to switch remote agent",
+        );
+      } finally {
+        setSwitchingProvider(false);
+      }
+    },
+    [connection, isRemoteBusy, setNodes],
+  );
+
+  const loadRemoteFile = useCallback(
+    async (req: RemoteFilePreviewRequest) => {
+      if (!connection) return;
+      const reqId = ++previewReqSeqRef.current;
+      setPreviewRequest(req);
+      setPreviewLoading(true);
+      setPreviewError(null);
+
+      if (connection.demoMode) {
+        const demoFile = buildDemoRemoteFileReadResult(req.path, req.workspacePath);
+        if (previewReqSeqRef.current === reqId) {
+          setPreviewFile(demoFile);
+          setPreviewLoading(false);
+        }
+        return;
+      }
+
+      try {
+        const socket = hubSocketRef.current;
+        if (!socket) {
+          throw new Error("Hub WebSocket is not connected.");
+        }
+        const file = await socket.readNodeFile({
+          nodeId: req.nodeId,
+          path: req.path,
+          workspacePath: req.workspacePath,
+        });
+        if (previewReqSeqRef.current === reqId) {
+          setPreviewFile(file);
+          setPreviewError(file.error ?? null);
+        }
+      } catch (err) {
+        if (previewReqSeqRef.current === reqId) {
+          setPreviewFile(null);
+          setPreviewError(err instanceof Error ? err.message : "Failed to read remote file");
+        }
+      } finally {
+        if (previewReqSeqRef.current === reqId) {
+          setPreviewLoading(false);
+        }
+      }
+    },
+    [connection],
+  );
+
+  const openRemoteFile = useCallback(
+    async (path: string, line?: number) => {
+      const target = activeRemoteRefCurrent.current;
+      const trimmed = path.trim();
+      if (!target || !trimmed) return;
+      const key = remoteSessionKey(target.nodeId, target.sessionId);
+      const workspacePath = remoteSessionsRef.current[key]?.header.workspacePath;
+      await loadRemoteFile({
+        nodeId: target.nodeId,
+        path: trimmed,
+        line,
+        workspacePath,
+      });
+    },
+    [loadRemoteFile],
+  );
+
+  const refreshRemoteFile = useCallback(async () => {
+    if (!previewRequest) return;
+    await loadRemoteFile(previewRequest);
+  }, [loadRemoteFile, previewRequest]);
+
+  const closeRemoteFile = useCallback(() => {
+    previewReqSeqRef.current += 1;
+    setPreviewRequest(null);
+    setPreviewFile(null);
+    setPreviewError(null);
+    setPreviewLoading(false);
+  }, []);
+
   return {
     wsStatus,
     activeRemoteRef,
@@ -648,11 +975,22 @@ export function useC2CRemote({
     isRemoteBusy,
     creatingRemoteNodeId,
     decidingApprovalIds,
+    updatingConfigId,
+    switchingProvider,
+    previewRequest,
+    previewLoading,
+    previewFile,
+    previewError,
     selectRemoteSession,
     createRemoteSession,
     sendRemotePrompt,
     cancelRemoteTurn,
     decideApproval,
+    setRemoteConfig,
+    switchRemoteProvider,
+    openRemoteFile,
+    refreshRemoteFile,
+    closeRemoteFile,
     detachRemote,
     resetRemote,
   };
