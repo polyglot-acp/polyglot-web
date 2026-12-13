@@ -190,4 +190,171 @@ describe("Polyglot Web Aerospace Shell", () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it("normalizes null transcript arrays returned by /v1/cloud-sessions without crashing", async () => {
+    const now = new Date().toISOString();
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = (init?.method ?? "GET").toUpperCase();
+      if (url.endsWith("/v1/health")) {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            service: "polyglot-server",
+            version: "test-1",
+            protocolVersion: 1,
+            onlineNodes: 0,
+            storageDriver: "sqlite",
+            vaultConfigured: true,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.endsWith("/v1/me")) {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            vaultConfigured: true,
+            device: { id: "dev_1", userId: "usr_admin", name: "Web", role: "client", createdAt: now },
+            user: {
+              id: "usr_admin",
+              username: "admin",
+              displayName: "Super Admin",
+              roleId: "role_sa",
+              createdAt: now,
+              updatedAt: now,
+            },
+            role: {
+              id: "role_sa",
+              name: "Super Account",
+              baseTier: "SA",
+              isPreset: true,
+              permissions: ["system:manage"],
+              capabilityPolicy: {
+                allowShell: true,
+                allowFileWrite: true,
+                allowNetwork: true,
+                allowComputerUse: true,
+                monthlyBudgetCents: 0,
+              },
+              createdAt: now,
+              updatedAt: now,
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.endsWith("/v1/profiles")) {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            profiles: [
+              {
+                id: "prof_1",
+                userId: "usr_admin",
+                name: "Default",
+                isDefault: true,
+                capabilityPolicy: {
+                  allowShell: true,
+                  allowFileWrite: true,
+                  allowNetwork: true,
+                  allowComputerUse: true,
+                  monthlyBudgetCents: 0,
+                },
+                createdAt: now,
+                updatedAt: now,
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.endsWith("/v1/nodes")) {
+        return new Response(JSON.stringify({ ok: true, nodes: [] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.endsWith("/v1/cloud-sessions") && method === "GET") {
+        return new Response(JSON.stringify({ ok: true, sessions: [], providers: ["gemini"] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.endsWith("/v1/cloud-sessions") && method === "POST") {
+        // Simulate server returning transcript: null on brand-new session
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            session: {
+              id: "csess_null_tx",
+              userId: "usr_admin",
+              profileId: "prof_1",
+              title: "你好",
+              track: "direct",
+              modePreference: "auto",
+              providerId: "gemini",
+              model: "gemini-4-hydrogen",
+              enableGoogleSearch: true,
+              transcript: null,
+              createdAt: now,
+              updatedAt: now,
+            },
+          }),
+          { status: 201, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.endsWith("/v1/cloud-sessions/csess_null_tx/turns") && method === "POST") {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            result: {
+              providerId: "gemini",
+              model: "gemini-4-hydrogen",
+              text: "Hello from live Gemini 4 Hydrogen!",
+              usage: { inputTokens: 10, outputTokens: 8, totalTokens: 18 },
+            },
+            session: {
+              id: "csess_null_tx",
+              userId: "usr_admin",
+              profileId: "prof_1",
+              title: "你好",
+              track: "direct",
+              modePreference: "auto",
+              providerId: "gemini",
+              model: "gemini-4-hydrogen",
+              enableGoogleSearch: true,
+              transcript: [
+                { role: "user", text: "你好" },
+                { role: "assistant", text: "Hello from live Gemini 4 Hydrogen!" },
+              ],
+              createdAt: now,
+              updatedAt: now,
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response(JSON.stringify({ ok: false, error: "not found" }), { status: 404 });
+    });
+
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      localStorage.setItem(
+        "polyglot_web_connection_v1",
+        JSON.stringify({ hubUrl: "http://localhost:5173", token: "pgt_test", demoMode: false }),
+      );
+
+      render(<App />);
+      expect(await screen.findByText("Hub 已连接")).toBeInTheDocument();
+
+      const composer = screen.getByPlaceholderText(/输入问题或任务/);
+      fireEvent.change(composer, { target: { value: "你好" } });
+      fireEvent.keyDown(composer, { key: "Enter", code: "Enter" });
+
+      expect(await screen.findByText("Hello from live Gemini 4 Hydrogen!")).toBeInTheDocument();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });

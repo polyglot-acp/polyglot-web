@@ -212,7 +212,7 @@ export function ContextPanel({
                 </div>
                 <div className="kv-row">
                   <span className="kv-key">Transcript window</span>
-                  <span className="kv-val">{session?.transcript.length ?? 0} / 40 msgs</span>
+                  <span className="kv-val">{session?.transcript?.length ?? 0} / 40 msgs</span>
                 </div>
               </div>
 

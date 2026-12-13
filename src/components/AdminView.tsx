@@ -179,19 +179,42 @@ export function AdminView({
     e.preventDefault();
     setError(null);
     setNotice(null);
-    if (!selectedProfileId) return;
+
+    const policy = me?.role.capabilityPolicy ?? {
+      allowShell: false,
+      allowFileWrite: false,
+      allowNetwork: true,
+      allowComputerUse: false,
+      monthlyBudgetCents: 0,
+    };
 
     if (demoMode || !client) {
+      let targetProfileId = selectedProfileId;
+      if (!targetProfileId) {
+        const now = new Date().toISOString();
+        const created: ProfileRecord = {
+          id: `prof_demo_${Date.now()}`,
+          userId: me?.user.id ?? "usr_admin",
+          name: "Default",
+          isDefault: true,
+          capabilityPolicy: policy,
+          createdAt: now,
+          updatedAt: now,
+        };
+        setProfiles((prev) => [...prev, created]);
+        setSelectedProfileId(created.id);
+        targetProfileId = created.id;
+      }
       setCredentials((prev) => [
         ...prev.filter((c) => c.providerId !== credProvider),
         {
           id: `cred_demo_${credProvider}`,
-          profileId: selectedProfileId,
+          profileId: targetProfileId,
           providerId: credProvider,
           mode: credMode,
           keyVersion: 1,
           hasSecret: credMode !== "remote_node",
-          meta: credMode === "api_key" ? { secretHint: "sealed" } : { nodeId: credNodeId },
+          meta: credMode === "api_key" ? { masked: "sealed" } : { nodeId: credNodeId },
           createdAt: new Date().toISOString(),
           updatedAt: new Date().toISOString(),
         },
@@ -202,7 +225,17 @@ export function AdminView({
     }
 
     try {
-      await client.putCredential(selectedProfileId, credProvider, {
+      let targetProfileId = selectedProfileId;
+      if (!targetProfileId) {
+        const created = await client.createProfile({
+          name: "Default",
+          isDefault: true,
+          capabilityPolicy: policy,
+        });
+        targetProfileId = created.id;
+        setSelectedProfileId(created.id);
+      }
+      await client.putCredential(targetProfileId, credProvider, {
         mode: credMode,
         secret: credMode === "remote_node" ? undefined : credSecret.trim(),
         nodeId: credMode === "remote_node" ? credNodeId.trim() : undefined,
@@ -210,6 +243,7 @@ export function AdminView({
       setCredSecret("");
       setNotice(`Sealed ${credProvider} (${credMode}) with AES-256-GCM.`);
       await loadProfilesAndCreds();
+      await onRefreshMe();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to save credential");
     }

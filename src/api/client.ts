@@ -29,6 +29,13 @@ export interface StreamTurnCallbacks {
   onDone?: (result: TurnResult, session: CloudSessionRecord) => void;
 }
 
+function normalizeSession(s: CloudSessionRecord): CloudSessionRecord {
+  return {
+    ...s,
+    transcript: Array.isArray(s.transcript) ? s.transcript : [],
+  };
+}
+
 export class PolyglotClient {
   readonly baseUrl: string;
   readonly token: string;
@@ -100,10 +107,13 @@ export class PolyglotClient {
   async listCloudSessions(): Promise<{ sessions: CloudSessionRecord[]; providers: string[] }> {
     const res = await this.request<{
       ok: boolean;
-      sessions: CloudSessionRecord[];
-      providers: string[];
+      sessions: CloudSessionRecord[] | null;
+      providers: string[] | null;
     }>("/v1/cloud-sessions");
-    return { sessions: res.sessions ?? [], providers: res.providers ?? [] };
+    return {
+      sessions: (res.sessions ?? []).map(normalizeSession),
+      providers: res.providers ?? [],
+    };
   }
 
   async createCloudSession(input: {
@@ -128,7 +138,7 @@ export class PolyglotClient {
         body: JSON.stringify(input),
       },
     );
-    return res.session;
+    return normalizeSession(res.session);
   }
 
   async switchCloudSessionTrack(
@@ -153,7 +163,7 @@ export class PolyglotClient {
         body: JSON.stringify(input),
       },
     );
-    return res.session;
+    return normalizeSession(res.session);
   }
 
   /**
@@ -202,8 +212,9 @@ export class PolyglotClient {
         result: TurnResult;
         session: CloudSessionRecord;
       };
-      callbacks.onDone?.(data.result, data.session);
-      return data;
+      const normalized = normalizeSession(data.session);
+      callbacks.onDone?.(data.result, normalized);
+      return { result: data.result, session: normalized };
     }
 
     const reader = resp.body.getReader();
@@ -239,8 +250,8 @@ export class PolyglotClient {
             throw new ApiError(500, ev.error ?? "Direct stream error");
           } else if (ev.type === "done" && ev.result && ev.session) {
             finalResult = ev.result;
-            finalSession = ev.session;
-            callbacks.onDone?.(ev.result, ev.session);
+            finalSession = normalizeSession(ev.session);
+            callbacks.onDone?.(ev.result, finalSession);
           }
         }
       }

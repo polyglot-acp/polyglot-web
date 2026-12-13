@@ -301,7 +301,7 @@ export function App() {
     if (typeof transcriptEndRef.current?.scrollIntoView === "function") {
       transcriptEndRef.current.scrollIntoView({ behavior: "smooth", block: "end" });
     }
-  }, [activeSession?.transcript.length, streamingDraft]);
+  }, [activeSession?.transcript?.length, streamingDraft]);
 
   function handleConnected(cfg: ConnectionConfig) {
     setErrorBanner(null);
@@ -422,7 +422,7 @@ export function App() {
           s.id === sid
             ? {
                 ...s,
-                transcript: [...s.transcript, { role: "user", text: prompt }],
+                transcript: [...(s.transcript ?? []), { role: "user", text: prompt }],
               }
             : s,
         ),
@@ -837,6 +837,14 @@ export function App() {
           {connection.demoMode && (
             <div className="demo-banner">
               <span>{messages.demoBanner}</span>
+              <button
+                type="button"
+                className="btn-secondary"
+                style={{ height: 24, padding: "0 10px", fontSize: 11.5 }}
+                onClick={handleDisconnect}
+              >
+                {messages.connectAction}
+              </button>
             </div>
           )}
 
@@ -856,7 +864,7 @@ export function App() {
               <>
                 <div className="transcript-scroll">
                   <div className="transcript-column">
-                    {activeSession.transcript.map((msg, idx) =>
+                    {(activeSession.transcript ?? []).map((msg, idx) =>
                       msg.role === "user" ? (
                         <div key={`u-${idx}`} className="turn-user">
                           {msg.text}
