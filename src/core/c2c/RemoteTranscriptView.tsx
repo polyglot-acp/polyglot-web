@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { FileSearch, GitBranch, ShieldAlert } from "lucide-react";
 
 import type { HubSocketStatus } from "../api/hubSocket";
@@ -19,6 +19,7 @@ export interface RemoteTranscriptViewProps {
   demoMode: boolean;
   decidingApprovalIds: ReadonlySet<string>;
   messages: Messages;
+  quickOpenSignal?: number;
   onDecideApproval: (approval: RemoteApprovalRequest, outcome: ApprovalOutcome) => void;
   onOpenFile?: (path: string, line?: number) => void;
   imageResolver?: RemoteImageResolver;
@@ -241,12 +242,19 @@ export function RemoteTranscriptView({
   demoMode,
   decidingApprovalIds,
   messages,
+  quickOpenSignal = 0,
   onDecideApproval,
   onOpenFile,
   imageResolver,
 }: RemoteTranscriptViewProps) {
   const [quickOpenVisible, setQuickOpenVisible] = useState(false);
   const [quickPath, setQuickPath] = useState("");
+
+  useEffect(() => {
+    if (quickOpenSignal > 0) {
+      setQuickOpenVisible(true);
+    }
+  }, [quickOpenSignal]);
 
   const { header } = session;
   const nodeName = node?.name || session.nodeId;

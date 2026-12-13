@@ -5,18 +5,26 @@ import type { PolyglotClient } from "../api/client";
 import { HubSocket, type HubSocketStatus } from "../api/hubSocket";
 import type {
   ApprovalOutcome,
+  ComposerAttachment,
   ConnectionConfig,
   HubNodeInfo,
+  NodeSkillsListResult,
   RemoteApprovalRequest,
   RemoteFileReadResult,
   RemoteSessionHeader,
   RemoteSessionRef,
   RemoteSessionState,
+  ShellCompletionItem,
+  ShellCompletionResult,
+  ShellHighlightResult,
 } from "../api/types";
 import {
   buildDemoConfigOptions,
+  buildDemoNodeSkillsList,
   buildDemoRemoteFileReadResult,
   buildDemoRemoteSessionState,
+  buildDemoShellComplete,
+  buildDemoShellHighlight,
 } from "../demo/fixtures";
 import type { Locale } from "../i18n/messages";
 import type { CreateRemoteSessionFormInput } from "../ui/Sidebar";
@@ -98,11 +106,21 @@ export function useC2CRemote({
   const [previewLoading, setPreviewLoading] = useState(false);
   const [previewFile, setPreviewFile] = useState<RemoteFileReadResult | null>(null);
   const [previewError, setPreviewError] = useState<string | null>(null);
+  const [runningRemoteShell, setRunningRemoteShell] = useState(false);
+  const [remoteShellInfo, setRemoteShellInfo] = useState<{
+    platform?: string;
+    shellName?: string;
+  } | null>(null);
+  const [remoteSkillsCatalog, setRemoteSkillsCatalog] = useState<NodeSkillsListResult>({
+    skills: [],
+    commands: [],
+  });
 
   const demoRemoteAbortRef = useRef<AbortController | null>(null);
   const previewReqSeqRef = useRef(0);
   const assetCacheRef = useRef<Map<string, InlineImageResult>>(new Map());
   const assetInflightRef = useRef<Map<string, Promise<InlineImageResult | null>>>(new Map());
+  const skillsCacheRef = useRef<Map<string, NodeSkillsListResult>>(new Map());
   const hubSocketRef = useRef<HubSocket | null>(null);
   const activeRemoteRefCurrent = useRef<RemoteSessionRef | null>(null);
   const remoteSessionsRef = useRef<Record<string, RemoteSessionState>>({});
@@ -375,8 +393,11 @@ export function useC2CRemote({
     setPreviewRequest(null);
     setPreviewFile(null);
     setPreviewError(null);
+    setRemoteShellInfo(null);
+    setRemoteSkillsCatalog({ skills: [], commands: [] });
     assetCacheRef.current.clear();
     assetInflightRef.current.clear();
+    skillsCacheRef.current.clear();
   }, []);
 
   const resetRemote = useCallback(() => {
@@ -393,8 +414,11 @@ export function useC2CRemote({
     setPreviewRequest(null);
     setPreviewFile(null);
     setPreviewError(null);
+    setRemoteShellInfo(null);
+    setRemoteSkillsCatalog({ skills: [], commands: [] });
     assetCacheRef.current.clear();
     assetInflightRef.current.clear();
+    skillsCacheRef.current.clear();
   }, []);
 
   const selectRemoteSession = useCallback(
@@ -503,7 +527,12 @@ export function useC2CRemote({
   );
 
   const runDemoRemoteTurn = useCallback(
-    async (nodeId: string, sessionId: string, prompt: string) => {
+    async (
+      nodeId: string,
+      sessionId: string,
+      prompt: string,
+      opts?: { attachments?: ComposerAttachment[]; workflowModeName?: string },
+    ) => {
       const key = remoteSessionKey(nodeId, sessionId);
       const ts = new Date().toISOString();
       const turnTag = Date.now().toString(36);
@@ -529,7 +558,22 @@ export function useC2CRemote({
       applyDemoOps([
         {
           op: "entry_append",
-          entry: { type: "user_prompt", id: userId, timestamp: ts, text: prompt },
+          entry: {
+            type: "user_prompt",
+            id: userId,
+            timestamp: ts,
+            text: prompt,
+            ...(opts?.workflowModeName ? { invokedSkillLabel: opts.workflowModeName } : {}),
+            ...(opts?.attachments?.length
+              ? {
+                  attachments: opts.attachments.map((att) => ({
+                    kind: att.kind,
+                    displayName: att.displayName,
+                    path: att.path ?? att.relativePath ?? null,
+                  })),
+                }
+              : {}),
+          },
         },
         { op: "status_update", status: "running", activityState: "thinking" },
         {
@@ -596,12 +640,20 @@ export function useC2CRemote({
   );
 
   const sendRemotePrompt = useCallback(
-    async (prompt: string): Promise<boolean> => {
-      if (!prompt || !connection || !activeRemoteRef || isRemoteBusy) return false;
+    async (
+      prompt: string,
+      opts?: { attachments?: ComposerAttachment[]; workflowModeName?: string },
+    ): Promise<boolean> => {
+      if (!connection || !activeRemoteRef || isRemoteBusy) return false;
+      const hasContent =
+        prompt.trim().length > 0 ||
+        Boolean(opts?.attachments && opts.attachments.length > 0) ||
+        Boolean(opts?.workflowModeName);
+      if (!hasContent) return false;
       onErrorRef.current(null);
 
       if (connection.demoMode) {
-        await runDemoRemoteTurn(activeRemoteRef.nodeId, activeRemoteRef.sessionId, prompt);
+        await runDemoRemoteTurn(activeRemoteRef.nodeId, activeRemoteRef.sessionId, prompt, opts);
         return true;
       }
 
@@ -614,6 +666,8 @@ export function useC2CRemote({
           nodeId: activeRemoteRef.nodeId,
           sessionId: activeRemoteRef.sessionId,
           prompt,
+          attachments: opts?.attachments,
+          workflowModeName: opts?.workflowModeName,
           senderDeviceName: deviceName || "Polyglot Web",
         });
         return true;
@@ -623,6 +677,229 @@ export function useC2CRemote({
       }
     },
     [activeRemoteRef, connection, deviceName, isRemoteBusy, runDemoRemoteTurn],
+  );
+
+  const runRemoteShell = useCallback(
+    async (command: string, sharedWithAgent: boolean): Promise<boolean> => {
+      const target = activeRemoteRefCurrent.current;
+      const trimmed = command.trim();
+      if (!target || !trimmed || !connection) return false;
+      onErrorRef.current(null);
+      const key = remoteSessionKey(target.nodeId, target.sessionId);
+      const workspacePath = remoteSessionsRef.current[key]?.header.workspacePath;
+
+      if (connection.demoMode) {
+        const ts = new Date().toISOString();
+        setRemoteSessionsByKey((prev) => {
+          const cur = prev[key] ?? buildDemoRemoteSessionState(target.nodeId, target.sessionId);
+          return {
+            ...prev,
+            [key]: applySessionDelta(cur, {
+              nodeId: target.nodeId,
+              sessionId: target.sessionId,
+              seq: cur.seq + 1,
+              ops: [
+                {
+                  op: "entry_append",
+                  entry: {
+                    type: "local_shell",
+                    id: `demo_sh_${Date.now().toString(36)}`,
+                    timestamp: ts,
+                    command: trimmed,
+                    workingDirectory: workspacePath || "/workspace/polyglot-server",
+                    sharedWithAgent,
+                    stdout: trimmed.startsWith("git status")
+                      ? "## main...origin/main\n M internal/auth/ws_tickets.go\n"
+                      : `[demo ${sharedWithAgent ? "! shared" : "!! private"}] executed: ${trimmed}\n`,
+                    exitCode: 0,
+                    isRunning: false,
+                    durationMs: 42,
+                  },
+                },
+              ],
+            }),
+          };
+        });
+        return true;
+      }
+
+      setRunningRemoteShell(true);
+      try {
+        const socket = hubSocketRef.current;
+        if (!socket) {
+          throw new Error("Hub WebSocket is not connected.");
+        }
+        await socket.runSessionShell({
+          nodeId: target.nodeId,
+          sessionId: target.sessionId,
+          command: trimmed,
+          sharedWithAgent,
+          workspacePath,
+        });
+        return true;
+      } catch (err) {
+        onErrorRef.current(
+          err instanceof Error ? err.message : "Failed to run remote shell command",
+        );
+        return false;
+      } finally {
+        setRunningRemoteShell(false);
+      }
+    },
+    [connection],
+  );
+
+  const highlightRemoteShell = useCallback(
+    async (command: string): Promise<ShellHighlightResult> => {
+      const target = activeRemoteRefCurrent.current;
+      if (!target || !connection) return { spans: [] };
+      const key = remoteSessionKey(target.nodeId, target.sessionId);
+      const workspacePath = remoteSessionsRef.current[key]?.header.workspacePath;
+
+      if (connection.demoMode) {
+        const res = buildDemoShellHighlight(command);
+        setRemoteShellInfo({ platform: res.platform, shellName: res.shellName });
+        return res;
+      }
+
+      const socket = hubSocketRef.current;
+      if (!socket || socket.getStatus() !== "connected") {
+        return { spans: [] };
+      }
+      try {
+        const res = await socket.highlightShell({
+          nodeId: target.nodeId,
+          command,
+          workspacePath,
+        });
+        if (res.platform || res.shellName) {
+          setRemoteShellInfo({ platform: res.platform, shellName: res.shellName });
+        }
+        return res;
+      } catch {
+        return { spans: [] };
+      }
+    },
+    [connection],
+  );
+
+  const completeRemoteShell = useCallback(
+    async (command: string, cursorOffset: number): Promise<ShellCompletionResult> => {
+      const target = activeRemoteRefCurrent.current;
+      if (!target || !connection) {
+        return {
+          replaceStart: cursorOffset,
+          replaceEnd: cursorOffset,
+          prefix: "",
+          commonPrefix: "",
+          items: [],
+        };
+      }
+      const key = remoteSessionKey(target.nodeId, target.sessionId);
+      const workspacePath = remoteSessionsRef.current[key]?.header.workspacePath;
+
+      if (connection.demoMode) {
+        return buildDemoShellComplete(command, cursorOffset);
+      }
+
+      const socket = hubSocketRef.current;
+      if (!socket || socket.getStatus() !== "connected") {
+        return {
+          replaceStart: cursorOffset,
+          replaceEnd: cursorOffset,
+          prefix: "",
+          commonPrefix: "",
+          items: [],
+        };
+      }
+      try {
+        return await socket.completeShell({
+          nodeId: target.nodeId,
+          command,
+          cursorOffset,
+          workspacePath,
+        });
+      } catch {
+        return {
+          replaceStart: cursorOffset,
+          replaceEnd: cursorOffset,
+          prefix: "",
+          commonPrefix: "",
+          items: [],
+        };
+      }
+    },
+    [connection],
+  );
+
+  const searchRemoteWorkspaceFiles = useCallback(
+    async (query: string): Promise<ShellCompletionItem[]> => {
+      const trimmed = query.trim();
+      const target = activeRemoteRefCurrent.current;
+      if (!target || !connection) return [];
+      const sessKey = remoteSessionKey(target.nodeId, target.sessionId);
+      const session = remoteSessionsRef.current[sessKey];
+
+      // 1. Zero-latency file candidates already referenced in the session transcript
+      const seen = new Set<string>();
+      const out: ShellCompletionItem[] = [];
+      const lowerQ = trimmed.toLowerCase();
+
+      const addItem = (item: ShellCompletionItem) => {
+        const normKey = item.value.replaceAll("\\", "/").toLowerCase();
+        if (!normKey || seen.has(normKey)) return;
+        seen.add(normKey);
+        out.push(item);
+      };
+
+      if (session) {
+        for (const entry of session.entries) {
+          if (entry.type === "tool_call") {
+            for (const loc of entry.locations ?? []) {
+              const p = loc.path.trim();
+              if (!p) continue;
+              if (!lowerQ || p.toLowerCase().includes(lowerQ)) {
+                addItem({
+                  value: p,
+                  label: p,
+                  kind: "file",
+                  detail: "Referenced in thread",
+                });
+              }
+            }
+            for (const f of entry.diffFiles ?? []) {
+              const p = f.trim();
+              if (!p) continue;
+              if (!lowerQ || p.toLowerCase().includes(lowerQ)) {
+                addItem({
+                  value: p,
+                  label: p,
+                  kind: "file",
+                  detail: "Modified in thread",
+                });
+              }
+            }
+          }
+        }
+      }
+
+      // 2. Live remote workspace directory listing via Desktop's `shell.complete` path engine
+      const syntheticCmd = `cat ${trimmed}`;
+      const res = await completeRemoteShell(syntheticCmd, syntheticCmd.length);
+      for (const item of res.items) {
+        if (item.kind === "file" || item.kind === "directory") {
+          const cleanVal = item.value.replace(/^["']|["']$/g, "");
+          addItem({
+            ...item,
+            value: cleanVal,
+            label: item.label || cleanVal,
+          });
+        }
+      }
+
+      return out.slice(0, 40);
+    },
+    [completeRemoteShell, connection],
   );
 
   const cancelRemoteTurn = useCallback(() => {
@@ -1055,7 +1332,52 @@ export function useC2CRemote({
 
   const activeRemoteNodeId = activeRemoteRef?.nodeId ?? null;
   const activeRemoteWorkspace = activeRemoteSession?.header.workspacePath ?? null;
+  const activeRemoteAgentId = activeRemoteSession?.header.agentId ?? null;
   const wsConnectedFlag = Boolean(connection?.demoMode) || wsStatus === "connected";
+
+  // Automatically hydrate remote Skills Hub & provider slash commands via `node.skills.list`
+  useEffect(() => {
+    if (!activeRemoteNodeId || !connection) {
+      setRemoteSkillsCatalog({ skills: [], commands: [] });
+      return;
+    }
+    if (connection.demoMode) {
+      setRemoteSkillsCatalog(buildDemoNodeSkillsList());
+      return;
+    }
+    if (wsStatus !== "connected") return;
+
+    const cacheKey = `${activeRemoteNodeId}::${activeRemoteWorkspace ?? ""}::${activeRemoteAgentId ?? ""}`;
+    const cached = skillsCacheRef.current.get(cacheKey);
+    if (cached) {
+      setRemoteSkillsCatalog(cached);
+      return;
+    }
+
+    const socket = hubSocketRef.current;
+    if (!socket) return;
+    let cancelled = false;
+    void socket
+      .listNodeSkills({
+        nodeId: activeRemoteNodeId,
+        workspacePath: activeRemoteWorkspace ?? undefined,
+        agentId: activeRemoteAgentId ?? undefined,
+      })
+      .then((res) => {
+        if (cancelled) return;
+        skillsCacheRef.current.set(cacheKey, res);
+        setRemoteSkillsCatalog(res);
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setRemoteSkillsCatalog({ skills: [], commands: [] });
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [activeRemoteAgentId, activeRemoteNodeId, activeRemoteWorkspace, connection, wsStatus]);
 
   const remoteImageResolver = useMemo<RemoteImageResolver | undefined>(() => {
     if (!activeRemoteNodeId || !connection) return undefined;
@@ -1123,12 +1445,19 @@ export function useC2CRemote({
     previewLoading,
     previewFile,
     previewError,
+    runningRemoteShell,
+    remoteShellInfo,
+    remoteSkillsCatalog,
     remoteImageResolver,
     getCachedRemoteImage,
     loadRemoteImage,
     selectRemoteSession,
     createRemoteSession,
     sendRemotePrompt,
+    runRemoteShell,
+    highlightRemoteShell,
+    completeRemoteShell,
+    searchRemoteWorkspaceFiles,
     cancelRemoteTurn,
     decideApproval,
     setRemoteConfig,

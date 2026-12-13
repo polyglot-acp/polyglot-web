@@ -120,6 +120,25 @@ export interface Messages {
   imageNotFound: string;
   loadingImage: string;
   jumpToLatest: string;
+  shellSharedPill: string;
+  shellPrivatePill: string;
+  shellSharedSubtitle: string;
+  shellPrivateSubtitle: string;
+  shellSharedPlaceholder: string;
+  shellPrivatePlaceholder: string;
+  shellToggleToPrivate: string;
+  shellToggleToShared: string;
+  shellExitTooltip: string;
+  shellRunAction: string;
+  slashHeaderTitle: (agentName: string) => string;
+  mentionHeaderTitle: (query: string) => string;
+  mentionEmpty: string;
+  mentionScanning: string;
+  mentionMatches: (n: number) => string;
+  mentionSectionSessions: string;
+  mentionSectionFiles: string;
+  shellCompleteHeader: string;
+  moreAttachments: (n: number) => string;
 }
 
 export const MESSAGES: Record<Locale, Messages> = {
@@ -208,7 +227,7 @@ export const MESSAGES: Record<Locale, Messages> = {
     approveCancel: "取消 / 拒绝",
     approveDecline: "拒绝",
     approveSubmit: "提交回复",
-    remoteComposerPlaceholder: (nodeName) => `向桌面节点 ${nodeName} 发送指令…（Enter 发送，Shift+Enter 换行）`,
+    remoteComposerPlaceholder: (nodeName) => `向桌面节点 ${nodeName} 发送指令…（! 终端 · / 命令 · @ 引用）`,
     nodeOfflineNotice: "目标桌面节点已离线，暂时无法发送指令。",
     wsLive: "WS 实时",
     wsReconnecting: "WS 重连中",
@@ -243,6 +262,25 @@ export const MESSAGES: Record<Locale, Messages> = {
     imageNotFound: "未找到",
     loadingImage: "正在加载图片…",
     jumpToLatest: "回到底部",
+    shellSharedPill: "! Shell",
+    shellPrivatePill: "!! Private",
+    shellSharedSubtitle: "输出将作为上下文同步给 Agent",
+    shellPrivateSubtitle: "仅节点本地执行，不对 Agent 可见",
+    shellSharedPlaceholder: "输入在桌面节点执行的 Shell 命令…（Tab 补全，Enter 执行，Esc 退出）",
+    shellPrivatePlaceholder: "输入仅本地私密执行的命令…（Tab 补全，Enter 执行，Backspace 降级为 !）",
+    shellToggleToPrivate: "点击切换为 !! 私密本地执行",
+    shellToggleToShared: "点击切换为 ! 同步给 Agent",
+    shellExitTooltip: "退出 Shell 模式（Esc）",
+    shellRunAction: "执行 Shell 命令",
+    slashHeaderTitle: (agentName) => `SLASH COMMANDS · ${agentName.toUpperCase()} + POLYGLOT`,
+    mentionHeaderTitle: (q) => (q ? `ADD CONTEXT · @${q}` : "ADD CONTEXT · SESSIONS & FILES"),
+    mentionEmpty: "没有匹配的会话、文件或目录。",
+    mentionScanning: "检索中…",
+    mentionMatches: (n) => `${n} 项匹配`,
+    mentionSectionSessions: "会话引用",
+    mentionSectionFiles: "工作区文件与目录",
+    shellCompleteHeader: "SHELL COMPLETIONS",
+    moreAttachments: (n) => `+${n} 更多`,
   },
   en: {
     appName: "Polyglot",
@@ -329,7 +367,7 @@ export const MESSAGES: Record<Locale, Messages> = {
     approveCancel: "Cancel / Deny",
     approveDecline: "Decline",
     approveSubmit: "Submit",
-    remoteComposerPlaceholder: (nodeName) => `Send a prompt to ${nodeName}… (Enter to send, Shift+Enter for newline)`,
+    remoteComposerPlaceholder: (nodeName) => `Send a prompt to ${nodeName}… (! shell · / commands · @ context)`,
     nodeOfflineNotice: "Target Desktop node is offline.",
     wsLive: "WS Live",
     wsReconnecting: "WS Reconnecting",
@@ -364,5 +402,24 @@ export const MESSAGES: Record<Locale, Messages> = {
     imageNotFound: "Not found",
     loadingImage: "Loading image…",
     jumpToLatest: "Jump to latest",
+    shellSharedPill: "! Shell",
+    shellPrivatePill: "!! Private",
+    shellSharedSubtitle: "Output shared with Agent context",
+    shellPrivateSubtitle: "Local only · hidden from Agent",
+    shellSharedPlaceholder: "Run shell command on Desktop node… (Tab complete, Enter run, Esc exit)",
+    shellPrivatePlaceholder: "Run private shell command… (Tab complete, Enter run, Backspace → !)",
+    shellToggleToPrivate: "Switch to !! private local-only shell",
+    shellToggleToShared: "Switch to ! agent-aware shell",
+    shellExitTooltip: "Exit shell mode (Esc)",
+    shellRunAction: "Run shell command",
+    slashHeaderTitle: (agentName) => `SLASH COMMANDS · ${agentName.toUpperCase()} + POLYGLOT`,
+    mentionHeaderTitle: (q) => (q ? `ADD CONTEXT · @${q}` : "ADD CONTEXT · SESSIONS & FILES"),
+    mentionEmpty: "No matching sessions, files, or folders.",
+    mentionScanning: "Scanning…",
+    mentionMatches: (n) => `${n} ${n === 1 ? "match" : "matches"}`,
+    mentionSectionSessions: "SESSIONS",
+    mentionSectionFiles: "WORKSPACE FILES & FOLDERS",
+    shellCompleteHeader: "SHELL COMPLETIONS",
+    moreAttachments: (n) => `+${n} more`,
   },
 };

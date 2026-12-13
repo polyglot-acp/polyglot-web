@@ -530,6 +530,101 @@ export interface RemoteSessionState {
   loading: boolean;
 }
 
+export type ComposerShellMode = "agentAware" | "localOnly";
+
+export type ComposerWorkflowModeId =
+  | "goal"
+  | "plan"
+  | "browser"
+  | "schedule"
+  | "teamwork"
+  | "boost";
+
+export type ComposerAttachmentKind = "file" | "folder" | "image" | "session" | "quote";
+
+export interface ComposerAttachment {
+  id: string;
+  kind: ComposerAttachmentKind;
+  displayName: string;
+  path?: string;
+  relativePath?: string;
+  mimeType?: string;
+  byteSize?: number;
+  bytesBase64?: string;
+  sourceSessionId?: string;
+  sourceEntryId?: string;
+  sourceNodeId?: string;
+  sourceNodeName?: string;
+  turnIndex?: number;
+  agentId?: string;
+  quotedText?: string;
+  projectName?: string;
+  workspacePath?: string;
+}
+
+export interface ShellHighlightSpan {
+  start: number;
+  end: number;
+  fg?: string | null;
+  bg?: string | null;
+  bold?: boolean;
+  italic?: boolean;
+  underline?: boolean;
+  faint?: boolean;
+}
+
+export interface ShellHighlightResult {
+  platform?: string;
+  shellName?: string;
+  spans: ShellHighlightSpan[];
+}
+
+export type ShellCompletionKind =
+  | "alias"
+  | "function"
+  | "command"
+  | "directory"
+  | "file"
+  | "branch"
+  | "script";
+
+export interface ShellCompletionItem {
+  value: string;
+  label: string;
+  kind: ShellCompletionKind;
+  detail?: string | null;
+  appendSpaceOnComplete?: boolean;
+}
+
+export interface ShellCompletionResult {
+  replaceStart: number;
+  replaceEnd: number;
+  prefix: string;
+  commonPrefix: string;
+  items: ShellCompletionItem[];
+}
+
+export interface RemoteSkillSummary {
+  slug: string;
+  name: string;
+  description: string;
+  sourceId: string;
+  argumentHint?: string | null;
+  requiredMcpHints?: string[];
+  tags?: string[];
+}
+
+export interface RemoteCommandSummary {
+  name: string;
+  description: string;
+  inputHint?: string | null;
+}
+
+export interface NodeSkillsListResult {
+  skills: RemoteSkillSummary[];
+  commands: RemoteCommandSummary[];
+}
+
 // ============================================================================
 // Cloud Sessions & Direct Streaming Types
 // ============================================================================

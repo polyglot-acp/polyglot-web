@@ -1,24 +1,65 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowUp,
+  Clock,
+  EyeOff,
+  Flag,
   Globe,
+  ListChecks,
+  Play,
+  Satellite,
   Shield,
   SlidersHorizontal,
+  Sparkles,
   Square,
+  Terminal,
+  Users,
+  X,
   Zap,
 } from "lucide-react";
 
 import type {
+  ComposerAttachment,
+  ComposerShellMode,
+  ComposerWorkflowModeId,
   HubNodeAgent,
   ModePreference,
+  RemoteCommandSummary,
   RemoteConfigOption,
+  RemoteSkillSummary,
+  ShellCompletionItem,
+  ShellCompletionResult,
+  ShellHighlightResult,
+  ShellHighlightSpan,
 } from "../api/types";
 import { resolveRemoteConfigSlots } from "../c2c/remoteSessionState";
-import type { Messages } from "../i18n/messages";
+import type { Locale, Messages } from "../i18n/messages";
 import { PROVIDER_CATALOG } from "../theme/presets";
 import { AerospaceSelect, type AerospaceSelectOption } from "./AerospaceSelect";
+import {
+  buildShellHighlightedSegments,
+  buildSlashCommandCatalog,
+  extractActiveMentionToken,
+  workflowModeFromName,
+  type SlashCommandEntry,
+  type UniversalCommandActionId,
+  type WorkflowModeMeta,
+} from "./composerCatalog";
+import {
+  ComposerAttachmentStrip,
+  MentionPickerPopover,
+  ShellCompletionPopover,
+  SlashCommandPopover,
+  type SessionReferenceOption,
+} from "./ComposerOverlays";
 import { LunarPhaseGlyph, lunarPhaseForChoice } from "./LunarPhaseGlyph";
 import { ProviderGlyph } from "./ProviderGlyph";
+
+export interface ComposerSubmitPayload {
+  text: string;
+  attachments: ComposerAttachment[];
+  workflowModeName?: ComposerWorkflowModeId;
+}
 
 export interface ComposerRemoteContext {
   nodeName: string;
@@ -28,14 +69,23 @@ export interface ComposerRemoteContext {
   configOptions?: RemoteConfigOption[];
   updatingConfigId?: string | null;
   switchingProvider?: boolean;
+  runningShell?: boolean;
+  shellTargetLabel?: string | null;
+  skills?: RemoteSkillSummary[];
+  commands?: RemoteCommandSummary[];
   onSetConfig?: (configId: string, value: string) => void;
   onSwitchProvider?: (targetAgentId: string) => void;
+  onRunShellCommand?: (command: string, sharedWithAgent: boolean) => Promise<boolean> | void;
+  onHighlightShell?: (command: string) => Promise<ShellHighlightResult>;
+  onCompleteShell?: (command: string, cursorOffset: number) => Promise<ShellCompletionResult>;
+  onSearchWorkspaceFiles?: (query: string) => Promise<ShellCompletionItem[]>;
+  onPreviewFile?: (path: string) => void;
 }
 
 export interface ComposerProps {
   value: string;
   onChange: (value: string) => void;
-  onSubmit: () => void;
+  onSubmit: (payload?: ComposerSubmitPayload) => void;
   onStop: () => void;
   busy: boolean;
   heroMode?: boolean;
@@ -49,14 +99,41 @@ export interface ComposerProps {
   onToggleGoogleSearch: () => void;
   lockSessionConfig?: boolean;
   remoteContext?: ComposerRemoteContext | null;
+  availableSessions?: SessionReferenceOption[];
+  onUniversalCommand?: (actionId: UniversalCommandActionId) => void;
   textareaRef?: React.RefObject<HTMLTextAreaElement | null>;
+  locale?: Locale;
   messages: Messages;
 }
 
 function isFastSpeedEnabled(opt: RemoteConfigOption | null): boolean {
   if (!opt) return false;
   const v = opt.currentValue.toLowerCase().trim();
-  return v !== "" && v !== "off" && v !== "false" && v !== "standard" && v !== "default" && v !== "normal";
+  return (
+    v !== "" &&
+    v !== "off" &&
+    v !== "false" &&
+    v !== "standard" &&
+    v !== "default" &&
+    v !== "normal"
+  );
+}
+
+function WorkflowModeIcon({ id }: { id: ComposerWorkflowModeId }) {
+  switch (id) {
+    case "goal":
+      return <Flag size={12.5} />;
+    case "plan":
+      return <ListChecks size={12.5} />;
+    case "browser":
+      return <Globe size={12.5} />;
+    case "schedule":
+      return <Clock size={12.5} />;
+    case "teamwork":
+      return <Users size={12.5} />;
+    case "boost":
+      return <Sparkles size={12.5} />;
+  }
 }
 
 function ExtraOptionsMenu({
@@ -155,20 +232,212 @@ export function Composer({
   onToggleGoogleSearch,
   lockSessionConfig = false,
   remoteContext = null,
+  availableSessions = [],
+  onUniversalCommand,
   textareaRef,
+  locale = "zh",
   messages,
 }: ComposerProps) {
   const internalRef = useRef<HTMLTextAreaElement | null>(null);
   const activeRef = textareaRef ?? internalRef;
 
+  // `!` / `!!` Shell Mode state
+  const [shellMode, setShellMode] = useState<ComposerShellMode | null>(null);
+  const [shellSpans, setShellSpans] = useState<ShellHighlightSpan[]>([]);
+  const [shellCompletion, setShellCompletion] = useState<ShellCompletionResult | null>(null);
+  const [shellCompIdx, setShellCompIdx] = useState(0);
+  const shellHighlightEpochRef = useRef(0);
+  const shellCompEpochRef = useRef(0);
+  const shellHistoryRef = useRef<Array<{ cmd: string; mode: ComposerShellMode }>>([]);
+  const [shellHistoryIdx, setShellHistoryIdx] = useState(-1);
+  const shellDraftBeforeHistoryRef = useRef("");
+
+  // `/` Slash Command & Workflow Mode Pill state
+  const [workflowMode, setWorkflowMode] = useState<WorkflowModeMeta | null>(null);
+  const [slashSelectedIdx, setSlashSelectedIdx] = useState(0);
+  const [dismissedSlashToken, setDismissedSlashToken] = useState<string | null>(null);
+
+  // `@` Context & Attachment Strip state
+  const [attachments, setAttachments] = useState<ComposerAttachment[]>([]);
+  const [cursorOffset, setCursorOffset] = useState(value.length);
+  const [dismissedMentionKey, setDismissedMentionKey] = useState<string | null>(null);
+  const [mentionFiles, setMentionFiles] = useState<ShellCompletionItem[]>([]);
+  const [mentionScanning, setMentionScanning] = useState(false);
+  const [mentionSelectedIdx, setMentionSelectedIdx] = useState(0);
+  const mentionEpochRef = useRef(0);
+  const attCounterRef = useRef(0);
+
+  const canUseShell = Boolean(remoteContext?.onRunShellCommand);
+
+  // Exit shell mode cleanly if leaving a C2C remote session
+  useEffect(() => {
+    if (!canUseShell && shellMode !== null) {
+      setShellMode(null);
+      setShellSpans([]);
+      setShellCompletion(null);
+    }
+  }, [canUseShell, shellMode]);
+
   const providerMeta =
     PROVIDER_CATALOG.find((p) => p.id === providerId) ?? PROVIDER_CATALOG[0];
 
-  const placeholder = remoteContext
-    ? messages.remoteComposerPlaceholder(remoteContext.nodeName)
-    : messages.composerPlaceholder;
+  const activeAgentId = remoteContext?.agentId || providerId;
+  const activeAgentName = useMemo(() => {
+    if (remoteContext?.agentId) {
+      const found = remoteContext.agents?.find((a) => a.id === remoteContext.agentId);
+      return found?.name || remoteContext.agentId;
+    }
+    return providerMeta.label;
+  }, [providerMeta.label, remoteContext?.agentId, remoteContext?.agents]);
 
-  const isDisabledSend = Boolean(remoteContext?.offline) || value.trim().length === 0;
+  // ── `/` Slash command token detection ──────────────────────────────────────
+  const slashQuery = useMemo(() => {
+    if (shellMode !== null || workflowMode !== null) return null;
+    if (!value.startsWith("/")) return null;
+    if (/\s/.test(value)) return null;
+    const token = value.slice(1);
+    if (dismissedSlashToken !== null && dismissedSlashToken === value) return null;
+    return token;
+  }, [dismissedSlashToken, shellMode, value, workflowMode]);
+
+  const slashCatalog = useMemo(() => {
+    if (slashQuery === null) return { entries: [], sections: [] };
+    return buildSlashCommandCatalog({
+      query: slashQuery,
+      agentName: activeAgentName,
+      commands: remoteContext?.commands ?? [],
+      skills: remoteContext?.skills ?? [],
+      isRemote: Boolean(remoteContext),
+      locale,
+    });
+  }, [
+    activeAgentName,
+    locale,
+    remoteContext,
+    slashQuery,
+  ]);
+
+  const hasSlashPopover = slashQuery !== null && slashCatalog.entries.length > 0;
+
+  useEffect(() => {
+    setSlashSelectedIdx(0);
+  }, [slashQuery, slashCatalog.entries.length]);
+
+  // ── `@` Mention token detection & live remote file search ──────────────────
+  const activeMention = useMemo(() => {
+    if (shellMode !== null || hasSlashPopover) return null;
+    const tok = extractActiveMentionToken(value, cursorOffset);
+    if (!tok) return null;
+    const key = `${tok.start}:${tok.query}`;
+    if (dismissedMentionKey === key) return null;
+    return tok;
+  }, [cursorOffset, dismissedMentionKey, hasSlashPopover, shellMode, value]);
+
+  const mentionSessions = useMemo(() => {
+    if (!activeMention) return [];
+    const q = activeMention.query.trim().toLowerCase();
+    return availableSessions
+      .filter((s) => {
+        if (!q) return true;
+        return (
+          s.title.toLowerCase().includes(q) ||
+          (s.projectName ?? "").toLowerCase().includes(q) ||
+          (s.remoteNodeName ?? "").toLowerCase().includes(q) ||
+          (s.worktreeBranch ?? "").toLowerCase().includes(q)
+        );
+      })
+      .slice(0, 8);
+  }, [activeMention, availableSessions]);
+
+  const onSearchWorkspaceFiles = remoteContext?.onSearchWorkspaceFiles;
+
+  useEffect(() => {
+    if (!activeMention) {
+      setMentionFiles([]);
+      setMentionScanning(false);
+      return;
+    }
+    setMentionSelectedIdx(0);
+    if (!onSearchWorkspaceFiles) {
+      setMentionFiles([]);
+      setMentionScanning(false);
+      return;
+    }
+    const epoch = ++mentionEpochRef.current;
+    setMentionScanning(true);
+    const timer = window.setTimeout(() => {
+      void onSearchWorkspaceFiles(activeMention.query)
+        .then((items) => {
+          if (mentionEpochRef.current !== epoch) return;
+          setMentionFiles(items);
+          setMentionScanning(false);
+        })
+        .catch(() => {
+          if (mentionEpochRef.current !== epoch) return;
+          setMentionFiles([]);
+          setMentionScanning(false);
+        });
+    }, 95);
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [activeMention?.query, activeMention?.start, onSearchWorkspaceFiles]);
+
+  const hasMentionPopover = activeMention !== null;
+  const mentionTotalCount = mentionSessions.length + mentionFiles.length;
+
+  // ── `!` / `!!` Live host-side shell syntax highlighting ────────────────────
+  const onHighlightShell = remoteContext?.onHighlightShell;
+
+  useEffect(() => {
+    if (shellMode === null || !value.trim() || !onHighlightShell) {
+      setShellSpans([]);
+      return;
+    }
+    const epoch = ++shellHighlightEpochRef.current;
+    const timer = window.setTimeout(() => {
+      void onHighlightShell(value)
+        .then((res) => {
+          if (shellHighlightEpochRef.current !== epoch) return;
+          setShellSpans(res.spans ?? []);
+        })
+        .catch(() => {
+          if (shellHighlightEpochRef.current !== epoch) return;
+          setShellSpans([]);
+        });
+    }, 75);
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [onHighlightShell, shellMode, value]);
+
+  const shellSegments = useMemo(
+    () => (shellMode !== null ? buildShellHighlightedSegments(value, shellSpans) : []),
+    [shellMode, shellSpans, value],
+  );
+
+  const hasShellCompletion = Boolean(
+    shellMode !== null && shellCompletion && shellCompletion.items.length > 0,
+  );
+
+  const placeholder =
+    shellMode === "localOnly"
+      ? messages.shellPrivatePlaceholder
+      : shellMode === "agentAware"
+        ? messages.shellSharedPlaceholder
+        : workflowMode
+          ? workflowMode.hintText
+          : remoteContext
+            ? messages.remoteComposerPlaceholder(remoteContext.nodeName)
+            : messages.composerPlaceholder;
+
+  const isDisabledSend =
+    shellMode !== null
+      ? Boolean(remoteContext?.offline) ||
+        Boolean(remoteContext?.runningShell) ||
+        value.trim().length === 0
+      : Boolean(remoteContext?.offline) ||
+        (value.trim().length === 0 && attachments.length === 0 && !workflowMode);
 
   const providerOptions = useMemo<AerospaceSelectOption[]>(
     () =>
@@ -233,43 +502,474 @@ export function Composer({
     el.style.height = "auto";
     const maxH = heroMode ? 240 : 180;
     el.style.height = `${Math.min(el.scrollHeight, maxH)}px`;
-  }, [value, activeRef, heroMode]);
+  }, [value, activeRef, heroMode, shellMode]);
+
+  const setValueAndCursor = useCallback(
+    (nextText: string, nextCursor?: number) => {
+      onChange(nextText);
+      const pos = nextCursor ?? nextText.length;
+      setCursorOffset(pos);
+      window.requestAnimationFrame(() => {
+        const el = activeRef.current;
+        if (el) {
+          el.focus();
+          try {
+            el.setSelectionRange(pos, pos);
+          } catch {
+            // ignore in non-selectable inputs
+          }
+        }
+      });
+    },
+    [activeRef, onChange],
+  );
+
+  const addAttachment = useCallback((next: ComposerAttachment) => {
+    setAttachments((prev) => {
+      const dup = prev.some(
+        (a) =>
+          a.kind === next.kind &&
+          ((a.sourceSessionId && a.sourceSessionId === next.sourceSessionId) ||
+            (a.path && a.path === next.path)),
+      );
+      return dup ? prev : [...prev, next];
+    });
+  }, []);
+
+  const handleTextChange = useCallback(
+    (nextRaw: string, selectionStart: number) => {
+      setDismissedSlashToken(null);
+      setDismissedMentionKey(null);
+      setShellCompletion(null);
+      setShellHistoryIdx(-1);
+
+      // 1. `!` / `!!` shell mode entry & escalation (mirrors Desktop composer_bar.dart)
+      if (canUseShell) {
+        if (shellMode === null && nextRaw.startsWith("!")) {
+          if (nextRaw.startsWith("!!")) {
+            setShellMode("localOnly");
+            setWorkflowMode(null);
+            setValueAndCursor(nextRaw.slice(2), Math.max(0, selectionStart - 2));
+            return;
+          }
+          setShellMode("agentAware");
+          setWorkflowMode(null);
+          setValueAndCursor(nextRaw.slice(1), Math.max(0, selectionStart - 1));
+          return;
+        }
+        if (shellMode === "agentAware" && nextRaw.startsWith("!")) {
+          setShellMode("localOnly");
+          setValueAndCursor(nextRaw.slice(1), Math.max(0, selectionStart - 1));
+          return;
+        }
+      }
+
+      // 2. Auto-promote `/<workflow> <rest>` into a calm WorkflowModePill
+      if (shellMode === null && workflowMode === null && nextRaw.startsWith("/")) {
+        const wfMatch = nextRaw.match(/^\/([a-zA-Z0-9_-]+)\s+([\s\S]*)$/);
+        if (wfMatch) {
+          const mode = workflowModeFromName(wfMatch[1]);
+          if (mode) {
+            setWorkflowMode(mode);
+            const remainder = wfMatch[2] ?? "";
+            setValueAndCursor(remainder, remainder.length);
+            return;
+          }
+        }
+      }
+
+      onChange(nextRaw);
+      setCursorOffset(selectionStart);
+    },
+    [canUseShell, onChange, setValueAndCursor, shellMode, workflowMode],
+  );
+
+  const handleSelectSlashEntry = useCallback(
+    (entry: SlashCommandEntry) => {
+      setDismissedSlashToken(null);
+      if (entry.universalActionId) {
+        setValueAndCursor("", 0);
+        onUniversalCommand?.(entry.universalActionId);
+        return;
+      }
+      if (entry.workflowMode) {
+        setWorkflowMode(entry.workflowMode);
+        setValueAndCursor("", 0);
+        return;
+      }
+      setValueAndCursor(`/${entry.name} `);
+    },
+    [onUniversalCommand, setValueAndCursor],
+  );
+
+  const stripMentionAndAdvance = useCallback(
+    (replacement = "") => {
+      if (!activeMention) return;
+      const before = value.slice(0, activeMention.start);
+      const after = value.slice(activeMention.end);
+      const next = `${before}${replacement}${after}`;
+      const pos = before.length + replacement.length;
+      setValueAndCursor(next, pos);
+    },
+    [activeMention, setValueAndCursor, value],
+  );
+
+  const handleSelectMentionSession = useCallback(
+    (sess: SessionReferenceOption) => {
+      attCounterRef.current += 1;
+      addAttachment({
+        id: `att_sess_${attCounterRef.current}`,
+        kind: "session",
+        displayName: sess.title,
+        sourceSessionId: sess.id,
+        sourceNodeId: sess.remoteNodeId,
+        sourceNodeName: sess.remoteNodeName,
+        projectName: sess.projectName,
+        workspacePath: sess.workspacePath,
+      });
+      stripMentionAndAdvance("");
+    },
+    [addAttachment, stripMentionAndAdvance],
+  );
+
+  const handleSelectMentionFile = useCallback(
+    (item: ShellCompletionItem, drillDirectory = false) => {
+      const cleanPath = item.value.replace(/^["']|["']$/g, "");
+      if (drillDirectory && item.kind === "directory") {
+        const nextDir = cleanPath.endsWith("/") || cleanPath.endsWith("\\") ? cleanPath : `${cleanPath}/`;
+        stripMentionAndAdvance(`@${nextDir}`);
+        return;
+      }
+      const normalized = cleanPath.replaceAll("\\", "/");
+      const trimmed = normalized.replace(/\/+$/, "");
+      const base = trimmed.split("/").pop() || cleanPath;
+      attCounterRef.current += 1;
+      addAttachment({
+        id: `att_file_${attCounterRef.current}`,
+        kind: item.kind === "directory" ? "folder" : "file",
+        displayName: item.kind === "directory" ? `${base}/` : base,
+        path: cleanPath,
+        relativePath: cleanPath,
+      });
+      stripMentionAndAdvance("");
+    },
+    [addAttachment, stripMentionAndAdvance],
+  );
+
+  const applyShellCompletionItem = useCallback(
+    (comp: ShellCompletionResult, item: ShellCompletionItem) => {
+      const before = value.slice(0, comp.replaceStart);
+      const after = value.slice(comp.replaceEnd);
+      const suffix = item.appendSpaceOnComplete === false ? "" : " ";
+      const inserted = `${item.value}${suffix}`;
+      const next = `${before}${inserted}${after}`;
+      setShellCompletion(null);
+      setShellCompIdx(0);
+      setValueAndCursor(next, before.length + inserted.length);
+    },
+    [setValueAndCursor, value],
+  );
+
+  const triggerShellTabCompletion = useCallback(async () => {
+    if (!remoteContext?.onCompleteShell) return;
+    const pos = activeRef.current?.selectionStart ?? value.length;
+    const epoch = ++shellCompEpochRef.current;
+    const res = await remoteContext.onCompleteShell(value, pos);
+    if (shellCompEpochRef.current !== epoch) return;
+    if (!res || res.items.length === 0) {
+      setShellCompletion(null);
+      return;
+    }
+    if (res.items.length === 1) {
+      applyShellCompletionItem(res, res.items[0]);
+      return;
+    }
+    if (res.commonPrefix.length > res.prefix.length) {
+      const before = value.slice(0, res.replaceStart);
+      const after = value.slice(res.replaceEnd);
+      const next = `${before}${res.commonPrefix}${after}`;
+      const nextPos = before.length + res.commonPrefix.length;
+      setValueAndCursor(next, nextPos);
+      setShellCompletion({
+        ...res,
+        replaceEnd: nextPos,
+        prefix: res.commonPrefix,
+      });
+      setShellCompIdx(0);
+      return;
+    }
+    setShellCompletion(res);
+    setShellCompIdx(0);
+  }, [activeRef, applyShellCompletionItem, remoteContext, setValueAndCursor, value]);
+
+  const handleDispatchSubmit = useCallback(() => {
+    if (shellMode !== null) {
+      const cmd = value.trim();
+      if (!cmd || !remoteContext?.onRunShellCommand || remoteContext.offline || remoteContext.runningShell) {
+        return;
+      }
+      const mode = shellMode;
+      shellHistoryRef.current = [
+        { cmd, mode },
+        ...shellHistoryRef.current.filter((h) => h.cmd !== cmd),
+      ].slice(0, 40);
+      setShellHistoryIdx(-1);
+      setShellCompletion(null);
+      setShellSpans([]);
+      setShellMode(null);
+      onChange("");
+      void remoteContext.onRunShellCommand(cmd, mode === "agentAware");
+      return;
+    }
+
+    if (busy || isDisabledSend) return;
+    const payload: ComposerSubmitPayload = {
+      text: value,
+      attachments: [...attachments],
+      workflowModeName: workflowMode?.slashName,
+    };
+    setAttachments([]);
+    setWorkflowMode(null);
+    onSubmit(payload);
+  }, [attachments, busy, isDisabledSend, onChange, onSubmit, remoteContext, shellMode, value, workflowMode]);
+
+  function handlePaste(e: React.ClipboardEvent<HTMLTextAreaElement>) {
+    const items = e.clipboardData?.items;
+    if (!items) return;
+    for (const item of Array.from(items)) {
+      if (item.kind === "file" && item.type.startsWith("image/")) {
+        const file = item.getAsFile();
+        if (!file || file.size > 512 * 1024) continue;
+        e.preventDefault();
+        const reader = new FileReader();
+        reader.onload = () => {
+          const dataUrl = typeof reader.result === "string" ? reader.result : "";
+          const comma = dataUrl.indexOf(",");
+          if (comma < 0) return;
+          attCounterRef.current += 1;
+          addAttachment({
+            id: `att_img_${attCounterRef.current}`,
+            kind: "image",
+            displayName: file.name || `pasted-image-${attCounterRef.current}.png`,
+            mimeType: file.type,
+            byteSize: file.size,
+            bytesBase64: dataUrl.slice(comma + 1),
+          });
+        };
+        reader.readAsDataURL(file);
+        return;
+      }
+    }
+  }
 
   function handleKeyDown(e: React.KeyboardEvent<HTMLTextAreaElement>) {
     // Strict CJK IME composition guard matching polyglot-client.
     if (e.nativeEvent.isComposing || e.keyCode === 229) {
       return;
     }
+
+    // 1. Active Shell Completion Popover navigation
+    if (hasShellCompletion && shellCompletion) {
+      const total = shellCompletion.items.length;
+      if (e.key === "ArrowDown") {
+        e.preventDefault();
+        setShellCompIdx((i) => (i + 1) % total);
+        return;
+      }
+      if (e.key === "ArrowUp") {
+        e.preventDefault();
+        setShellCompIdx((i) => (i - 1 + total) % total);
+        return;
+      }
+      if (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey)) {
+        e.preventDefault();
+        const item = shellCompletion.items[Math.min(shellCompIdx, total - 1)];
+        if (item) applyShellCompletionItem(shellCompletion, item);
+        return;
+      }
+      if (e.key === "Escape") {
+        e.preventDefault();
+        setShellCompletion(null);
+        return;
+      }
+    }
+
+    // 2. Active `/` Slash Command Popover navigation
+    if (hasSlashPopover) {
+      const total = slashCatalog.entries.length;
+      if (e.key === "ArrowDown") {
+        e.preventDefault();
+        setSlashSelectedIdx((i) => (i + 1) % total);
+        return;
+      }
+      if (e.key === "ArrowUp") {
+        e.preventDefault();
+        setSlashSelectedIdx((i) => (i - 1 + total) % total);
+        return;
+      }
+      if (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey)) {
+        e.preventDefault();
+        const entry = slashCatalog.entries[Math.min(slashSelectedIdx, total - 1)];
+        if (entry) handleSelectSlashEntry(entry);
+        return;
+      }
+      if (e.key === "Escape") {
+        e.preventDefault();
+        setDismissedSlashToken(value);
+        return;
+      }
+    }
+
+    // 3. Active `@` Mention Picker Popover navigation
+    if (hasMentionPopover && activeMention) {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        setDismissedMentionKey(`${activeMention.start}:${activeMention.query}`);
+        return;
+      }
+      if (mentionTotalCount > 0) {
+        if (e.key === "ArrowDown") {
+          e.preventDefault();
+          setMentionSelectedIdx((i) => (i + 1) % mentionTotalCount);
+          return;
+        }
+        if (e.key === "ArrowUp") {
+          e.preventDefault();
+          setMentionSelectedIdx((i) => (i - 1 + mentionTotalCount) % mentionTotalCount);
+          return;
+        }
+        if (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey)) {
+          e.preventDefault();
+          const idx = Math.min(mentionSelectedIdx, mentionTotalCount - 1);
+          if (idx < mentionSessions.length) {
+            handleSelectMentionSession(mentionSessions[idx]);
+          } else {
+            const fileItem = mentionFiles[idx - mentionSessions.length];
+            if (fileItem) {
+              handleSelectMentionFile(fileItem, e.key === "Tab" && fileItem.kind === "directory");
+            }
+          }
+          return;
+        }
+      }
+    }
+
+    // 4. Shell Mode special keys (Tab autocomplete, Backspace step-down, Esc exit, ↑↓ history)
+    if (shellMode !== null) {
+      if (e.key === "Tab") {
+        e.preventDefault();
+        void triggerShellTabCompletion();
+        return;
+      }
+      if (e.key === "Escape") {
+        e.preventDefault();
+        setShellMode(null);
+        setShellSpans([]);
+        setShellCompletion(null);
+        setShellHistoryIdx(-1);
+        return;
+      }
+      if (
+        e.key === "Backspace" &&
+        value.length === 0 &&
+        (activeRef.current?.selectionStart ?? 0) === 0
+      ) {
+        e.preventDefault();
+        if (shellMode === "localOnly") {
+          setShellMode("agentAware");
+        } else {
+          setShellMode(null);
+          setShellSpans([]);
+        }
+        return;
+      }
+      if (e.key === "ArrowUp" && shellHistoryRef.current.length > 0 && !value.includes("\n")) {
+        e.preventDefault();
+        if (shellHistoryIdx === -1) {
+          shellDraftBeforeHistoryRef.current = value;
+        }
+        const nextIdx = Math.min(shellHistoryIdx + 1, shellHistoryRef.current.length - 1);
+        setShellHistoryIdx(nextIdx);
+        const item = shellHistoryRef.current[nextIdx];
+        if (item) {
+          setShellMode(item.mode);
+          setValueAndCursor(item.cmd);
+        }
+        return;
+      }
+      if (e.key === "ArrowDown" && shellHistoryIdx >= 0 && !value.includes("\n")) {
+        e.preventDefault();
+        const nextIdx = shellHistoryIdx - 1;
+        setShellHistoryIdx(nextIdx);
+        if (nextIdx < 0) {
+          setValueAndCursor(shellDraftBeforeHistoryRef.current);
+        } else {
+          const item = shellHistoryRef.current[nextIdx];
+          if (item) {
+            setShellMode(item.mode);
+            setValueAndCursor(item.cmd);
+          }
+        }
+        return;
+      }
+    }
+
+    // 5. Workflow Mode Pill Backspace/Escape step-down on empty draft
+    if (workflowMode !== null && value.length === 0 && (e.key === "Backspace" || e.key === "Escape")) {
+      e.preventDefault();
+      setWorkflowMode(null);
+      return;
+    }
+
+    // 6. Enter to submit (Shift+Enter inserts newline)
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
-      if (!busy && !isDisabledSend) {
-        onSubmit();
-      }
+      handleDispatchSubmit();
     }
   }
 
-  const actionButton = busy ? (
-    <button
-      type="button"
-      className="composer-action-btn stop"
-      onClick={onStop}
-      title={messages.stop}
-      aria-label={messages.stop}
-    >
-      <Square size={12} fill="currentColor" />
-    </button>
-  ) : (
-    <button
-      type="button"
-      className="composer-action-btn send"
-      disabled={isDisabledSend}
-      onClick={onSubmit}
-      title={messages.send}
-      aria-label={messages.send}
-    >
-      <ArrowUp size={15} strokeWidth={2.25} />
-    </button>
-  );
+  const isLocalOnlyShell = shellMode === "localOnly";
+  const isRemoteShell = Boolean(shellMode !== null && remoteContext);
+  const remoteShellSub = remoteContext?.shellTargetLabel
+    ? `${remoteContext.shellTargetLabel} · ${isLocalOnlyShell ? messages.shellPrivateSubtitle : messages.shellSharedSubtitle}`
+    : isLocalOnlyShell
+      ? messages.shellPrivateSubtitle
+      : messages.shellSharedSubtitle;
+
+  const actionButton =
+    shellMode !== null ? (
+      <button
+        type="button"
+        className={`composer-action-btn shell-run ${isLocalOnlyShell ? "private" : "shared"}`}
+        disabled={isDisabledSend}
+        onClick={handleDispatchSubmit}
+        title={messages.shellRunAction}
+        aria-label={messages.shellRunAction}
+      >
+        <Play size={13} fill="currentColor" />
+      </button>
+    ) : busy ? (
+      <button
+        type="button"
+        className="composer-action-btn stop"
+        onClick={onStop}
+        title={messages.stop}
+        aria-label={messages.stop}
+      >
+        <Square size={12} fill="currentColor" />
+      </button>
+    ) : (
+      <button
+        type="button"
+        className="composer-action-btn send"
+        disabled={isDisabledSend}
+        onClick={handleDispatchSubmit}
+        title={messages.send}
+        aria-label={messages.send}
+      >
+        <ArrowUp size={15} strokeWidth={2.25} />
+      </button>
+    );
 
   const speedFooter =
     slots.speed && slots.speed.options.length >= 2 ? (
@@ -515,45 +1215,209 @@ export function Composer({
     </div>
   );
 
-  if (heroMode) {
-    return (
-      <div className="composer-card hero">
+  const modePillsAndAttachments = (
+    <>
+      {shellMode !== null && (
+        <div className="composer-mode-strip">
+          <button
+            type="button"
+            className={`composer-shell-pill ${isRemoteShell ? "remote" : isLocalOnlyShell ? "private" : "shared"}`}
+            title={isLocalOnlyShell ? messages.shellToggleToShared : messages.shellToggleToPrivate}
+            onClick={() => {
+              setShellMode((m) => (m === "localOnly" ? "agentAware" : "localOnly"));
+              activeRef.current?.focus();
+            }}
+          >
+            {isRemoteShell ? (
+              <Satellite size={12.5} />
+            ) : isLocalOnlyShell ? (
+              <EyeOff size={12.5} />
+            ) : (
+              <Terminal size={12.5} />
+            )}
+            <span className="composer-shell-pill-label">
+              {isLocalOnlyShell ? messages.shellPrivatePill : messages.shellSharedPill}
+            </span>
+            <span className="composer-shell-pill-sub">{remoteShellSub}</span>
+          </button>
+          <button
+            type="button"
+            className="composer-mode-exit-btn"
+            title={messages.shellExitTooltip}
+            aria-label={messages.shellExitTooltip}
+            onClick={() => {
+              setShellMode(null);
+              setShellSpans([]);
+              setShellCompletion(null);
+              activeRef.current?.focus();
+            }}
+          >
+            <X size={12} />
+          </button>
+        </div>
+      )}
+
+      {shellMode === null && workflowMode !== null && (
+        <div className="composer-mode-strip">
+          <div className="composer-workflow-pill">
+            <WorkflowModeIcon id={workflowMode.id} />
+            <span className="composer-workflow-pill-label">{workflowMode.label}</span>
+            <span className="composer-workflow-pill-sub">{workflowMode.subtitle}</span>
+            <button
+              type="button"
+              className="composer-workflow-exit-btn"
+              aria-label={`Exit ${workflowMode.label}`}
+              onClick={() => {
+                setWorkflowMode(null);
+                activeRef.current?.focus();
+              }}
+            >
+              <X size={11.5} />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {shellMode === null && attachments.length > 0 && (
+        <ComposerAttachmentStrip
+          attachments={attachments}
+          messages={messages}
+          onRemove={(id) => setAttachments((prev) => prev.filter((a) => a.id !== id))}
+          onClickAttachment={
+            remoteContext?.onPreviewFile
+              ? (att) => {
+                  const targetPath = att.path || att.relativePath;
+                  if (targetPath && att.kind === "file") {
+                    remoteContext.onPreviewFile?.(targetPath);
+                  }
+                }
+              : undefined
+          }
+        />
+      )}
+    </>
+  );
+
+  const activePopover = hasShellCompletion && shellCompletion ? (
+    <ShellCompletionPopover
+      items={shellCompletion.items}
+      prefix={shellCompletion.prefix}
+      selectedIndex={shellCompIdx}
+      messages={messages}
+      onHover={setShellCompIdx}
+      onSelect={(item) => applyShellCompletionItem(shellCompletion, item)}
+    />
+  ) : hasSlashPopover ? (
+    <SlashCommandPopover
+      catalog={slashCatalog}
+      selectedIndex={slashSelectedIdx}
+      agentId={activeAgentId}
+      agentName={activeAgentName}
+      messages={messages}
+      onHover={setSlashSelectedIdx}
+      onSelect={handleSelectSlashEntry}
+    />
+  ) : hasMentionPopover && activeMention ? (
+    <MentionPickerPopover
+      query={activeMention.query}
+      sessions={mentionSessions}
+      files={mentionFiles}
+      loading={mentionScanning}
+      selectedIndex={mentionSelectedIdx}
+      messages={messages}
+      onHover={setMentionSelectedIdx}
+      onSelectSession={handleSelectMentionSession}
+      onSelectFile={(item) => handleSelectMentionFile(item, false)}
+    />
+  ) : null;
+
+  const hasHighlightLayer = shellMode !== null && shellSegments.length > 0 && shellSpans.length > 0;
+
+  const textareaElement = (
+    <div className={`composer-input-row ${shellMode !== null ? "shell-active" : ""}`}>
+      {shellMode !== null && (
+        <span
+          className={`composer-shell-prefix ${isRemoteShell ? "remote" : isLocalOnlyShell ? "private" : "shared"}`}
+          aria-hidden="true"
+        >
+          {isLocalOnlyShell ? "!! $" : "! $"}
+        </span>
+      )}
+      <div className="composer-input-stack">
+        {hasHighlightLayer && (
+          <div className={`composer-shell-highlight ${heroMode ? "hero" : "docked"}`} aria-hidden="true">
+            {shellSegments.map((seg, idx) => (
+              <span
+                key={idx}
+                style={{
+                  color: seg.color,
+                  backgroundColor: seg.background,
+                  fontWeight: seg.bold ? 600 : undefined,
+                  fontStyle: seg.italic ? "italic" : undefined,
+                  textDecoration: seg.underline ? "underline" : undefined,
+                  opacity: seg.faint ? 0.65 : undefined,
+                }}
+              >
+                {seg.text}
+              </span>
+            ))}
+            {value.endsWith("\n") ? " " : null}
+          </div>
+        )}
         <textarea
           ref={activeRef}
-          className="composer-textarea hero"
+          className={`composer-textarea ${heroMode ? "hero" : "docked"} ${
+            shellMode !== null ? "shell-mono" : ""
+          } ${hasHighlightLayer ? "has-shell-highlight" : ""}`}
           placeholder={placeholder}
           value={value}
-          onChange={(e) => onChange(e.target.value)}
+          onChange={(e) => handleTextChange(e.target.value, e.target.selectionStart ?? e.target.value.length)}
+          onSelect={(e) => setCursorOffset(e.currentTarget.selectionStart ?? value.length)}
+          onClick={(e) => setCursorOffset(e.currentTarget.selectionStart ?? value.length)}
+          onPaste={handlePaste}
           onKeyDown={handleKeyDown}
-          rows={3}
+          rows={heroMode ? 3 : 1}
           disabled={Boolean(remoteContext?.offline)}
           aria-label={placeholder}
         />
-        <div className="composer-toolbar hero">
-          {controlsStrip}
-          {actionButton}
+      </div>
+    </div>
+  );
+
+  const shellCardClass =
+    shellMode !== null
+      ? `shell-mode ${isRemoteShell ? "shell-remote" : isLocalOnlyShell ? "shell-private" : "shell-shared"}`
+      : workflowMode !== null
+        ? "workflow-mode"
+        : "";
+
+  if (heroMode) {
+    return (
+      <div className="composer-anchor">
+        {activePopover}
+        <div className={`composer-card hero ${shellCardClass}`}>
+          {modePillsAndAttachments}
+          <div className="composer-hero-input-wrap">{textareaElement}</div>
+          <div className="composer-toolbar hero">
+            {controlsStrip}
+            {actionButton}
+          </div>
         </div>
       </div>
     );
   }
 
   return (
-    <div className="composer-card docked">
-      <div className="composer-docked-row">
-        <textarea
-          ref={activeRef}
-          className="composer-textarea docked"
-          placeholder={placeholder}
-          value={value}
-          onChange={(e) => onChange(e.target.value)}
-          onKeyDown={handleKeyDown}
-          rows={1}
-          disabled={Boolean(remoteContext?.offline)}
-          aria-label={placeholder}
-        />
-        {actionButton}
+    <div className="composer-anchor">
+      {activePopover}
+      <div className={`composer-card docked ${shellCardClass}`}>
+        {modePillsAndAttachments}
+        <div className="composer-docked-row">
+          {textareaElement}
+          {actionButton}
+        </div>
+        <div className="composer-toolbar docked">{controlsStrip}</div>
       </div>
-      <div className="composer-toolbar docked">{controlsStrip}</div>
     </div>
   );
 }

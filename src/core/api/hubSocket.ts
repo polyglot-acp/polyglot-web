@@ -3,16 +3,24 @@ import { remoteSessionKey } from "../c2c/remoteSessionState";
 import type {
   ApprovalOutcome,
   ApprovalResolvedPayload,
+  ComposerAttachment,
   HubEnvelope,
   HubNodeInfo,
   NodeInventoryPayload,
   NodePresencePayload,
+  NodeSkillsListResult,
   RemoteApprovalRequest,
+  RemoteCommandSummary,
   RemoteConfigOption,
   RemoteFileReadResult,
   RemoteSessionHeader,
   RemoteSessionSnapshot,
+  RemoteSkillSummary,
   SessionDeltaPayload,
+  ShellCompletionItem,
+  ShellCompletionResult,
+  ShellHighlightResult,
+  ShellHighlightSpan,
 } from "./types";
 
 export type HubSocketStatus =
@@ -61,8 +69,41 @@ export interface SendRemotePromptInput {
   nodeId: string;
   sessionId: string;
   prompt: string;
+  attachments?: ComposerAttachment[];
+  workflowModeName?: string;
   clientMessageId?: string;
   senderDeviceName?: string;
+}
+
+export interface RunRemoteShellInput {
+  nodeId: string;
+  sessionId: string;
+  command: string;
+  sharedWithAgent: boolean;
+  workspacePath?: string;
+}
+
+export interface RunRemoteShellResult {
+  exitCode?: number;
+}
+
+export interface HighlightRemoteShellInput {
+  nodeId: string;
+  command: string;
+  workspacePath?: string;
+}
+
+export interface CompleteRemoteShellInput {
+  nodeId: string;
+  command: string;
+  cursorOffset: number;
+  workspacePath?: string;
+}
+
+export interface ListNodeSkillsInput {
+  nodeId: string;
+  workspacePath?: string;
+  agentId?: string;
 }
 
 export interface DecideApprovalInput {
@@ -315,11 +356,102 @@ export class HubSocket {
       prompt: input.prompt,
       clientMessageId,
     };
+    if (input.attachments && input.attachments.length > 0) {
+      payload.attachments = input.attachments;
+    }
+    if (input.workflowModeName) {
+      payload.workflowModeName = input.workflowModeName;
+    }
     if (input.senderDeviceName) {
       payload.senderDeviceName = input.senderDeviceName;
     }
     this.sendEnvelope("prompt.send", payload, input.nodeId);
     return clientMessageId;
+  }
+
+  async runSessionShell(input: RunRemoteShellInput): Promise<RunRemoteShellResult> {
+    const payload: Record<string, unknown> = {
+      nodeId: input.nodeId,
+      sessionId: input.sessionId,
+      command: input.command,
+      sharedWithAgent: input.sharedWithAgent,
+    };
+    if (input.workspacePath) payload.workspacePath = input.workspacePath;
+
+    const ack = await this.sendRpc<{ ok?: boolean; exitCode?: number }>(
+      "session.shell",
+      payload,
+      input.nodeId,
+    );
+    return {
+      exitCode: typeof ack.exitCode === "number" ? ack.exitCode : undefined,
+    };
+  }
+
+  async highlightShell(input: HighlightRemoteShellInput): Promise<ShellHighlightResult> {
+    const payload: Record<string, unknown> = {
+      nodeId: input.nodeId,
+      command: input.command,
+    };
+    if (input.workspacePath) payload.workspacePath = input.workspacePath;
+
+    const ack = await this.sendRpc<{
+      ok?: boolean;
+      platform?: string;
+      shellName?: string;
+      spans?: ShellHighlightSpan[];
+    }>("shell.highlight", payload, input.nodeId);
+
+    return {
+      platform: typeof ack.platform === "string" ? ack.platform : undefined,
+      shellName: typeof ack.shellName === "string" ? ack.shellName : undefined,
+      spans: Array.isArray(ack.spans) ? ack.spans : [],
+    };
+  }
+
+  async completeShell(input: CompleteRemoteShellInput): Promise<ShellCompletionResult> {
+    const payload: Record<string, unknown> = {
+      nodeId: input.nodeId,
+      command: input.command,
+      cursorOffset: input.cursorOffset,
+    };
+    if (input.workspacePath) payload.workspacePath = input.workspacePath;
+
+    const ack = await this.sendRpc<{
+      ok?: boolean;
+      replaceStart?: number;
+      replaceEnd?: number;
+      prefix?: string;
+      commonPrefix?: string;
+      items?: ShellCompletionItem[];
+    }>("shell.complete", payload, input.nodeId);
+
+    return {
+      replaceStart: typeof ack.replaceStart === "number" ? ack.replaceStart : 0,
+      replaceEnd: typeof ack.replaceEnd === "number" ? ack.replaceEnd : input.cursorOffset,
+      prefix: typeof ack.prefix === "string" ? ack.prefix : "",
+      commonPrefix: typeof ack.commonPrefix === "string" ? ack.commonPrefix : "",
+      items: Array.isArray(ack.items) ? ack.items : [],
+    };
+  }
+
+  async listNodeSkills(input: ListNodeSkillsInput): Promise<NodeSkillsListResult> {
+    const payload: Record<string, unknown> = {
+      nodeId: input.nodeId,
+    };
+    if (input.workspacePath) payload.workspacePath = input.workspacePath;
+    if (input.agentId) payload.agentId = input.agentId;
+
+    const ack = await this.sendRpc<{
+      ok?: boolean;
+      skills?: RemoteSkillSummary[];
+      commands?: RemoteCommandSummary[];
+    }>("node.skills.list", payload, input.nodeId);
+
+    return {
+      skills: Array.isArray(ack.skills) ? ack.skills : [],
+      commands: Array.isArray(ack.commands) ? ack.commands : [],
+    };
   }
 
   cancelPrompt(nodeId: string, sessionId: string): void {

@@ -26,7 +26,9 @@ import {
 } from "./core/theme/presets";
 import { AerospaceAtmosphere } from "./core/ui/AerospaceAtmosphere";
 import { CommandPalette, type PaletteCommand } from "./core/ui/CommandPalette";
-import { Composer } from "./core/ui/Composer";
+import { Composer, type ComposerSubmitPayload } from "./core/ui/Composer";
+import type { UniversalCommandActionId } from "./core/ui/composerCatalog";
+import type { SessionReferenceOption } from "./core/ui/ComposerOverlays";
 import { ConnectGate } from "./core/ui/ConnectGate";
 import { ContextPanel } from "./core/ui/ContextPanel";
 import { CreateRemoteSessionModal } from "./core/ui/CreateRemoteSessionModal";
@@ -140,6 +142,7 @@ export function App() {
   const [contextResizing, setContextResizing] = useState(false);
 
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [quickOpenSignal, setQuickOpenSignal] = useState(0);
   const [createRemoteTarget, setCreateRemoteTarget] = useState<{
     nodeId: string;
     projectId?: string;
@@ -492,24 +495,153 @@ export function App() {
     cloudChat.stopDirectTurn();
   }
 
-  async function handleSubmitPrompt() {
-    const prompt = composerText.trim();
-    if (!prompt || !connection) return;
+  async function handleSubmitPrompt(payload?: ComposerSubmitPayload) {
+    const rawText = (payload?.text ?? composerText).trim();
+    const attachments = payload?.attachments ?? [];
+    const workflowModeName = payload?.workflowModeName;
+    if (!connection) return;
+    if (!rawText && attachments.length === 0 && !workflowModeName) return;
 
     if (c2c.activeRemoteRef) {
       if (c2c.isRemoteBusy) return;
       setComposerText("");
-      const sent = await c2c.sendRemotePrompt(prompt);
+      const sent = await c2c.sendRemotePrompt(rawText, {
+        attachments: attachments.length > 0 ? attachments : undefined,
+        workflowModeName,
+      });
       if (!sent) {
-        setComposerText(prompt);
+        setComposerText(rawText);
       }
       return;
     }
 
     if (cloudChat.streamingSessionId) return;
+    const prefixParts: string[] = [];
+    if (workflowModeName) prefixParts.push(`/${workflowModeName}`);
+    for (const att of attachments) {
+      if (att.kind === "session") {
+        prefixParts.push(`[Referenced Session: ${att.displayName}]`);
+      } else if (att.path || att.relativePath) {
+        prefixParts.push(`@${att.path || att.relativePath}`);
+      }
+    }
+    const cloudPrompt = [...prefixParts, rawText].filter(Boolean).join("\n\n").trim();
+    if (!cloudPrompt) return;
     setComposerText("");
-    await cloudChat.submitDirectTurn(prompt);
+    await cloudChat.submitDirectTurn(cloudPrompt);
   }
+
+  const availableMentionSessions = useMemo<SessionReferenceOption[]>(() => {
+    const list: SessionReferenceOption[] = [];
+    const curRemote = c2c.activeRemoteRef;
+    for (const node of nodes) {
+      const projMap = new Map((node.projects ?? []).map((p) => [p.id, p.displayName]));
+      for (const s of node.sessions ?? []) {
+        if (curRemote && curRemote.nodeId === node.nodeId && curRemote.sessionId === s.id) {
+          continue;
+        }
+        list.push({
+          id: s.id,
+          title: s.customTitle || s.title || s.id,
+          projectName: s.projectId ? projMap.get(s.projectId) : undefined,
+          workspacePath: s.workspacePath,
+          worktreeBranch: s.worktreeBranch ?? undefined,
+          agentId: s.agentId,
+          remoteNodeId: node.nodeId,
+          remoteNodeName: node.name || node.nodeId,
+        });
+      }
+    }
+    for (const s of cloudChat.sessions) {
+      if (!curRemote && activeSession?.id === s.id) continue;
+      list.push({
+        id: s.id,
+        title: s.title || s.id,
+        projectName: "Cloud",
+        agentId: s.providerId,
+      });
+    }
+    return list;
+  }, [activeSession?.id, c2c.activeRemoteRef, cloudChat.sessions, nodes]);
+
+  const handleExportTranscript = useCallback(() => {
+    const remote = c2c.activeRemoteSession;
+    const cloud = activeSession;
+    const title = remote
+      ? remote.header.customTitle || remote.header.title || remote.sessionId
+      : cloud?.title || "polyglot-transcript";
+    const entries = remote ? remote.entries : cloud?.entries ?? [];
+    const mdLines: string[] = [`# ${title}`, ""];
+    for (const entry of entries) {
+      if (entry.type === "user_prompt") {
+        mdLines.push("## User", "", entry.text, "");
+      } else if (entry.type === "assistant_message") {
+        mdLines.push(
+          `## Assistant (${entry.modelLabel || entry.agentId || "agent"})`,
+          "",
+          entry.text,
+          "",
+        );
+      } else if (entry.type === "local_shell") {
+        mdLines.push(
+          `### Shell: \`${entry.command}\``,
+          "",
+          "```text",
+          [entry.stdout, entry.stderr].filter(Boolean).join("\n"),
+          "```",
+          "",
+        );
+      }
+    }
+    const blob = new Blob([mdLines.join("\n")], { type: "text/markdown;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    const safeName =
+      title.replace(/[^a-zA-Z0-9\u4e00-\u9fa5_-]+/g, "-").slice(0, 60) || "transcript";
+    a.href = url;
+    a.download = `${safeName}.md`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }, [activeSession, c2c.activeRemoteSession]);
+
+  const handleUniversalCommand = useCallback(
+    (actionId: UniversalCommandActionId) => {
+      switch (actionId) {
+        case "new":
+          handleNewSession();
+          break;
+        case "usage":
+          setContextOpen(true);
+          break;
+        case "preview":
+          setQuickOpenSignal((v) => v + 1);
+          break;
+        case "theme":
+          setThemeMode(resolvedTheme === "dark" ? "light" : "dark");
+          break;
+        case "export":
+          handleExportTranscript();
+          break;
+      }
+    },
+    [handleExportTranscript, handleNewSession, resolvedTheme],
+  );
+
+  const remoteShellTargetLabel = useMemo(() => {
+    if (!c2c.activeRemoteSession) return null;
+    const nodeName = c2c.activeRemoteNode?.name || c2c.activeRemoteSession.nodeId;
+    const platform = c2c.remoteShellInfo?.platform || c2c.activeRemoteNode?.platform;
+    const shell = c2c.remoteShellInfo?.shellName;
+    return [platform, shell, nodeName].filter(Boolean).join(" · ");
+  }, [
+    c2c.activeRemoteNode?.name,
+    c2c.activeRemoteNode?.platform,
+    c2c.activeRemoteSession,
+    c2c.remoteShellInfo?.platform,
+    c2c.remoteShellInfo?.shellName,
+  ]);
 
   const selectRemoteSession = c2c.selectRemoteSession;
   const paletteCommands = useMemo<PaletteCommand[]>(() => {
@@ -790,6 +922,7 @@ export function App() {
                       demoMode={connection.demoMode}
                       decidingApprovalIds={c2c.decidingApprovalIds}
                       messages={messages}
+                      quickOpenSignal={quickOpenSignal}
                       onDecideApproval={c2c.decideApproval}
                       onOpenFile={(path, line) => void c2c.openRemoteFile(path, line)}
                       imageResolver={c2c.remoteImageResolver}
@@ -812,7 +945,7 @@ export function App() {
                   <Composer
                     value={composerText}
                     onChange={setComposerText}
-                    onSubmit={() => void handleSubmitPrompt()}
+                    onSubmit={(payload) => void handleSubmitPrompt(payload)}
                     onStop={handleStop}
                     busy={c2c.isRemoteBusy}
                     providerId={providerId}
@@ -823,6 +956,9 @@ export function App() {
                     onSelectModel={setModel}
                     onSelectMode={setModePreference}
                     onToggleGoogleSearch={() => setEnableGoogleSearch((v) => !v)}
+                    availableSessions={availableMentionSessions}
+                    onUniversalCommand={handleUniversalCommand}
+                    locale={locale}
                     remoteContext={{
                       nodeName: c2c.activeRemoteNode?.name || c2c.activeRemoteSession.nodeId,
                       agentId: c2c.activeRemoteSession.header.agentId,
@@ -831,9 +967,18 @@ export function App() {
                       configOptions: c2c.activeRemoteSession.configOptions,
                       updatingConfigId: c2c.updatingConfigId,
                       switchingProvider: c2c.switchingProvider,
+                      runningShell: c2c.runningRemoteShell,
+                      shellTargetLabel: remoteShellTargetLabel,
+                      skills: c2c.remoteSkillsCatalog.skills,
+                      commands: c2c.remoteSkillsCatalog.commands,
                       onSetConfig: (configId, val) => void c2c.setRemoteConfig(configId, val),
                       onSwitchProvider: (targetAgentId) =>
                         void c2c.switchRemoteProvider(targetAgentId),
+                      onRunShellCommand: (cmd, shared) => c2c.runRemoteShell(cmd, shared),
+                      onHighlightShell: c2c.highlightRemoteShell,
+                      onCompleteShell: c2c.completeRemoteShell,
+                      onSearchWorkspaceFiles: c2c.searchRemoteWorkspaceFiles,
+                      onPreviewFile: (path) => void c2c.openRemoteFile(path),
                     }}
                     textareaRef={composerRef}
                     messages={messages}
@@ -874,7 +1019,7 @@ export function App() {
                   <Composer
                     value={composerText}
                     onChange={setComposerText}
-                    onSubmit={() => void handleSubmitPrompt()}
+                    onSubmit={(payload) => void handleSubmitPrompt(payload)}
                     onStop={handleStop}
                     busy={cloudChat.streamingSessionId !== null}
                     providerId={activeSession.providerId}
@@ -885,6 +1030,9 @@ export function App() {
                     onSelectModel={setModel}
                     onSelectMode={setModePreference}
                     onToggleGoogleSearch={() => setEnableGoogleSearch((v) => !v)}
+                    availableSessions={availableMentionSessions}
+                    onUniversalCommand={handleUniversalCommand}
+                    locale={locale}
                     lockSessionConfig
                     textareaRef={composerRef}
                     messages={messages}
@@ -904,7 +1052,7 @@ export function App() {
                     heroMode
                     value={composerText}
                     onChange={setComposerText}
-                    onSubmit={() => void handleSubmitPrompt()}
+                    onSubmit={(payload) => void handleSubmitPrompt(payload)}
                     onStop={handleStop}
                     busy={cloudChat.streamingSessionId !== null}
                     providerId={providerId}
@@ -915,6 +1063,9 @@ export function App() {
                     onSelectModel={setModel}
                     onSelectMode={setModePreference}
                     onToggleGoogleSearch={() => setEnableGoogleSearch((v) => !v)}
+                    availableSessions={availableMentionSessions}
+                    onUniversalCommand={handleUniversalCommand}
+                    locale={locale}
                     textareaRef={composerRef}
                     messages={messages}
                   />

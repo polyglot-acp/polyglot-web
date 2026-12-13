@@ -2,10 +2,15 @@ import type {
   HealthResponse,
   HubNodeInfo,
   MeResponse,
+  NodeSkillsListResult,
   RemoteConfigOption,
   RemoteFileReadResult,
   RemoteSessionHeader,
   RemoteSessionState,
+  ShellCompletionItem,
+  ShellCompletionResult,
+  ShellHighlightResult,
+  ShellHighlightSpan,
 } from "../api/types";
 
 export function buildDemoConfigOptions(agentId = "codex"): RemoteConfigOption[] {
@@ -497,5 +502,159 @@ export function buildDemoRemoteSessionState(
       lastTurnUsage: { inputTokens: 820, outputTokens: 194, totalTokens: 1014 },
     },
     loading: false,
+  };
+}
+
+export function buildDemoNodeSkillsList(): NodeSkillsListResult {
+  return {
+    commands: [
+      {
+        name: "goal",
+        description: "Run an autonomous goal loop until verified complete",
+        inputHint: "<goal description>",
+      },
+      {
+        name: "plan",
+        description: "Draft a step-by-step plan before editing files",
+        inputHint: "<task>",
+      },
+      {
+        name: "review",
+        description: "Review uncommitted changes or a PR diff",
+      },
+      {
+        name: "compact",
+        description: "Compact conversation context to save tokens",
+      },
+      {
+        name: "status",
+        description: "Show active session status and workspace info",
+      },
+    ],
+    skills: [
+      {
+        slug: "flutter-build-responsive-layout",
+        name: "Flutter Responsive Layout",
+        description: "Build adaptive mobile, tablet, and desktop layouts with LayoutBuilder",
+        sourceId: "hub",
+        argumentHint: "<screen>",
+        tags: ["flutter", "ui"],
+      },
+      {
+        slug: "go-test-triage",
+        name: "Go Test Triage",
+        description: "Isolate flaky Go tests and verify race-detector cleanliness",
+        sourceId: "workspace",
+        argumentHint: "<pkg>",
+        tags: ["go", "testing"],
+      },
+      {
+        slug: "a11y-debugging",
+        name: "Accessibility Audit",
+        description: "Audit ARIA semantics, keyboard navigation, and contrast ratios",
+        sourceId: "antigravity",
+        tags: ["a11y", "web"],
+      },
+    ],
+  };
+}
+
+export function buildDemoShellHighlight(command: string): ShellHighlightResult {
+  const spans: ShellHighlightSpan[] = [];
+  const trimmed = command.trimStart();
+  if (!trimmed) {
+    return { platform: "windows", shellName: "pwsh", spans };
+  }
+  const leadOffset = command.length - trimmed.length;
+  const knownCmds = new Set([
+    "git",
+    "go",
+    "npm",
+    "pnpm",
+    "flutter",
+    "dart",
+    "ls",
+    "dir",
+    "cat",
+    "rg",
+    "cd",
+    "pwd",
+    "echo",
+    "cargo",
+    "python",
+  ]);
+  const tokenRe = /"[^"]*"|'[^']*'|[^\s]+/g;
+  let match: RegExpExecArray | null;
+  let idx = 0;
+  while ((match = tokenRe.exec(command)) !== null) {
+    const token = match[0];
+    const start = match.index;
+    const end = start + token.length;
+    if (start === leadOffset || idx === 0) {
+      spans.push({
+        start,
+        end,
+        fg: knownCmds.has(token.toLowerCase()) ? "green" : "red",
+        bold: true,
+      });
+    } else if (token.startsWith('"') || token.startsWith("'")) {
+      spans.push({ start, end, fg: "yellow" });
+    } else if (token.startsWith("-")) {
+      spans.push({ start, end, fg: "cyan" });
+    } else if (token === "|" || token === "&&" || token === ";" || token === ">") {
+      spans.push({ start, end, fg: "magenta", bold: true });
+    } else if (token.includes("/") || token.includes("\\") || token.includes(".")) {
+      spans.push({ start, end, fg: "blue", underline: true });
+    }
+    idx += 1;
+  }
+  return { platform: "windows", shellName: "pwsh", spans };
+}
+
+export function buildDemoShellComplete(
+  command: string,
+  cursorOffset: number,
+): ShellCompletionResult {
+  const safeCursor = Math.max(0, Math.min(cursorOffset, command.length));
+  const before = command.slice(0, safeCursor);
+  const lastSpace = before.lastIndexOf(" ");
+  const replaceStart = lastSpace + 1;
+  const prefix = before.slice(replaceStart);
+  const isFirstToken = lastSpace === -1;
+
+  const catalog: ShellCompletionItem[] = isFirstToken
+    ? [
+        { value: "git", label: "git", kind: "command", detail: "Distributed VCS", appendSpaceOnComplete: true },
+        { value: "go", label: "go", kind: "command", detail: "Go toolchain", appendSpaceOnComplete: true },
+        { value: "npm", label: "npm", kind: "command", detail: "Node package runner", appendSpaceOnComplete: true },
+        { value: "flutter", label: "flutter", kind: "command", detail: "Flutter CLI", appendSpaceOnComplete: true },
+        { value: "gs", label: "gs", kind: "alias", detail: "git status -sb", appendSpaceOnComplete: true },
+        { value: "cat", label: "cat", kind: "command", detail: "Inspect file", appendSpaceOnComplete: true },
+      ]
+    : before.trimStart().startsWith("git ")
+      ? [
+          { value: "status", label: "status", kind: "command", detail: "Working tree status", appendSpaceOnComplete: true },
+          { value: "diff", label: "diff", kind: "command", detail: "Show changes", appendSpaceOnComplete: true },
+          { value: "main", label: "main", kind: "branch", detail: "Default branch", appendSpaceOnComplete: true },
+          { value: "internal/auth/ws_tickets.go", label: "internal/auth/ws_tickets.go", kind: "file", appendSpaceOnComplete: true },
+        ]
+      : [
+          { value: "internal/", label: "internal/", kind: "directory", appendSpaceOnComplete: false },
+          { value: "internal/auth/ws_tickets.go", label: "internal/auth/ws_tickets.go", kind: "file", appendSpaceOnComplete: true },
+          { value: "internal/hub/hub.go", label: "internal/hub/hub.go", kind: "file", appendSpaceOnComplete: true },
+          { value: "docs/ws-ticket-flow.svg", label: "docs/ws-ticket-flow.svg", kind: "file", appendSpaceOnComplete: true },
+          { value: "README.md", label: "README.md", kind: "file", appendSpaceOnComplete: true },
+        ];
+
+  const q = prefix.toLowerCase();
+  const items = catalog.filter(
+    (c) => !q || c.label.toLowerCase().includes(q) || c.value.toLowerCase().includes(q),
+  );
+  return {
+    replaceStart,
+    replaceEnd: safeCursor,
+    prefix,
+    commonPrefix: items.length === 1 ? items[0].value : prefix,
+    items,
   };
 }
