@@ -32,6 +32,35 @@ describe("MarkdownView local file link & inline path interception", () => {
     });
     expect(parseInlineCodeFilePath("session.delta")).toBeNull();
     expect(parseInlineCodeFilePath("/v1/ws")).toBeNull();
+
+    // Literal percent-encoded directory segments (e.g. Grok CLI session folders)
+    // must NOT be decoded into invalid nested Windows drive paths.
+    const grokPath =
+      "C:\\Users\\dev\\.grok\\sessions\\C%3A%5CUsers%5Cdev%5CCode\\01a26834\\images\\portrait.jpg";
+    expect(parseInlineCodeFilePath(grokPath)).toEqual({
+      path: grokPath,
+      line: undefined,
+    });
+    expect(parseLocalFileHref(grokPath)).toEqual({
+      path: grokPath,
+      line: undefined,
+    });
+    expect(
+      parseLocalFileHref(
+        "file:///C:/Users/dev/.grok/sessions/C%3A%5CUsers%5Cdev%5CCode/01a26834/images/portrait.jpg",
+      ),
+    ).toEqual({
+      path: "C:/Users/dev/.grok/sessions/C%3A%5CUsers%5Cdev%5CCode/01a26834/images/portrait.jpg",
+      line: undefined,
+    });
+    expect(parseLocalFileHref("file:///C%3A/Users/dev/My%20Guide.md")).toEqual({
+      path: "C:/Users/dev/My Guide.md",
+      line: undefined,
+    });
+    expect(parseLocalFileHref("docs/My%20Guide.md")).toEqual({
+      path: "docs/My Guide.md",
+      line: undefined,
+    });
   });
 
   it("opens relative Markdown links, inline code paths, and local images via onOpenFile without navigating away", () => {

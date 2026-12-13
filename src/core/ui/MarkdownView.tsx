@@ -5,6 +5,7 @@ import { Marked } from "marked";
 const EXTERNAL_SCHEME_RE = /^(?:https?:|mailto:|tel:|data:|blob:)/i;
 const WINDOWS_DRIVE_RE = /^[A-Za-z]:[\\/]/;
 const FILE_PATH_EXT_RE = /\.[A-Za-z0-9]{1,10}$/;
+const ENCODED_PATH_SEPARATOR_RE = /%(?:2f|3a|5c)/i;
 
 function escapeHtml(raw: string): string {
   return raw
@@ -32,7 +33,10 @@ export interface ParsedLocalFileRef {
  * `file://` prefixes and extracting `#L12` or `:12` line targets). Returns
  * `null` for external web URLs, mailto links, or in-page `#anchors`.
  */
-export function parseLocalFileHref(rawHref?: string | null): ParsedLocalFileRef | null {
+export function parseLocalFileHref(
+  rawHref?: string | null,
+  options?: { literalPath?: boolean },
+): ParsedLocalFileRef | null {
   const trimmed = (rawHref ?? "").trim();
   if (!trimmed || trimmed.startsWith("#") || EXTERNAL_SCHEME_RE.test(trimmed)) {
     return null;
@@ -43,9 +47,12 @@ export function parseLocalFileHref(rawHref?: string | null): ParsedLocalFileRef 
 
   // Strip `file://` scheme (e.g. `file:///C:/Users/.../a.md#L10-L20` or `file:///tmp/a.go`)
   if (/^file:\/\//i.test(candidate)) {
-    candidate = candidate.replace(/^file:\/\//i, "");
-    if (/^\/[A-Za-z]:[\\/]/.test(candidate)) {
+    candidate = candidate.replace(/^file:\/\/(?:localhost)?/i, "");
+    if (/^\/[A-Za-z](?::|%3A)[\\/]/i.test(candidate)) {
       candidate = candidate.slice(1);
+    }
+    if (/^[A-Za-z]%3A[\\/]/i.test(candidate)) {
+      candidate = `${candidate[0]}:${candidate.slice(4)}`;
     }
   } else if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(candidate) && !WINDOWS_DRIVE_RE.test(candidate)) {
     // Unknown non-file URI scheme (e.g. `javascript:`, `vscode:`, `conversation://`)
@@ -69,7 +76,16 @@ export function parseLocalFileHref(rawHref?: string | null): ParsedLocalFileRef 
     candidate = candidate.slice(0, qIdx);
   }
 
-  candidate = safeDecode(candidate).trim();
+  // Only percent-decode paths that do not contain literal encoded path
+  // separators (`%3A`, `%5C`, `%2F`) inside path segments. Literal OS paths
+  // (e.g. Grok CLI's `C:\Users\...\.grok\sessions\C%3A%5CUsers%5C...\images\foo.jpg`)
+  // must keep their exact percent-encoded directory names intact.
+  const bodyAfterDrive = candidate.replace(/^[A-Za-z]:[\\/]/, "");
+  const shouldDecode =
+    !options?.literalPath &&
+    candidate.includes("%") &&
+    !ENCODED_PATH_SEPARATOR_RE.test(bodyAfterDrive);
+  candidate = (shouldDecode ? safeDecode(candidate) : candidate).trim();
   if (!candidate) return null;
 
   // Extract trailing `:line` (preserving Windows drive prefix like `C:\...`)
@@ -109,7 +125,7 @@ export function parseInlineCodeFilePath(rawText: string): ParsedLocalFileRef | n
     return null;
   }
 
-  const parsed = parseLocalFileHref(trimmed);
+  const parsed = parseLocalFileHref(trimmed, { literalPath: true });
   if (!parsed) return null;
   if (!FILE_PATH_EXT_RE.test(parsed.path)) return null;
   return parsed;
