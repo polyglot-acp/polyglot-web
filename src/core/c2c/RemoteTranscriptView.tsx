@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { FileSearch, GitBranch, Monitor, ShieldAlert, Sparkles } from "lucide-react";
+import { FileSearch, GitBranch, ShieldAlert } from "lucide-react";
 
 import type { HubSocketStatus } from "../api/hubSocket";
 import type {
@@ -249,12 +249,14 @@ export function RemoteTranscriptView({
   const nodeName = node?.name || session.nodeId;
   const workspaceLabel = header.worktreeBranch || pathBasename(header.workspacePath);
   const status = header.status || "idle";
-  const statusPillClass =
+  const statusDotClass =
     status === "running" || status === "connecting"
-      ? "accent"
-      : status === "needs_permission" || status === "needsPermission" || status === "error"
-        ? "danger"
-        : "ok";
+      ? "accent pulse"
+      : status === "needs_permission" || status === "needsPermission"
+        ? "warn pulse"
+        : status === "error"
+          ? "danger"
+          : "ok";
 
   function handleQuickOpenSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -273,43 +275,20 @@ export function RemoteTranscriptView({
 
   return (
     <>
-      <div className="remote-telemetry-bar">
-        <span className="pill mono">
-          <Monitor size={11} />
-          {nodeName}
-        </span>
-        {workspaceLabel && (
-          <span className="pill mono" title={header.workspacePath}>
-            <GitBranch size={11} />
-            {workspaceLabel}
-          </span>
-        )}
-        {header.agentId && <span className="pill mono">{header.agentId}</span>}
-        {(header.currentModelLabel || header.currentModelId) && (
-          <span className="pill mono">{header.currentModelLabel ?? header.currentModelId}</span>
-        )}
-        {header.currentThoughtLevelLabel && (
-          <span className="pill mono" title={messages.reasoningEffortLabel}>
-            <Sparkles size={10} />
-            {header.currentThoughtLevelLabel}
-          </span>
-        )}
-        <span className={`pill mono ${statusPillClass}`}>{status}</span>
-        <span className="remote-telemetry-right">
-          {onOpenFile && (
-            <button
-              type="button"
-              className={`telemetry-action-btn ${quickOpenVisible ? "active" : ""}`}
-              title={messages.previewFile}
-              aria-label={messages.previewFile}
-              onClick={() => setQuickOpenVisible((v) => !v)}
-            >
-              <FileSearch size={12} />
-              <span>{messages.previewFile}</span>
-            </button>
+      <div className="remote-status-strip">
+        <div className="remote-status-left">
+          <span className={`status-dot ${statusDotClass}`} />
+          <span className="remote-status-node">{nodeName}</span>
+          {workspaceLabel && (
+            <>
+              <span className="remote-status-sep">·</span>
+              <span className="remote-status-ws" title={header.workspacePath}>
+                <GitBranch size={10.5} />
+                <span>{workspaceLabel}</span>
+              </span>
+            </>
           )}
-          <span>seq #{session.seq}</span>
-          <span>·</span>
+          <span className="remote-status-sep">·</span>
           <span className={`ws-link-label ${demoMode || wsStatus === "connected" ? "ok" : ""}`}>
             {demoMode
               ? messages.demoModeBadge
@@ -319,7 +298,22 @@ export function RemoteTranscriptView({
                   ? messages.wsReconnecting
                   : messages.wsOffline}
           </span>
-        </span>
+          <span className="remote-status-sep">·</span>
+          <span className="remote-status-seq">#{session.seq}</span>
+        </div>
+
+        {onOpenFile && (
+          <button
+            type="button"
+            className={`telemetry-action-btn ${quickOpenVisible ? "active" : ""}`}
+            title={messages.previewFile}
+            aria-label={messages.previewFile}
+            onClick={() => setQuickOpenVisible((v) => !v)}
+          >
+            <FileSearch size={12} />
+            <span>{messages.previewFile}</span>
+          </button>
+        )}
       </div>
 
       {quickOpenVisible && onOpenFile && (

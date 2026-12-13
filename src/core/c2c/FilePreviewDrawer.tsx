@@ -85,7 +85,31 @@ export function FilePreviewDrawer({
 }: FilePreviewDrawerProps) {
   const [copied, setCopied] = useState(false);
   const [tab, setTab] = useState<PreviewTab>("raw");
+  const [drawerWidth, setDrawerWidth] = useState<number>(660);
+  const [resizing, setResizing] = useState(false);
   const highlightRowRef = useRef<HTMLDivElement | null>(null);
+
+  function handleDrawerResizeStart(e: React.PointerEvent<HTMLDivElement>) {
+    e.preventDefault();
+    const startX = e.clientX;
+    const startW = drawerWidth;
+    setResizing(true);
+    document.body.classList.add("col-resizing");
+
+    function onMove(ev: PointerEvent) {
+      const maxW = Math.max(420, Math.floor(window.innerWidth * 0.9));
+      const next = Math.min(maxW, Math.max(380, startW + (startX - ev.clientX)));
+      setDrawerWidth(next);
+    }
+    function onUp() {
+      setResizing(false);
+      document.body.classList.remove("col-resizing");
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+    }
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+  }
 
   const isMarkdown = useMemo(
     () => (file ? isMarkdownFile(file.resolvedPath || file.path, file.mimeType) : false),
@@ -168,7 +192,19 @@ export function FilePreviewDrawer({
   return (
     <div className="file-preview-layer" role="dialog" aria-label={displayName}>
       <div className="file-preview-backdrop" onClick={onClose} />
-      <aside className="file-preview-drawer">
+      <aside
+        className={`file-preview-drawer ${resizing ? "resizing" : ""}`}
+        style={{ width: `min(${drawerWidth}px, 94vw)` }}
+      >
+        <div
+          className="panel-resizer left"
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Resize file preview"
+          title="Drag to resize · Double-click to reset"
+          onPointerDown={handleDrawerResizeStart}
+          onDoubleClick={() => setDrawerWidth(660)}
+        />
         <div className="file-preview-header">
           <div className="file-preview-title-block">
             <div className="file-preview-title-row">

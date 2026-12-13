@@ -98,8 +98,21 @@ export function resolveTheme(mode: ThemeMode): ResolvedTheme {
 export function applyThemeToDocument(mode: ThemeMode, accent: AccentId): ResolvedTheme {
   const resolved = resolveTheme(mode);
   if (typeof document !== "undefined") {
-    document.documentElement.dataset.theme = resolved;
-    document.documentElement.dataset.accent = accent;
+    const root = document.documentElement;
+    const themeChanged = Boolean(root.dataset.theme && root.dataset.theme !== resolved);
+    if (themeChanged) {
+      root.classList.add("theme-switching");
+    }
+    root.dataset.theme = resolved;
+    root.dataset.accent = accent;
+    root.style.colorScheme = resolved;
+    if (themeChanged && typeof window !== "undefined") {
+      // Flush styles once without transitions so buttons & surfaces flip in unison.
+      void root.offsetHeight;
+      window.requestAnimationFrame(() => {
+        root.classList.remove("theme-switching");
+      });
+    }
   }
   return resolved;
 }

@@ -4,6 +4,7 @@
  * ============================================================================ */
 
 :root {
+  color-scheme: dark;
   --font-display: "Newsreader", "PingFang SC", "Microsoft YaHei UI", "Noto Sans CJK SC", Georgia, serif;
   --font-ui: "Inter", "PingFang SC", "Microsoft YaHei UI", "Noto Sans CJK SC", -apple-system, BlinkMacSystemFont, sans-serif;
   --font-mono: "JetBrains Mono", "Cascadia Code", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
@@ -40,10 +41,19 @@
   --accent-on-primary: #fffdf8;
   --status-ok: #22c55e;
   --status-ok-subtle: #11281b;
+  --status-warn: #d9a45b;
   --status-danger: #ef4444;
   --status-danger-subtle: rgba(239, 68, 68, 0.14);
-  --surface-glass: rgba(17, 21, 32, 0.88);
-  --surface-popover: rgba(21, 26, 39, 0.96);
+  --lunar-lit: #ede9df;
+  --lunar-track: #8c95a8;
+  --brand-antigravity: #f05a28;
+  --brand-codex: #10a37f;
+  --brand-grok: #e6e8ee;
+  --brand-claude: #d97757;
+  --brand-gemini: #4b8bf5;
+  --brand-custom: #a3abb9;
+  --surface-glass: rgba(11, 13, 20, 0.84);
+  --surface-popover: rgba(20, 25, 38, 0.97);
   --accent-ring: color-mix(in srgb, var(--accent-primary) 28%, transparent);
   --bg-hero-glow: radial-gradient(64% 48% at 50% 18%, color-mix(in srgb, var(--accent-primary) 9%, transparent) 0%, transparent 72%);
   --shadow-elevated: 0 12px 32px -12px rgba(0, 0, 0, 0.58), 0 2px 6px rgba(0, 0, 0, 0.3), inset 0 1px 0 rgba(255, 255, 255, 0.03);
@@ -53,6 +63,7 @@
 
 /* Light ("Flight Manual") */
 :root[data-theme="light"] {
+  color-scheme: light;
   --bg-canvas: #f8f5ee;
   --bg-subtle: #efece3;
   --bg-elevated: #fffdf9;
@@ -69,10 +80,19 @@
   --accent-on-primary: #fffdf9;
   --status-ok: #16803c;
   --status-ok-subtle: #e2f5e9;
+  --status-warn: #b57e28;
   --status-danger: #dc2626;
   --status-danger-subtle: rgba(220, 38, 38, 0.1);
-  --surface-glass: rgba(248, 245, 238, 0.88);
-  --surface-popover: rgba(255, 253, 249, 0.97);
+  --lunar-lit: #4e5668;
+  --lunar-track: #8a867c;
+  --brand-antigravity: #df4619;
+  --brand-codex: #0e8a6c;
+  --brand-grok: #1b1d24;
+  --brand-claude: #c45d3e;
+  --brand-gemini: #1b56c4;
+  --brand-custom: #555963;
+  --surface-glass: rgba(248, 245, 238, 0.86);
+  --surface-popover: rgba(255, 253, 249, 0.98);
   --accent-ring: color-mix(in srgb, var(--accent-primary) 22%, transparent);
   --bg-hero-glow: radial-gradient(64% 48% at 50% 18%, color-mix(in srgb, var(--accent-primary) 7%, transparent) 0%, transparent 72%);
   --shadow-elevated: 0 10px 28px -12px rgba(24, 27, 34, 0.14), 0 2px 6px rgba(24, 27, 34, 0.06);

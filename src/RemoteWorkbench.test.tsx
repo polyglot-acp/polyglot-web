@@ -592,15 +592,30 @@ describe("C2C Desktop WebSocket Remote Workbench", () => {
     render(<App />);
     fireEvent.click(screen.getByRole("button", { name: /本地预览模式/ }));
 
-    // Expand demo Home Desktop (C2C) node
+    // Expand demo Home Desktop (C2C) node and select project-grouped session
     fireEvent.click(screen.getByRole("button", { name: /^Home Desktop \(C2C\)/ }));
-    fireEvent.click(screen.getByRole("button", { name: /polyglot-server/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Verify Hub WS ticket auth/ }));
 
     // Simulated snapshot & approval card render immediately
     expect(
       await screen.findByText(/Run Hub WebSocket ticket unit tests/),
     ).toBeInTheDocument();
     expect(screen.getByText("Run git status & diff summary")).toBeInTheDocument();
+
+    // Verify Fast mode is folded inside Reasoning Effort popover (never a bare "Off" pill on toolbar)
+    expect(screen.queryByRole("combobox", { name: /Fast mode/i })).toBeNull();
+    fireEvent.click(screen.getByRole("combobox", { name: "推理强度" }));
+    expect(screen.getByText("Fast mode")).toBeInTheDocument();
+    fireEvent.keyDown(document, { key: "Escape" });
+
+    // Verify Collaboration is folded inside Mode popover (never a bare "Default" pill on toolbar)
+    expect(screen.queryByRole("combobox", { name: /Collaboration/i })).toBeNull();
+    fireEvent.click(screen.getByRole("combobox", { name: "权限模式" }));
+    expect(screen.getByText("Collaboration")).toBeInTheDocument();
+    fireEvent.keyDown(document, { key: "Escape" });
+
+    // Verify Sidebar drag-to-resize separator is mounted
+    expect(screen.getByRole("separator", { name: "Resize sidebar" })).toBeInTheDocument();
 
     // Resolve demo approval card
     fireEvent.click(screen.getByRole("button", { name: "Allow Once" }));
@@ -740,6 +755,27 @@ describe("C2C Desktop WebSocket Remote Workbench", () => {
                 { value: "low", name: "Low" },
                 { value: "medium", name: "Medium" },
                 { value: "high", name: "High" },
+              ],
+            },
+            {
+              // Duplicate thought alias must be deduplicated cleanly (never renders two Effort triggers)
+              id: "thought_level",
+              name: "Thought Level",
+              category: "thought_level",
+              currentValue: "medium",
+              options: [
+                { value: "low", name: "Low" },
+                { value: "high", name: "High" },
+              ],
+            },
+            {
+              id: "speed",
+              name: "Fast mode",
+              category: "speed",
+              currentValue: "off",
+              options: [
+                { value: "off", name: "Off" },
+                { value: "fast", name: "Fast" },
               ],
             },
           ],

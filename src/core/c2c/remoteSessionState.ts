@@ -242,43 +242,152 @@ export function normalizeConfigOptions(raw: unknown): RemoteConfigOption[] {
   return result;
 }
 
-export function classifyConfigOptionSlot(
-  opt: RemoteConfigOption,
-): "model" | "thought" | "mode" | "other" {
-  const cat = (opt.category ?? "").toLowerCase();
-  const id = opt.id.toLowerCase();
-  if (cat === "model" || id === "model" || id.includes("model")) return "model";
+export type ConfigOptionSlot =
+  | "model"
+  | "thought"
+  | "speed"
+  | "mode"
+  | "collaboration"
+  | "other";
+
+const EFFORT_RANK: Record<string, number> = {
+  off: 0,
+  none: 0,
+  disabled: 0,
+  "0": 0,
+  minimal: 1,
+  min: 1,
+  low: 2,
+  fast: 2,
+  light: 2,
+  medium: 3,
+  med: 3,
+  moderate: 3,
+  balanced: 3,
+  default: 3,
+  normal: 3,
+  high: 4,
+  deep: 4,
+  thorough: 4,
+  xhigh: 5,
+  extra_high: 5,
+  max: 5,
+  maximum: 5,
+};
+
+function effortRank(raw: string): number | null {
+  const key = raw.trim().toLowerCase().replace(/[\s-]+/g, "_");
+  return key in EFFORT_RANK ? EFFORT_RANK[key] : null;
+}
+
+/**
+ * Exact 1:1 mirror of Desktop `AgentAdapter.findOptionForSlot` so secondary
+ * ACP options (`speed`, `collaboration_mode`, duplicate thought aliases) never
+ * explode the Composer toolbar with duplicate or unlabeled pills.
+ */
+export function classifyConfigOptionSlot(opt: RemoteConfigOption): ConfigOptionSlot {
+  const cat = (opt.category ?? "").toLowerCase().trim();
+  const id = opt.id.toLowerCase().trim();
+  if (cat === "model" || id === "model") return "model";
   if (
     cat === "thought_level" ||
     id === "thought_level" ||
     id === "reasoning_effort" ||
-    id === "reasoning" ||
-    id === "effort" ||
-    id.includes("thought") ||
-    id.includes("reasoning")
+    id === "thinking_level"
   ) {
     return "thought";
   }
-  if (cat === "mode" || id === "mode" || id.includes("mode")) return "mode";
+  if (cat === "speed" || id === "fast-mode" || id === "fast_mode" || id === "speed") {
+    return "speed";
+  }
+  if (cat === "mode" || id === "mode") return "mode";
+  if (
+    cat === "collaboration_mode" ||
+    cat === "_collaboration_mode" ||
+    id === "collaboration_mode"
+  ) {
+    return "collaboration";
+  }
   return "other";
+}
+
+export interface ResolvedRemoteConfigSlots {
+  model: RemoteConfigOption | null;
+  thought: RemoteConfigOption | null;
+  speed: RemoteConfigOption | null;
+  mode: RemoteConfigOption | null;
+  collaboration: RemoteConfigOption | null;
+  extras: RemoteConfigOption[];
+}
+
+function sortThoughtChoicesAscending(opt: RemoteConfigOption): RemoteConfigOption {
+  if (opt.options.length < 2) return opt;
+  const ranks = opt.options.map((c) => effortRank(c.value) ?? effortRank(c.name));
+  if (ranks.some((r) => r === null)) return opt;
+  const sorted = opt.options
+    .map((choice, idx) => ({ choice, rank: ranks[idx]! }))
+    .sort((a, b) => a.rank - b.rank)
+    .map((entry) => entry.choice);
+  return { ...opt, options: sorted };
+}
+
+/**
+ * Deduplicates and partitions raw ACP `configOptions` into Desktop's exact
+ * Composer slots (at most one `model`, one `thought`, one `mode` on the primary
+ * single-row bar, with `speed` folded into Thought and `collaboration` folded
+ * into Mode).
+ */
+export function resolveRemoteConfigSlots(
+  configOptions: RemoteConfigOption[],
+): ResolvedRemoteConfigSlots {
+  let model: RemoteConfigOption | null = null;
+  let thought: RemoteConfigOption | null = null;
+  let speed: RemoteConfigOption | null = null;
+  let mode: RemoteConfigOption | null = null;
+  let collaboration: RemoteConfigOption | null = null;
+  const extras: RemoteConfigOption[] = [];
+
+  for (const opt of configOptions) {
+    if (opt.options.length === 0) continue;
+    const slot = classifyConfigOptionSlot(opt);
+    if (slot === "model") {
+      if (!model) model = opt;
+    } else if (slot === "thought") {
+      if (!thought) thought = sortThoughtChoicesAscending(opt);
+    } else if (slot === "speed") {
+      if (!speed) speed = opt;
+    } else if (slot === "mode") {
+      if (!mode) mode = opt;
+    } else if (slot === "collaboration") {
+      if (!collaboration) collaboration = opt;
+    } else {
+      extras.push(opt);
+    }
+  }
+
+  return { model, thought, speed, mode, collaboration, extras };
 }
 
 export function extractHeaderConfigSummary(
   configOptions: RemoteConfigOption[],
 ): Partial<RemoteSessionHeader> {
+  const slots = resolveRemoteConfigSlots(configOptions);
   const patch: Partial<RemoteSessionHeader> = {};
-  for (const opt of configOptions) {
+  if (slots.model && slots.model.currentValue) {
     const label =
-      opt.options.find((c) => c.value === opt.currentValue)?.name ?? opt.currentValue;
-    const slot = classifyConfigOptionSlot(opt);
-    if (slot === "model" && opt.currentValue) {
-      patch.currentModelId = opt.currentValue;
-      patch.currentModelLabel = label || opt.currentValue;
-    } else if (slot === "thought" && opt.currentValue) {
-      patch.currentThoughtLevelLabel = label || opt.currentValue;
-    } else if (slot === "mode" && opt.currentValue) {
-      patch.currentModeId = opt.currentValue;
-    }
+      slots.model.options.find((c) => c.value === slots.model!.currentValue)?.name ??
+      slots.model.currentValue;
+    patch.currentModelId = slots.model.currentValue;
+    patch.currentModelLabel = label || slots.model.currentValue;
+  }
+  if (slots.thought && slots.thought.currentValue) {
+    const label =
+      slots.thought.options.find((c) => c.value === slots.thought!.currentValue)?.name ??
+      slots.thought.currentValue;
+    patch.currentThoughtLevelLabel = label || slots.thought.currentValue;
+  }
+  if (slots.mode && slots.mode.currentValue) {
+    patch.currentModeId = slots.mode.currentValue;
   }
   return patch;
 }

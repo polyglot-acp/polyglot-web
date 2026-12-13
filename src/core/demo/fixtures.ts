@@ -35,9 +35,19 @@ export function buildDemoConfigOptions(agentId = "codex"): RemoteConfigOption[] 
         category: "thought_level",
         currentValue: "high",
         options: [
-          { value: "low", name: "Low" },
-          { value: "medium", name: "Medium" },
-          { value: "high", name: "High" },
+          { value: "low", name: "Low", description: "Fastest responses for simple tasks" },
+          { value: "medium", name: "Medium", description: "Balanced reasoning & speed" },
+          { value: "high", name: "High", description: "Thorough reasoning and quality" },
+        ],
+      },
+      {
+        id: "speed",
+        name: "Fast mode",
+        category: "speed",
+        currentValue: "off",
+        options: [
+          { value: "off", name: "Off" },
+          { value: "fast", name: "Fast" },
         ],
       },
       {
@@ -46,9 +56,19 @@ export function buildDemoConfigOptions(agentId = "codex"): RemoteConfigOption[] 
         category: "mode",
         currentValue: "default",
         options: [
-          { value: "default", name: "Ask before edits" },
-          { value: "auto_edit", name: "Auto-approve edits" },
-          { value: "plan", name: "Plan only" },
+          { value: "default", name: "Ask before edits", description: "Confirm file writes and commands" },
+          { value: "auto_edit", name: "Accept edits", description: "Auto-approve workspace edits" },
+          { value: "plan", name: "Plan only", description: "Read-only exploration & planning" },
+        ],
+      },
+      {
+        id: "collaboration_mode",
+        name: "Collaboration",
+        category: "collaboration_mode",
+        currentValue: "default",
+        options: [
+          { value: "default", name: "Default" },
+          { value: "plan", name: "Plan" },
         ],
       },
     ];
@@ -79,10 +99,20 @@ export function buildDemoConfigOptions(agentId = "codex"): RemoteConfigOption[] 
       category: "thought_level",
       currentValue: "high",
       options: [
-        { value: "low", name: "Low" },
-        { value: "medium", name: "Medium" },
-        { value: "high", name: "High" },
-        { value: "xhigh", name: "Extra High" },
+        { value: "low", name: "Low", description: "Fastest responses for quick tasks" },
+        { value: "medium", name: "Medium", description: "Strong quality with faster turnaround" },
+        { value: "high", name: "High", description: "Thorough reasoning and quality. Recommended." },
+        { value: "xhigh", name: "Extra High", description: "Maximum reasoning for the hardest tasks" },
+      ],
+    },
+    {
+      id: "speed",
+      name: "Fast mode",
+      category: "speed",
+      currentValue: "off",
+      options: [
+        { value: "off", name: "Off" },
+        { value: "fast", name: "Fast" },
       ],
     },
     {
@@ -91,9 +121,19 @@ export function buildDemoConfigOptions(agentId = "codex"): RemoteConfigOption[] 
       category: "mode",
       currentValue: "default",
       options: [
-        { value: "default", name: "Ask Approval" },
-        { value: "full_auto", name: "Workspace Write" },
-        { value: "read_only", name: "Read Only" },
+        { value: "default", name: "Ask Approval", description: "Confirm commands before running" },
+        { value: "full_auto", name: "Accept edits", description: "Autonomous edits inside workspace" },
+        { value: "read_only", name: "Read Only", description: "Inspect files without mutating disk" },
+      ],
+    },
+    {
+      id: "collaboration_mode",
+      name: "Collaboration",
+      category: "collaboration_mode",
+      currentValue: "default",
+      options: [
+        { value: "default", name: "Default" },
+        { value: "plan", name: "Plan" },
       ],
     },
   ];
@@ -257,7 +297,8 @@ export function buildDemoNodes(): HubNodeInfo[] {
         {
           id: "sess_local_1",
           nodeId: "desktop-workstation",
-          title: "polyglot-server",
+          projectId: "proj_demo_server",
+          title: "Verify Hub WS ticket auth",
           workspacePath: "/workspace/polyglot-server",
           worktreeBranch: "main",
           agentId: "codex",
@@ -265,6 +306,7 @@ export function buildDemoNodes(): HubNodeInfo[] {
           hasPendingPermission: true,
           currentModelLabel: "gpt-5-codex",
           entryCount: 4,
+          updatedAt: new Date(Date.now() - 180_000).toISOString(),
         },
       ],
     },

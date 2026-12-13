@@ -1,5 +1,5 @@
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Command, Moon, PanelLeft, PanelRight, Sun } from "lucide-react";
+import { Moon, PanelLeft, PanelRight, Search, Sun } from "lucide-react";
 
 import { ApiError, PolyglotClient } from "./core/api/client";
 import type {
@@ -24,10 +24,13 @@ import {
   type ResolvedTheme,
   type ThemeMode,
 } from "./core/theme/presets";
+import { AerospaceAtmosphere } from "./core/ui/AerospaceAtmosphere";
 import { CommandPalette, type PaletteCommand } from "./core/ui/CommandPalette";
 import { Composer } from "./core/ui/Composer";
 import { ConnectGate } from "./core/ui/ConnectGate";
 import { ContextPanel } from "./core/ui/ContextPanel";
+import { CreateRemoteSessionModal } from "./core/ui/CreateRemoteSessionModal";
+import { ProviderGlyph } from "./core/ui/ProviderGlyph";
 import { Sidebar, type ActivePage } from "./core/ui/Sidebar";
 import { CloudTranscriptView } from "./ext/chat/CloudTranscriptView";
 import { useCloudChat } from "./ext/chat/useCloudChat";
@@ -41,6 +44,26 @@ const SettingsView = lazy(() =>
 
 const STORAGE_CONN = "polyglot_web_connection_v1";
 const STORAGE_PREFS = "polyglot_web_prefs_v1";
+const STORAGE_SIDEBAR_W = "polyglot_web_sidebar_w_v1";
+const STORAGE_CONTEXT_W = "polyglot_web_context_w_v1";
+
+const DEFAULT_SIDEBAR_W = 248;
+const MIN_SIDEBAR_W = 196;
+const MAX_SIDEBAR_W = 440;
+
+const DEFAULT_CONTEXT_W = 304;
+const MIN_CONTEXT_W = 256;
+const MAX_CONTEXT_W = 480;
+
+function loadStoredWidth(key: string, fallback: number, min: number, max: number): number {
+  try {
+    const raw = Number(localStorage.getItem(key));
+    if (Number.isFinite(raw) && raw >= min && raw <= max) return raw;
+  } catch {
+    // ignore
+  }
+  return fallback;
+}
 
 interface SavedPrefs {
   themeMode: ThemeMode;
@@ -105,8 +128,23 @@ export function App() {
   const [sidebarOpen, setSidebarOpen] = useState<boolean>(() =>
     typeof window !== "undefined" ? window.innerWidth >= 900 : true,
   );
+  const [sidebarWidth, setSidebarWidth] = useState<number>(() =>
+    loadStoredWidth(STORAGE_SIDEBAR_W, DEFAULT_SIDEBAR_W, MIN_SIDEBAR_W, MAX_SIDEBAR_W),
+  );
+  const [sidebarResizing, setSidebarResizing] = useState(false);
+
   const [contextOpen, setContextOpen] = useState(false); // closed by default per UI_SPEC
+  const [contextWidth, setContextWidth] = useState<number>(() =>
+    loadStoredWidth(STORAGE_CONTEXT_W, DEFAULT_CONTEXT_W, MIN_CONTEXT_W, MAX_CONTEXT_W),
+  );
+  const [contextResizing, setContextResizing] = useState(false);
+
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [createRemoteTarget, setCreateRemoteTarget] = useState<{
+    nodeId: string;
+    projectId?: string;
+    workspacePath?: string;
+  } | null>(null);
 
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [me, setMe] = useState<MeResponse | null>(null);
@@ -284,6 +322,78 @@ export function App() {
     const meta = PROVIDER_CATALOG.find((p) => p.id === nextProvider);
     if (meta) {
       setModel(meta.defaultModel);
+    }
+  }
+
+  function handleStartSidebarResize(e: React.PointerEvent<HTMLDivElement>) {
+    e.preventDefault();
+    const startX = e.clientX;
+    const startW = sidebarWidth;
+    setSidebarResizing(true);
+    document.body.classList.add("col-resizing");
+    let latestW = startW;
+
+    function onMove(ev: PointerEvent) {
+      latestW = Math.min(MAX_SIDEBAR_W, Math.max(MIN_SIDEBAR_W, startW + (ev.clientX - startX)));
+      setSidebarWidth(latestW);
+    }
+    function onUp() {
+      setSidebarResizing(false);
+      document.body.classList.remove("col-resizing");
+      try {
+        localStorage.setItem(STORAGE_SIDEBAR_W, String(Math.round(latestW)));
+      } catch {
+        // ignore
+      }
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+    }
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+  }
+
+  function handleResetSidebarWidth() {
+    setSidebarWidth(DEFAULT_SIDEBAR_W);
+    try {
+      localStorage.setItem(STORAGE_SIDEBAR_W, String(DEFAULT_SIDEBAR_W));
+    } catch {
+      // ignore
+    }
+  }
+
+  function handleStartContextResize(e: React.PointerEvent<HTMLDivElement>) {
+    e.preventDefault();
+    const startX = e.clientX;
+    const startW = contextWidth;
+    setContextResizing(true);
+    document.body.classList.add("col-resizing");
+    let latestW = startW;
+
+    function onMove(ev: PointerEvent) {
+      latestW = Math.min(MAX_CONTEXT_W, Math.max(MIN_CONTEXT_W, startW + (startX - ev.clientX)));
+      setContextWidth(latestW);
+    }
+    function onUp() {
+      setContextResizing(false);
+      document.body.classList.remove("col-resizing");
+      try {
+        localStorage.setItem(STORAGE_CONTEXT_W, String(Math.round(latestW)));
+      } catch {
+        // ignore
+      }
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+    }
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+  }
+
+  function handleResetContextWidth() {
+    setContextWidth(DEFAULT_CONTEXT_W);
+    try {
+      localStorage.setItem(STORAGE_CONTEXT_W, String(DEFAULT_CONTEXT_W));
+    } catch {
+      // ignore
     }
   }
 
@@ -472,32 +582,29 @@ export function App() {
           </button>
 
           <div className="topbar-title-group">
-            <span className="topbar-title">{topbarTitle}</span>
-            {activePage === "workbench" && c2c.activeRemoteSession && (
-              <>
-                <span className="pill accent mono">c2c</span>
-                <span className="pill mono">
-                  {c2c.activeRemoteNode?.name || c2c.activeRemoteSession.nodeId}
-                </span>
-              </>
+            {activePage === "workbench" && c2c.activeRemoteSession?.header.agentId && (
+              <ProviderGlyph
+                agentId={c2c.activeRemoteSession.header.agentId}
+                size={14}
+                branded
+              />
             )}
             {activePage === "workbench" && !c2c.activeRemoteSession && activeSession && (
-              <>
-                <span
-                  className={`pill mono ${
-                    activeSession.track === "direct"
-                      ? "ok"
-                      : activeSession.track === "worker"
-                        ? "accent"
-                        : ""
-                  }`}
-                >
-                  {activeSession.track}
-                </span>
-                <span className="pill mono">
-                  {activeSession.model ?? activeSession.providerId}
-                </span>
-              </>
+              <ProviderGlyph agentId={activeSession.providerId} size={14} branded />
+            )}
+            <span className="topbar-title">{topbarTitle}</span>
+            {activePage === "workbench" && c2c.activeRemoteSession && (
+              <span className="topbar-context-meta">
+                {c2c.activeRemoteNode?.name || c2c.activeRemoteSession.nodeId}
+                {c2c.activeRemoteSession.header.worktreeBranch
+                  ? ` · ${c2c.activeRemoteSession.header.worktreeBranch}`
+                  : ""}
+              </span>
+            )}
+            {activePage === "workbench" && !c2c.activeRemoteSession && activeSession && (
+              <span className="topbar-context-meta">
+                {activeSession.track} · {activeSession.model ?? activeSession.providerId}
+              </span>
             )}
           </div>
         </div>
@@ -510,7 +617,7 @@ export function App() {
             title={messages.commandPalette}
             aria-label={messages.commandPalette}
           >
-            <Command size={14} />
+            <Search size={13.5} />
             <span className="kbd-chip">⌘K</span>
           </button>
 
@@ -541,13 +648,16 @@ export function App() {
       <div className="workspace-body">
         <Sidebar
           open={sidebarOpen}
+          width={sidebarWidth}
+          resizing={sidebarResizing}
           activePage={activePage}
           sessions={cloudChat.sessions}
           activeSessionId={cloudChat.activeSessionId}
           activeRemoteRef={c2c.activeRemoteRef}
           nodes={nodes}
-          creatingRemoteNodeId={c2c.creatingRemoteNodeId}
           messages={messages}
+          onStartResize={handleStartSidebarResize}
+          onResetWidth={handleResetSidebarWidth}
           onSelectPage={(page) => setActivePage(page)}
           onNewSession={handleNewSession}
           onSelectSession={(id) => {
@@ -564,7 +674,13 @@ export function App() {
           onRenameSession={cloudChat.renameSession}
           onDeleteSession={cloudChat.deleteSession}
           onSelectRemoteSession={c2c.selectRemoteSession}
-          onCreateRemoteSession={c2c.createRemoteSession}
+          onOpenCreateRemote={(nodeId, opts) =>
+            setCreateRemoteTarget({
+              nodeId,
+              projectId: opts?.projectId,
+              workspacePath: opts?.workspacePath,
+            })
+          }
         />
 
         {(sidebarOpen || contextOpen) && (
@@ -700,6 +816,7 @@ export function App() {
               </>
             ) : (
               <div className="empty-state">
+                <AerospaceAtmosphere />
                 <div className="empty-hero">
                   <div className="hero-heading">
                     <h1>{messages.heroTitle}</h1>
@@ -707,6 +824,7 @@ export function App() {
                   </div>
 
                   <Composer
+                    heroMode
                     value={composerText}
                     onChange={setComposerText}
                     onSubmit={() => void handleSubmitPrompt()}
@@ -813,6 +931,8 @@ export function App() {
         {activePage === "workbench" && (
           <ContextPanel
             open={contextOpen}
+            width={contextWidth}
+            resizing={contextResizing}
             session={activeSession}
             remoteSession={c2c.activeRemoteSession}
             remoteNode={c2c.activeRemoteNode}
@@ -821,6 +941,8 @@ export function App() {
             workerEnabled={Boolean(health?.workerLauncher?.enabled) || connection.demoMode}
             switching={cloudChat.switchingTrack}
             messages={messages}
+            onStartResize={handleStartContextResize}
+            onResetWidth={handleResetContextWidth}
             onSwitchTrack={(target, nodeId) => void cloudChat.switchTrack(target, nodeId)}
           />
         )}
@@ -831,6 +953,23 @@ export function App() {
         commands={paletteCommands}
         placeholder={`${messages.commandPalette}…`}
         onClose={() => setPaletteOpen(false)}
+      />
+
+      <CreateRemoteSessionModal
+        node={
+          createRemoteTarget
+            ? nodes.find((n) => n.nodeId === createRemoteTarget.nodeId) ?? null
+            : null
+        }
+        initialProjectId={createRemoteTarget?.projectId}
+        initialWorkspacePath={createRemoteTarget?.workspacePath}
+        creating={
+          Boolean(createRemoteTarget) &&
+          c2c.creatingRemoteNodeId === createRemoteTarget?.nodeId
+        }
+        messages={messages}
+        onClose={() => setCreateRemoteTarget(null)}
+        onCreate={c2c.createRemoteSession}
       />
 
       <FilePreviewDrawer

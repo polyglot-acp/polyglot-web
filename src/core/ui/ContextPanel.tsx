@@ -12,6 +12,8 @@ import type { Messages } from "../i18n/messages";
 
 export interface ContextPanelProps {
   open: boolean;
+  width?: number;
+  resizing?: boolean;
   session: CloudSessionRecord | null;
   remoteSession?: RemoteSessionState | null;
   remoteNode?: HubNodeInfo | null;
@@ -20,11 +22,15 @@ export interface ContextPanelProps {
   workerEnabled: boolean;
   switching: boolean;
   messages: Messages;
+  onStartResize?: (e: React.PointerEvent<HTMLDivElement>) => void;
+  onResetWidth?: () => void;
   onSwitchTrack: (target: ExecutionTrack, nodeId?: string) => void;
 }
 
 export function ContextPanel({
   open,
+  width = 304,
+  resizing = false,
   session,
   remoteSession = null,
   remoteNode = null,
@@ -33,13 +39,30 @@ export function ContextPanel({
   workerEnabled,
   switching,
   messages,
+  onStartResize,
+  onResetWidth,
   onSwitchTrack,
 }: ContextPanelProps) {
   const [tab, setTab] = useState<"session" | "nodes" | "telemetry">("session");
 
   return (
-    <aside className={`context-panel ${open ? "" : "closed"}`} aria-label="Context Panel">
-      <div className="context-inner">
+    <aside
+      className={`context-panel ${open ? "" : "closed"} ${resizing ? "resizing" : ""}`}
+      style={{ width: open ? `${width}px` : undefined }}
+      aria-label="Context Panel"
+    >
+      {open && onStartResize && (
+        <div
+          className="panel-resizer left"
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Resize context panel"
+          title="Drag to resize · Double-click to reset"
+          onPointerDown={onStartResize}
+          onDoubleClick={onResetWidth}
+        />
+      )}
+      <div className="context-inner" style={{ width: `${width}px` }}>
         <div className="tab-strip">
           <button
             type="button"

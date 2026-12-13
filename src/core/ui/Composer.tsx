@@ -1,13 +1,11 @@
-import { useEffect, useMemo, useRef } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
-  ArrowLeftRight,
   ArrowUp,
-  Cpu,
   Globe,
-  Monitor,
+  Shield,
   SlidersHorizontal,
-  Sparkles,
   Square,
+  Zap,
 } from "lucide-react";
 
 import type {
@@ -15,10 +13,12 @@ import type {
   ModePreference,
   RemoteConfigOption,
 } from "../api/types";
-import { classifyConfigOptionSlot } from "../c2c/remoteSessionState";
+import { resolveRemoteConfigSlots } from "../c2c/remoteSessionState";
 import type { Messages } from "../i18n/messages";
 import { PROVIDER_CATALOG } from "../theme/presets";
 import { AerospaceSelect, type AerospaceSelectOption } from "./AerospaceSelect";
+import { LunarPhaseGlyph, lunarPhaseForChoice } from "./LunarPhaseGlyph";
+import { ProviderGlyph } from "./ProviderGlyph";
 
 export interface ComposerRemoteContext {
   nodeName: string;
@@ -38,6 +38,7 @@ export interface ComposerProps {
   onSubmit: () => void;
   onStop: () => void;
   busy: boolean;
+  heroMode?: boolean;
   providerId: string;
   model: string;
   modePreference: ModePreference;
@@ -52,23 +53,89 @@ export interface ComposerProps {
   messages: Messages;
 }
 
-const SLOT_ORDER: Record<"model" | "thought" | "mode" | "other", number> = {
-  model: 0,
-  thought: 1,
-  mode: 2,
-  other: 3,
-};
+function isFastSpeedEnabled(opt: RemoteConfigOption | null): boolean {
+  if (!opt) return false;
+  const v = opt.currentValue.toLowerCase().trim();
+  return v !== "" && v !== "off" && v !== "false" && v !== "standard" && v !== "default" && v !== "normal";
+}
 
-function agentBrandColor(agentId: string): string {
-  const lower = agentId.toLowerCase();
-  if (lower.includes("claude") || lower.includes("anthropic")) return "#d97757";
-  if (lower.includes("codex") || lower.includes("openai")) return "#10a37f";
-  if (lower.includes("gemini") || lower.includes("agy") || lower.includes("antigravity")) {
-    return "#4b8bf5";
-  }
-  if (lower.includes("grok")) return "#a3abb9";
-  if (lower.includes("opencode")) return "#d9a45b";
-  return "#86837a";
+function ExtraOptionsMenu({
+  options,
+  disabled,
+  updatingConfigId,
+  onSetConfig,
+}: {
+  options: RemoteConfigOption[];
+  disabled: boolean;
+  updatingConfigId?: string | null;
+  onSetConfig?: (configId: string, value: string) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const rootRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    function onDocClick(ev: MouseEvent) {
+      if (rootRef.current && !rootRef.current.contains(ev.target as Node)) {
+        setOpen(false);
+      }
+    }
+    function onKey(ev: KeyboardEvent) {
+      if (ev.key === "Escape") setOpen(false);
+    }
+    document.addEventListener("mousedown", onDocClick);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDocClick);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [open]);
+
+  if (options.length === 0) return null;
+
+  return (
+    <div ref={rootRef} className="aero-select variant-ghost">
+      <button
+        type="button"
+        className={`composer-ghost-icon-btn ${open ? "open" : ""}`}
+        disabled={disabled}
+        aria-label="Additional options"
+        aria-expanded={open}
+        title={options.map((o) => o.name).join(" · ")}
+        onClick={() => setOpen((v) => !v)}
+      >
+        <SlidersHorizontal size={12.5} />
+      </button>
+
+      {open && (
+        <div className="aero-select-menu placement-top align-right composer-extras-menu">
+          {options.map((opt) => (
+            <div key={opt.id} className="composer-extra-section">
+              <div className="composer-extra-title">{opt.name}</div>
+              <div className="composer-extra-choices">
+                {opt.options.map((c) => {
+                  const active = c.value === opt.currentValue;
+                  return (
+                    <button
+                      key={c.value}
+                      type="button"
+                      disabled={updatingConfigId === opt.id}
+                      className={`composer-extra-chip ${active ? "active" : ""}`}
+                      onClick={() => {
+                        onSetConfig?.(opt.id, c.value);
+                      }}
+                    >
+                      {c.name}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
 }
 
 export function Composer({
@@ -77,6 +144,7 @@ export function Composer({
   onSubmit,
   onStop,
   busy,
+  heroMode = false,
   providerId,
   model,
   modePreference,
@@ -107,7 +175,7 @@ export function Composer({
       PROVIDER_CATALOG.map((p) => ({
         value: p.id,
         label: p.label,
-        dotColor: p.brandColor,
+        icon: <ProviderGlyph agentId={p.id} size={13} branded />,
       })),
     [],
   );
@@ -137,30 +205,35 @@ export function Composer({
     return agents.map((a) => ({
       value: a.id,
       label: a.name || a.id,
-      dotColor: a.installed === false ? "var(--text-muted)" : agentBrandColor(a.id),
+      icon: <ProviderGlyph agentId={a.id} size={13} branded={a.installed !== false} />,
       badge: a.installed === false ? messages.notInstalled : a.version ?? null,
       disabled: a.installed === false && a.id !== remoteContext?.agentId,
     }));
   }, [remoteContext?.agents, remoteContext?.agentId, messages.notInstalled]);
 
-  const sortedRemoteConfigOptions = useMemo(() => {
-    const opts = remoteContext?.configOptions ?? [];
-    return opts
-      .filter((o) => o.options.length > 0)
-      .slice()
-      .sort(
-        (a, b) =>
-          SLOT_ORDER[classifyConfigOptionSlot(a)] -
-          SLOT_ORDER[classifyConfigOptionSlot(b)],
-      );
-  }, [remoteContext?.configOptions]);
+  // Exact Desktop slot deduplication: max 1 model, 1 thought (+folded speed), 1 mode (+folded collab)
+  const slots = useMemo(
+    () => resolveRemoteConfigSlots(remoteContext?.configOptions ?? []),
+    [remoteContext?.configOptions],
+  );
+
+  const thoughtPhase = useMemo(
+    () =>
+      slots.thought
+        ? lunarPhaseForChoice(slots.thought.options, slots.thought.currentValue)
+        : 0.5,
+    [slots.thought],
+  );
+
+  const fastActive = isFastSpeedEnabled(slots.speed);
 
   useEffect(() => {
     const el = activeRef.current;
     if (!el) return;
     el.style.height = "auto";
-    el.style.height = `${Math.min(el.scrollHeight, 220)}px`;
-  }, [value, activeRef]);
+    const maxH = heroMode ? 240 : 180;
+    el.style.height = `${Math.min(el.scrollHeight, maxH)}px`;
+  }, [value, activeRef, heroMode]);
 
   function handleKeyDown(e: React.KeyboardEvent<HTMLTextAreaElement>) {
     // Strict CJK IME composition guard matching polyglot-client.
@@ -175,159 +248,312 @@ export function Composer({
     }
   }
 
-  return (
-    <div className="composer-card">
-      <textarea
-        ref={activeRef}
-        className="composer-textarea"
-        placeholder={placeholder}
-        value={value}
-        onChange={(e) => onChange(e.target.value)}
-        onKeyDown={handleKeyDown}
-        rows={2}
-        disabled={Boolean(remoteContext?.offline)}
-        aria-label={placeholder}
-      />
+  const actionButton = busy ? (
+    <button
+      type="button"
+      className="composer-action-btn stop"
+      onClick={onStop}
+      title={messages.stop}
+      aria-label={messages.stop}
+    >
+      <Square size={12} fill="currentColor" />
+    </button>
+  ) : (
+    <button
+      type="button"
+      className="composer-action-btn send"
+      disabled={isDisabledSend}
+      onClick={onSubmit}
+      title={messages.send}
+      aria-label={messages.send}
+    >
+      <ArrowUp size={15} strokeWidth={2.25} />
+    </button>
+  );
 
-      <div className="composer-controls">
-        <div className="composer-controls-left">
-          {remoteContext ? (
-            <>
-              <span className="pill accent mono">
-                <Monitor size={11} />
-                C2C · {remoteContext.nodeName}
-              </span>
+  const speedFooter =
+    slots.speed && slots.speed.options.length >= 2 ? (
+      <div className="composer-menu-toggle-row">
+        <span className="composer-menu-toggle-label">
+          <Zap size={12} className={fastActive ? "fast-bolt-active" : ""} />
+          <span>{slots.speed.name || "Fast mode"}</span>
+        </span>
+        <div className="composer-extra-choices">
+          {slots.speed.options.map((c) => (
+            <button
+              key={c.value}
+              type="button"
+              className={`composer-extra-chip ${
+                c.value === slots.speed!.currentValue ? "active" : ""
+              }`}
+              disabled={remoteContext?.updatingConfigId === slots.speed!.id}
+              onClick={() => remoteContext?.onSetConfig?.(slots.speed!.id, c.value)}
+            >
+              {c.name}
+            </button>
+          ))}
+        </div>
+      </div>
+    ) : undefined;
 
-              {remoteAgentOptions.length > 0 && remoteContext.onSwitchProvider ? (
-                <AerospaceSelect
-                  ariaLabel={messages.switchAgentLabel}
-                  value={remoteContext.agentId ?? remoteAgentOptions[0].value}
-                  options={remoteAgentOptions}
-                  placement="top"
-                  icon={<ArrowLeftRight size={11} />}
-                  disabled={busy || Boolean(remoteContext.offline)}
-                  busy={Boolean(remoteContext.switchingProvider)}
-                  title={
-                    remoteContext.switchingProvider
-                      ? messages.switchingAgent
-                      : messages.switchAgentLabel
-                  }
-                  onChange={(nextAgent) => remoteContext.onSwitchProvider?.(nextAgent)}
-                />
-              ) : (
-                remoteContext.agentId && (
-                  <span className="pill mono">{remoteContext.agentId}</span>
-                )
-              )}
+  const collabFooter =
+    slots.collaboration && slots.collaboration.options.length >= 2 ? (
+      <div className="composer-menu-toggle-row">
+        <span className="composer-menu-toggle-label">
+          <span>{slots.collaboration.name || "Collaboration"}</span>
+        </span>
+        <div className="composer-extra-choices">
+          {slots.collaboration.options.map((c) => (
+            <button
+              key={c.value}
+              type="button"
+              className={`composer-extra-chip ${
+                c.value === slots.collaboration!.currentValue ? "active" : ""
+              }`}
+              disabled={remoteContext?.updatingConfigId === slots.collaboration!.id}
+              onClick={() =>
+                remoteContext?.onSetConfig?.(slots.collaboration!.id, c.value)
+              }
+            >
+              {c.name}
+            </button>
+          ))}
+        </div>
+      </div>
+    ) : undefined;
 
-              {sortedRemoteConfigOptions.map((opt) => {
-                const slot = classifyConfigOptionSlot(opt);
-                const icon =
-                  slot === "model" ? (
-                    <Cpu size={11} />
-                  ) : slot === "thought" ? (
-                    <Sparkles size={11} />
-                  ) : (
-                    <SlidersHorizontal size={11} />
-                  );
-                const aria =
-                  slot === "model"
-                    ? messages.modelLabel
-                    : slot === "thought"
-                      ? messages.reasoningEffortLabel
-                      : slot === "mode"
-                        ? messages.executionModeLabel
-                        : opt.name;
-
-                return (
-                  <AerospaceSelect
-                    key={opt.id}
-                    ariaLabel={aria}
-                    value={opt.currentValue}
-                    options={opt.options.map((c) => ({
-                      value: c.value,
-                      label: c.name,
-                      description: c.description,
-                      group: c.group,
-                    }))}
-                    placement="top"
-                    icon={icon}
-                    disabled={
-                      Boolean(remoteContext.offline) ||
-                      Boolean(remoteContext.switchingProvider)
-                    }
-                    busy={remoteContext.updatingConfigId === opt.id}
-                    title={opt.description || opt.name}
-                    onChange={(val) => remoteContext.onSetConfig?.(opt.id, val)}
-                  />
-                );
-              })}
-            </>
+  const controlsStrip = (
+    <div className="composer-toolbar-left">
+      {remoteContext ? (
+        <>
+          {remoteAgentOptions.length > 0 && remoteContext.onSwitchProvider ? (
+            <AerospaceSelect
+              ariaLabel={messages.switchAgentLabel}
+              value={remoteContext.agentId ?? remoteAgentOptions[0].value}
+              options={remoteAgentOptions}
+              variant="ghost"
+              placement="top"
+              menuHeader={messages.switchAgentLabel}
+              disabled={busy || Boolean(remoteContext.offline)}
+              busy={Boolean(remoteContext.switchingProvider)}
+              title={
+                remoteContext.switchingProvider
+                  ? messages.switchingAgent
+                  : messages.switchAgentLabel
+              }
+              onChange={(nextAgent) => remoteContext.onSwitchProvider?.(nextAgent)}
+            />
           ) : (
+            remoteContext.agentId && (
+              <span className="composer-static-agent">
+                <ProviderGlyph agentId={remoteContext.agentId} size={13} branded />
+                <span>{remoteContext.agentId}</span>
+              </span>
+            )
+          )}
+
+          {slots.model && (
             <>
+              <span className="composer-micro-dot" aria-hidden="true" />
               <AerospaceSelect
-                ariaLabel="Provider"
-                value={providerId}
-                options={providerOptions}
+                ariaLabel={messages.modelLabel}
+                value={slots.model.currentValue}
+                options={slots.model.options.map((c) => ({
+                  value: c.value,
+                  label: c.name,
+                  description: c.description,
+                  group: c.group,
+                }))}
+                variant="ghost"
                 placement="top"
-                disabled={lockSessionConfig || busy}
-                onChange={onSelectProvider}
+                menuHeader={slots.model.name || messages.modelLabel}
+                disabled={
+                  Boolean(remoteContext.offline) ||
+                  Boolean(remoteContext.switchingProvider)
+                }
+                busy={remoteContext.updatingConfigId === slots.model.id}
+                title={slots.model.description || slots.model.name}
+                onChange={(val) => remoteContext.onSetConfig?.(slots.model!.id, val)}
               />
-
-              <AerospaceSelect
-                ariaLabel="Model"
-                value={model}
-                options={modelOptions}
-                placement="top"
-                icon={<Cpu size={11} />}
-                disabled={busy}
-                onChange={onSelectModel}
-              />
-
-              {!lockSessionConfig && (
-                <AerospaceSelect
-                  ariaLabel="Execution Track"
-                  value={modePreference}
-                  options={trackOptions}
-                  placement="top"
-                  disabled={busy}
-                  onChange={(val) => onSelectMode(val as ModePreference)}
-                />
-              )}
-
-              {providerId === "gemini" && (
-                <button
-                  type="button"
-                  className={`quiet-toggle ${enableGoogleSearch ? "active" : ""}`}
-                  onClick={onToggleGoogleSearch}
-                  disabled={busy}
-                  title={messages.googleSearch}
-                >
-                  <Globe size={13} />
-                  <span>{messages.googleSearch}</span>
-                </button>
-              )}
             </>
           )}
-        </div>
 
-        {busy ? (
-          <button type="button" className="btn-danger" onClick={onStop}>
-            <Square size={12} fill="currentColor" />
-            <span>{messages.stop}</span>
-          </button>
-        ) : (
-          <button
-            type="button"
-            className="btn-primary"
-            disabled={isDisabledSend}
-            onClick={onSubmit}
-          >
-            <ArrowUp size={14} />
-            <span>{messages.send}</span>
-          </button>
-        )}
+          {slots.thought && (
+            <>
+              <span className="composer-micro-dot" aria-hidden="true" />
+              <AerospaceSelect
+                ariaLabel={messages.reasoningEffortLabel}
+                value={slots.thought.currentValue}
+                options={slots.thought.options.map((c) => ({
+                  value: c.value,
+                  label: c.name,
+                  description: c.description,
+                  group: c.group,
+                  icon: (
+                    <LunarPhaseGlyph
+                      phase={lunarPhaseForChoice(slots.thought!.options, c.value)}
+                      size={13}
+                    />
+                  ),
+                }))}
+                variant="ghost"
+                placement="top"
+                icon={<LunarPhaseGlyph phase={thoughtPhase} size={13} />}
+                trailingBadge={
+                  fastActive ? <Zap size={10.5} className="fast-bolt-active" /> : undefined
+                }
+                menuHeader={slots.thought.name || messages.reasoningEffortLabel}
+                menuFooter={speedFooter}
+                disabled={
+                  Boolean(remoteContext.offline) ||
+                  Boolean(remoteContext.switchingProvider)
+                }
+                busy={remoteContext.updatingConfigId === slots.thought.id}
+                title={slots.thought.description || slots.thought.name}
+                onChange={(val) => remoteContext.onSetConfig?.(slots.thought!.id, val)}
+              />
+            </>
+          )}
+
+          {slots.mode && (
+            <>
+              <span className="composer-micro-dot" aria-hidden="true" />
+              <AerospaceSelect
+                ariaLabel={messages.executionModeLabel}
+                value={slots.mode.currentValue}
+                options={slots.mode.options.map((c) => ({
+                  value: c.value,
+                  label: c.name,
+                  description: c.description,
+                  group: c.group,
+                }))}
+                variant="ghost"
+                placement="top"
+                align="right"
+                icon={<Shield size={11.5} />}
+                menuHeader={slots.mode.name || messages.executionModeLabel}
+                menuFooter={collabFooter}
+                disabled={
+                  Boolean(remoteContext.offline) ||
+                  Boolean(remoteContext.switchingProvider)
+                }
+                busy={remoteContext.updatingConfigId === slots.mode.id}
+                title={slots.mode.description || slots.mode.name}
+                onChange={(val) => remoteContext.onSetConfig?.(slots.mode!.id, val)}
+              />
+            </>
+          )}
+
+          {slots.extras.length > 0 && (
+            <ExtraOptionsMenu
+              options={slots.extras}
+              disabled={
+                Boolean(remoteContext.offline) ||
+                Boolean(remoteContext.switchingProvider)
+              }
+              updatingConfigId={remoteContext.updatingConfigId}
+              onSetConfig={remoteContext.onSetConfig}
+            />
+          )}
+        </>
+      ) : (
+        <>
+          <AerospaceSelect
+            ariaLabel="Provider"
+            value={providerId}
+            options={providerOptions}
+            variant="ghost"
+            placement="top"
+            disabled={lockSessionConfig || busy}
+            onChange={onSelectProvider}
+          />
+
+          <span className="composer-micro-dot" aria-hidden="true" />
+
+          <AerospaceSelect
+            ariaLabel="Model"
+            value={model}
+            options={modelOptions}
+            variant="ghost"
+            placement="top"
+            disabled={busy}
+            onChange={onSelectModel}
+          />
+
+          {!lockSessionConfig && (
+            <>
+              <span className="composer-micro-dot" aria-hidden="true" />
+              <AerospaceSelect
+                ariaLabel="Execution Track"
+                value={modePreference}
+                options={trackOptions}
+                variant="ghost"
+                placement="top"
+                disabled={busy}
+                onChange={(val) => onSelectMode(val as ModePreference)}
+              />
+            </>
+          )}
+
+          {providerId === "gemini" && (
+            <>
+              <span className="composer-micro-dot" aria-hidden="true" />
+              <button
+                type="button"
+                className={`composer-ghost-toggle ${enableGoogleSearch ? "active" : ""}`}
+                onClick={onToggleGoogleSearch}
+                disabled={busy}
+                title={messages.googleSearch}
+              >
+                <Globe size={12.5} />
+                <span>{messages.googleSearch}</span>
+              </button>
+            </>
+          )}
+        </>
+      )}
+    </div>
+  );
+
+  if (heroMode) {
+    return (
+      <div className="composer-card hero">
+        <textarea
+          ref={activeRef}
+          className="composer-textarea hero"
+          placeholder={placeholder}
+          value={value}
+          onChange={(e) => onChange(e.target.value)}
+          onKeyDown={handleKeyDown}
+          rows={3}
+          disabled={Boolean(remoteContext?.offline)}
+          aria-label={placeholder}
+        />
+        <div className="composer-toolbar hero">
+          {controlsStrip}
+          {actionButton}
+        </div>
       </div>
+    );
+  }
+
+  return (
+    <div className="composer-card docked">
+      <div className="composer-docked-row">
+        <textarea
+          ref={activeRef}
+          className="composer-textarea docked"
+          placeholder={placeholder}
+          value={value}
+          onChange={(e) => onChange(e.target.value)}
+          onKeyDown={handleKeyDown}
+          rows={1}
+          disabled={Boolean(remoteContext?.offline)}
+          aria-label={placeholder}
+        />
+        {actionButton}
+      </div>
+      <div className="composer-toolbar docked">{controlsStrip}</div>
     </div>
   );
 }
