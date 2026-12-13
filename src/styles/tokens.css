@@ -5,9 +5,10 @@
 
 :root {
   color-scheme: dark;
-  --font-display: "Newsreader", "PingFang SC", "Microsoft YaHei UI", "Noto Sans CJK SC", Georgia, serif;
-  --font-ui: "Inter", "PingFang SC", "Microsoft YaHei UI", "Noto Sans CJK SC", -apple-system, BlinkMacSystemFont, sans-serif;
-  --font-mono: "JetBrains Mono", "Cascadia Code", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --font-display: "Newsreader", "Noto Serif SC", "Songti SC", "STSong", Georgia, serif;
+  --font-ui: "IBM Plex Sans", "Noto Sans SC", "PingFang SC", "HarmonyOS Sans SC", "Microsoft YaHei UI", -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-emphasis: "IBM Plex Sans", "LXGW WenKai Screen", "LXGW WenKai", "Kaiti SC", "STKaiti", "KaiTi", "Noto Serif SC", Georgia, serif;
+  --font-mono: "JetBrains Mono", "Noto Sans SC", "PingFang SC", "Cascadia Code", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 
   --sidebar-width: 256px;
   --context-width: 312px;
@@ -36,6 +37,12 @@
   --text-primary: #f3efe6;
   --text-secondary: #a3abb9;
   --text-muted: #687085;
+  --emphasis-ink: color-mix(in srgb, #f3efe6 76%, #d9a45b);
+  --code-inline-bg: #161d2e;
+  --code-inline-border: #28344e;
+  --code-inline-fg: #f4b792;
+  --code-block-bg: #080b12;
+  --code-block-header: #121724;
   --accent-primary: #f06428;
   --accent-secondary: #d9a45b;
   --accent-on-primary: #fffdf8;
@@ -82,6 +89,12 @@
   --text-primary: #181b22;
   --text-secondary: #555963;
   --text-muted: #86837a;
+  --emphasis-ink: color-mix(in srgb, #181b22 68%, #7d5c28);
+  --code-inline-bg: #ece7db;
+  --code-inline-border: #d5cdbc;
+  --code-inline-fg: #9c3a14;
+  --code-block-bg: #f3efe6;
+  --code-block-header: #eae4d7;
   --accent-primary: #d94e18;
   --accent-secondary: #b58030;
   --accent-on-primary: #fffdf9;

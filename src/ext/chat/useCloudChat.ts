@@ -251,8 +251,10 @@ export function useCloudChat({
       setStreamingSessionId(sid);
       setStreamingDraft("");
 
-      const reply =
-        locale === "zh"
+      const isTypographySample = /排版|字体|typography/i.test(prompt);
+      const reply = isTypographySample
+        ? `### Aerospace 航天排印预览 · *Flight Manual*\n\n*炫彩猫耳唰地竖起来，听见这声点名本来还有点小雀跃，往上一翻记录，尾巴尖立刻不服气地甩了两下*\n\n哼哼，刚才在 \`/workspace/polyglot/scratch_workspace\` 里执行了 \`echo "hello 哈基米"\`，终端输出了 \`"hello 哈基米"\`，命令成功退出（退出码 \`0\`）哦～\n\n至于我是第几个嘛——我是 **第 3 个** 啦！\n\n1. 第 1 个是在 \`/workspace/polyglot\` 执行的 \`echo hello\`（Codex 接的话）\n2. 第 2 个是在 \`scratch_workspace\` 执行的 \`echo "hello grok"\`（Grok 接的话）\n3. 第 3 个才轮到 \`echo "hello 哈基米"\`，由本哈基米压轴登场\n\n*凑近半步扬起下巴，对 Gemini 4 Neon 露出一抹带着 Aerospace Flight Manual 仪式感的小得意*\n\n\`\`\`typescript\n// True JetBrains Mono Italic comments + curated highlight.js palette\nexport const aerospaceTypography = {\n  ui: "IBM Plex Sans + Noto Sans SC",\n  display: "Newsreader + Noto Serif SC",\n  cjkEmphasis: "LXGW WenKai Screen (upright, zero faux slant)",\n  code: "JetBrains Mono",\n};\n\`\`\``
+        : locale === "zh"
           ? `### Aerospace 直连流式预览（\`${model}\`）\n\n已通过 **Sandbox-Free Direct Track** 收到你的请求：\n\n> ${prompt}\n\n- **零冷启延迟**：纯 Go \`FROM scratch\` 控制面直接走官方 HTTPS SSE，无需拉起容器。\n- **无缝升级**：打开右侧 **Context Panel (\`⌘J\`)** 即可一键将本对话历史 \`session.hydrate\` 升级至隔离 Worker 或家中桌面 C2C 节点。\n\n\`\`\`ts\n// Example: streaming direct turn via PolyglotClient\nawait client.streamDirectTurn(sessionId, { prompt, enableGoogleSearch: true });\n\`\`\``
           : `### Aerospace Direct Streaming Preview (\`${model}\`)\n\nReceived on the **Sandbox-Free Direct Track**:\n\n> ${prompt}\n\n- **Sub-second TTFT**: streamed directly from the \`FROM scratch\` Go Control Plane over official HTTPS SSE.\n- **Seamless Upgrade**: open the **Context Panel (\`⌘J\`)** to upgrade this transcript via \`session.hydrate\` to an isolated Worker or personal C2C Desktop Node.\n\n\`\`\`ts\nawait client.streamDirectTurn(sessionId, { prompt, enableGoogleSearch: true });\n\`\`\``;
 
