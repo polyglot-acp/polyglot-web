@@ -538,6 +538,85 @@ describe("C2C Desktop WebSocket Remote Workbench", () => {
       expect(screen.queryByText("Execute git status")).not.toBeInTheDocument();
     });
 
+    // If Hub responds with approval_already_resolved, button unlocks and triggers fresh snapshot resync (no fromSeq)
+    act(() => {
+      ws.emitFrame({
+        type: "approval.requested",
+        nodeId: "node-desktop-1",
+        payload: {
+          approvalId: "appr_stale_88",
+          nodeId: "node-desktop-1",
+          sessionId: "sess_desk_42",
+          kind: "permission",
+          permission: {
+            toolCallId: "tc_shell_88",
+            toolName: "run_shell",
+            title: "Execute git push",
+            commandPreview: "git push origin main",
+            options: [
+              { optionId: "allow_once", name: "Allow Push", kind: "allow_once" },
+            ],
+          },
+        },
+      });
+    });
+
+    const allowPushBtn = await screen.findByRole("button", { name: "Allow Push" });
+    fireEvent.click(allowPushBtn);
+    expect(allowPushBtn).toBeDisabled();
+
+    const subCountBeforeErr = ws
+      .parsedSent()
+      .filter((f) => f.type === "session.subscribe").length;
+
+    act(() => {
+      ws.emitFrame({
+        type: "error",
+        payload: {
+          code: "approval_already_resolved",
+          message: 'approval "appr_stale_88" is already resolved or unknown',
+        },
+      });
+    });
+
+    await waitFor(() => {
+      expect(allowPushBtn).not.toBeDisabled();
+    });
+
+    const subFramesAfterErr = ws
+      .parsedSent()
+      .filter((f) => f.type === "session.subscribe");
+    expect(subFramesAfterErr.length).toBeGreaterThan(subCountBeforeErr);
+    const resyncFrame = subFramesAfterErr[subFramesAfterErr.length - 1];
+    expect(resyncFrame?.payload).toMatchObject({
+      nodeId: "node-desktop-1",
+      sessionId: "sess_desk_42",
+    });
+    expect(resyncFrame?.payload).not.toHaveProperty("fromSeq");
+
+    // Authoritative empty pendingApprovals snapshot clears the stale card
+    act(() => {
+      ws.emitFrame({
+        type: "session.snapshot",
+        nodeId: "node-desktop-1",
+        payload: {
+          header: {
+            id: "sess_desk_42",
+            nodeId: "node-desktop-1",
+            title: "Refactor auth middleware",
+            status: "idle",
+          },
+          seq: 13,
+          entries: [],
+          pendingApprovals: [],
+        },
+      });
+    });
+
+    await waitFor(() => {
+      expect(screen.queryByText("Execute git push")).not.toBeInTheDocument();
+    });
+
     // Click '+' on the node to create a new remote session via session.create RPC
     const addBtn = screen.getByRole("button", {
       name: /在此节点新建远程会话 \(Workstation Alpha\)/,

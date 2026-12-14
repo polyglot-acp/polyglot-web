@@ -180,6 +180,22 @@ export function useC2CRemote({
         onErrorRef.current(message);
         const active = activeRemoteRefCurrent.current;
         if (
+          code === "approval_already_resolved" ||
+          code === "invalid_approval_option" ||
+          code === "approval_reply_failed"
+        ) {
+          setDecidingApprovalIds((prev) => (prev.size > 0 ? new Set() : prev));
+          if (active) {
+            hubSocketRef.current?.subscribeSession(
+              active.nodeId,
+              active.sessionId,
+              0,
+              DEFAULT_REMOTE_TAIL_LIMIT,
+            );
+          }
+          return;
+        }
+        if (
           active &&
           (code === "subscribe_failed" ||
             code === "session_not_found" ||
@@ -228,13 +244,30 @@ export function useC2CRemote({
         if (!sessionId) return;
         const key = remoteSessionKey(nodeId, sessionId);
         let mergedHeader: RemoteSessionHeader | null = null;
+        let activeApprovalIds = new Set<string>();
         setRemoteSessionsByKey((prev) => {
           const nextState = applySessionSnapshot(prev[key], nodeId, snapshot);
           mergedHeader = nextState.header;
+          activeApprovalIds = new Set(
+            nextState.pendingApprovals.map((a) => a.approvalId),
+          );
           return {
             ...prev,
             [key]: nextState,
           };
+        });
+        setDecidingApprovalIds((prev) => {
+          if (prev.size === 0) return prev;
+          let changed = false;
+          const next = new Set<string>();
+          for (const id of prev) {
+            if (activeApprovalIds.has(id)) {
+              next.add(id);
+            } else {
+              changed = true;
+            }
+          }
+          return changed ? next : prev;
         });
         const headerToSync = mergedHeader ?? snapshot.header;
         if (headerToSync) {
