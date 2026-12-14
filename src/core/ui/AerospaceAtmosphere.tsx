@@ -10,6 +10,7 @@ export interface AerospaceAtmosphereProps {
   remoteMode?: boolean;
   pluginId?: string;
   ambientReveal?: boolean;
+  options?: Readonly<Record<string, string>>;
 }
 
 /**
@@ -24,6 +25,7 @@ export function AerospaceAtmosphere({
   remoteMode = false,
   pluginId = DEFAULT_ATMOSPHERE_PLUGIN_ID,
   ambientReveal = false,
+  options,
 }: AerospaceAtmosphereProps) {
   const [reducedMotion, setReducedMotion] = useState<boolean>(() => {
     if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
@@ -43,5 +45,5 @@ export function AerospaceAtmosphere({
   }, []);
 
   const plugin = atmosphereRegistry.resolve(pluginId);
-  return <>{plugin.render({ active, remoteMode, reducedMotion, ambientReveal })}</>;
+  return <>{plugin.render({ active, remoteMode, reducedMotion, ambientReveal, options })}</>;
 }

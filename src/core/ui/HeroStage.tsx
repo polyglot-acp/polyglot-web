@@ -59,6 +59,7 @@ export interface HeroStageProps {
   onUniversalCommand: (actionId: UniversalCommandActionId) => void;
   starterPrompts: string[];
   atmospherePluginId?: string;
+  atmosphereOptions?: Readonly<Record<string, string>>;
   /** When true, HeroStage delegates backdrop rendering to a persistent parent host so enter/exit choreography never unmounts. */
   hoistedAtmosphere?: boolean;
   onAmbientIdleChange?: (idle: boolean) => void;
@@ -96,6 +97,7 @@ export function HeroStage({
   onUniversalCommand,
   starterPrompts,
   atmospherePluginId,
+  atmosphereOptions,
   hoistedAtmosphere = false,
   onAmbientIdleChange,
   selectedHeroNodeId,
@@ -326,6 +328,7 @@ export function HeroStage({
           remoteMode={isRemoteMode}
           pluginId={atmospherePluginId}
           ambientReveal={effectiveDimmed}
+          options={atmosphereOptions}
         />
       )}
 

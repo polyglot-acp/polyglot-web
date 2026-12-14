@@ -78,6 +78,7 @@ interface SavedPrefs {
   themeMode: ThemeMode;
   accent: AccentId;
   atmosphereId: string;
+  atmosphereOptions: Record<string, string>;
   locale: Locale;
 }
 
@@ -94,6 +95,10 @@ function loadPrefs(): SavedPrefs {
         themeMode: parsed.themeMode ?? "dark",
         accent: parsed.accent ?? "supernova",
         atmosphereId: parsed.atmosphereId ?? DEFAULT_ATMOSPHERE_PLUGIN_ID,
+        atmosphereOptions:
+          parsed.atmosphereOptions && typeof parsed.atmosphereOptions === "object"
+            ? parsed.atmosphereOptions
+            : {},
         locale: parsed.locale ?? "zh",
       };
     }
@@ -104,6 +109,7 @@ function loadPrefs(): SavedPrefs {
     themeMode: "dark",
     accent: "supernova",
     atmosphereId: DEFAULT_ATMOSPHERE_PLUGIN_ID,
+    atmosphereOptions: {},
     locale: "zh",
   };
 }
@@ -135,6 +141,12 @@ export function App() {
   const [themeMode, setThemeMode] = useState<ThemeMode>(initialPrefs.themeMode);
   const [accent, setAccent] = useState<AccentId>(initialPrefs.accent);
   const [atmosphereId, setAtmosphereId] = useState<string>(initialPrefs.atmosphereId);
+  const [atmosphereOptions, setAtmosphereOptions] = useState<Record<string, string>>(
+    initialPrefs.atmosphereOptions,
+  );
+  const handleChangeAtmosphereOption = useCallback((key: string, value: string) => {
+    setAtmosphereOptions((prev) => ({ ...prev, [key]: value }));
+  }, []);
   const [locale, setLocale] = useState<Locale>(initialPrefs.locale);
   const [resolvedTheme, setResolvedTheme] = useState<ResolvedTheme>(() =>
     applyThemeToDocument(initialPrefs.themeMode, initialPrefs.accent),
@@ -265,12 +277,18 @@ export function App() {
     try {
       localStorage.setItem(
         STORAGE_PREFS,
-        JSON.stringify({ themeMode, accent, atmosphereId, locale } satisfies SavedPrefs),
+        JSON.stringify({
+          themeMode,
+          accent,
+          atmosphereId,
+          atmosphereOptions,
+          locale,
+        } satisfies SavedPrefs),
       );
     } catch {
       // ignore
     }
-  }, [themeMode, accent, atmosphereId, locale]);
+  }, [themeMode, accent, atmosphereId, atmosphereOptions, locale]);
 
   useEffect(() => {
     if (themeMode !== "system" || !window.matchMedia) return;
@@ -814,6 +832,7 @@ export function App() {
         remoteMode={selectedHeroNodeId !== null}
         pluginId={atmosphereId}
         ambientReveal={heroAmbientIdle}
+        options={atmosphereOptions}
       />
       <header className="topbar">
         <div className="topbar-left">
@@ -1185,6 +1204,7 @@ export function App() {
                 onUniversalCommand={handleUniversalCommand}
                 starterPrompts={starterPrompts}
                 atmospherePluginId={atmosphereId}
+                atmosphereOptions={atmosphereOptions}
                 hoistedAtmosphere
                 onAmbientIdleChange={setHeroAmbientIdle}
                 selectedHeroNodeId={selectedHeroNodeId}
@@ -1247,6 +1267,7 @@ export function App() {
                   resolvedTheme={resolvedTheme}
                   accent={accent}
                   atmosphereId={atmosphereId}
+                  atmosphereOptions={atmosphereOptions}
                   locale={locale}
                   connection={connection}
                   health={health}
@@ -1255,6 +1276,7 @@ export function App() {
                   onChangeTheme={setThemeMode}
                   onChangeAccent={setAccent}
                   onChangeAtmosphere={setAtmosphereId}
+                  onChangeAtmosphereOption={handleChangeAtmosphereOption}
                   onChangeLocale={setLocale}
                   onDisconnect={handleDisconnect}
                 />

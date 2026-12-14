@@ -15,6 +15,7 @@ export interface SettingsViewProps {
   resolvedTheme: ResolvedTheme;
   accent: AccentId;
   atmosphereId: string;
+  atmosphereOptions: Readonly<Record<string, string>>;
   locale: Locale;
   connection: ConnectionConfig;
   health: HealthResponse | null;
@@ -23,6 +24,7 @@ export interface SettingsViewProps {
   onChangeTheme: (mode: ThemeMode) => void;
   onChangeAccent: (accent: AccentId) => void;
   onChangeAtmosphere: (pluginId: string) => void;
+  onChangeAtmosphereOption: (key: string, value: string) => void;
   onChangeLocale: (locale: Locale) => void;
   onDisconnect: () => void;
 }
@@ -32,6 +34,7 @@ export function SettingsView({
   resolvedTheme,
   accent,
   atmosphereId,
+  atmosphereOptions,
   locale,
   connection,
   health,
@@ -40,10 +43,12 @@ export function SettingsView({
   onChangeTheme,
   onChangeAccent,
   onChangeAtmosphere,
+  onChangeAtmosphereOption,
   onChangeLocale,
   onDisconnect,
 }: SettingsViewProps) {
   const atmospherePlugins = atmosphereRegistry.list();
+  const activeAtmospherePlugin = atmosphereRegistry.resolve(atmosphereId);
   return (
     <div className="page-scroll">
       <div className="page-container">
@@ -150,6 +155,50 @@ export function SettingsView({
                 </button>
               ))}
             </div>
+            {activeAtmospherePlugin.options && activeAtmospherePlugin.options.length > 0 && (
+              <div
+                style={{
+                  marginTop: 12,
+                  paddingTop: 12,
+                  borderTop: "1px solid var(--border-subtle)",
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: 10,
+                }}
+              >
+                {activeAtmospherePlugin.options.map((opt) => {
+                  const currentVal = atmosphereOptions[opt.key] ?? opt.defaultValue;
+                  return (
+                    <div
+                      key={opt.key}
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        gap: 12,
+                        flexWrap: "wrap",
+                      }}
+                    >
+                      <span style={{ fontSize: 12, color: "var(--text-secondary)" }}>
+                        {opt.label[locale]}
+                      </span>
+                      <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                        {opt.choices.map((choice) => (
+                          <button
+                            key={choice.value}
+                            type="button"
+                            className={`quiet-toggle ${currentVal === choice.value ? "active" : ""}`}
+                            onClick={() => onChangeAtmosphereOption(opt.key, choice.value)}
+                          >
+                            {choice.label[locale]}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
           </div>
 
           <div className="field">
