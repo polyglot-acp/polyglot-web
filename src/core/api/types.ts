@@ -449,6 +449,26 @@ export interface RemoteFileReadResult {
   error?: string | null;
 }
 
+export type PromptDispatchMode = "normal" | "enqueue" | "steer";
+
+export type PromptQueueControlAction =
+  | "pause"
+  | "resume"
+  | "remove"
+  | "clear"
+  | "promote"
+  | "reorder"
+  | "update";
+
+export interface QueuedPromptItem {
+  id: string;
+  text: string;
+  attachments?: PromptAttachmentSummary[];
+  workflowModeName?: string | null;
+  senderDeviceName?: string | null;
+  createdAt?: string;
+}
+
 export interface RemoteSessionSnapshot {
   header: RemoteSessionHeader;
   seq: number;
@@ -459,6 +479,9 @@ export interface RemoteSessionSnapshot {
   configOptions?: unknown[];
   pendingApproval?: RemoteApprovalRequest | null;
   pendingApprovals?: RemoteApprovalRequest[];
+  queuedPrompts?: QueuedPromptItem[];
+  isQueuePaused?: boolean;
+  queuePauseReason?: string | null;
   plan?: RemotePlanEntry[];
   usage?: RemoteSessionUsage;
   error?: RemoteSessionError | null;
@@ -508,6 +531,11 @@ export interface DeltaOp {
   terminalMetaId?: string;
   terminalExitCode?: number;
   entries?: RemotePlanEntry[];
+  queuedPrompts?: QueuedPromptItem[];
+  isPaused?: boolean;
+  isQueuePaused?: boolean;
+  pauseReason?: string | null;
+  queuePauseReason?: string | null;
   configOptions?: unknown[];
   usage?: RemoteSessionUsage;
   error?: RemoteSessionError | null;
@@ -556,6 +584,9 @@ export interface RemoteSessionState {
   loadingMoreBefore?: boolean;
   configOptions: RemoteConfigOption[];
   pendingApprovals: RemoteApprovalRequest[];
+  queuedPrompts: QueuedPromptItem[];
+  isQueuePaused: boolean;
+  queuePauseReason?: string | null;
   plan: RemotePlanEntry[];
   usage?: RemoteSessionUsage;
   error?: RemoteSessionError | null;

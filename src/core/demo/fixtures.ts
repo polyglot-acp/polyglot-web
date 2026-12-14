@@ -444,6 +444,9 @@ export function buildDemoRemoteSessionState(
       entries: [],
       configOptions: buildDemoConfigOptions(seedHeader?.agentId || "codex"),
       pendingApprovals: [],
+      queuedPrompts: [],
+      isQueuePaused: false,
+      queuePauseReason: null,
       plan: [],
       loading: false,
     };
@@ -539,6 +542,9 @@ export function buildDemoRemoteSessionState(
         },
       },
     ],
+    queuedPrompts: [],
+    isQueuePaused: false,
+    queuePauseReason: null,
     plan: [
       { content: "Verify WS ticket auth tests", status: "completed" },
       { content: "Review working tree diff", status: "in_progress" },

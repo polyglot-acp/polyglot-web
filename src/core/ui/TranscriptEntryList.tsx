@@ -48,6 +48,12 @@ export interface TranscriptEntryListProps {
   entries: TranscriptEntry[];
   sessionKey?: string;
   workspacePath?: string;
+  /**
+   * True once the owning session is settled (`idle` or `error`), so stale
+   * `in_progress` tool calls left behind by older hosts do not flash as
+   * actively running or block auto-folding.
+   */
+  sessionSettled?: boolean;
   fallbackAgentId?: string;
   fallbackModel?: string;
   trackLabel?: string;
@@ -325,15 +331,21 @@ function TraceThoughtRow({
 function CompactToolCallRow({
   entry,
   workspacePath,
+  sessionSettled = false,
   messages,
   onOpenFile,
 }: {
   entry: ToolCallEntry;
   workspacePath?: string;
+  sessionSettled?: boolean;
   messages: Messages;
   onOpenFile?: (path: string, line?: number) => void;
 }) {
-  const status = entry.status || "pending";
+  const rawStatus = entry.status || "pending";
+  const status =
+    sessionSettled && (rawStatus === "in_progress" || rawStatus === "pending")
+      ? "completed"
+      : rawStatus;
   const statusClass =
     status === "completed"
       ? "completed"
@@ -560,15 +572,28 @@ function CompactToolCallRow({
 function ToolRunGroup({
   entries,
   workspacePath,
+  sessionSettled = false,
   messages,
   onOpenFile,
 }: {
   entries: ToolCallEntry[];
   workspacePath?: string;
+  sessionSettled?: boolean;
   messages: Messages;
   onOpenFile?: (path: string, line?: number) => void;
 }) {
-  const summary = useMemo(() => summarizeToolRun(entries), [entries]);
+  const normalizedEntries = useMemo(
+    () =>
+      sessionSettled
+        ? entries.map((e) =>
+            e.status === "in_progress" || e.status === "pending"
+              ? { ...e, status: "completed" }
+              : e,
+          )
+        : entries,
+    [entries, sessionSettled],
+  );
+  const summary = useMemo(() => summarizeToolRun(normalizedEntries), [normalizedEntries]);
   const shouldShowSummaryBar = entries.length >= AUTO_COLLAPSE_TOOL_RUN_THRESHOLD;
   const autoExpanded = !shouldShowSummaryBar || summary.hasActiveOrFailed;
   const [userExpanded, setUserExpanded] = useState<boolean | null>(null);
@@ -582,6 +607,7 @@ function ToolRunGroup({
             key={entry.id}
             entry={entry}
             workspacePath={workspacePath}
+            sessionSettled={sessionSettled}
             messages={messages}
             onOpenFile={onOpenFile}
           />
@@ -645,6 +671,7 @@ function ToolRunGroup({
               key={entry.id}
               entry={entry}
               workspacePath={workspacePath}
+              sessionSettled={sessionSettled}
               messages={messages}
               onOpenFile={onOpenFile}
             />
@@ -658,11 +685,13 @@ function ToolRunGroup({
 function TraceCluster({
   items,
   workspacePath,
+  sessionSettled = false,
   messages,
   onOpenFile,
 }: {
   items: TraceItem[];
   workspacePath?: string;
+  sessionSettled?: boolean;
   messages: Messages;
   onOpenFile?: (path: string, line?: number) => void;
 }) {
@@ -676,6 +705,7 @@ function TraceCluster({
             key={item.key}
             entries={item.entries}
             workspacePath={workspacePath}
+            sessionSettled={sessionSettled}
             messages={messages}
             onOpenFile={onOpenFile}
           />
@@ -769,6 +799,7 @@ function CopyMessageButton({
 
 interface RenderBlockOptions {
   workspacePath?: string;
+  sessionSettled?: boolean;
   fallbackAgentId?: string;
   fallbackModel?: string;
   trackLabel: string;
@@ -781,6 +812,7 @@ interface RenderBlockOptions {
 function renderTranscriptBlock(block: TranscriptBlock, opts: RenderBlockOptions) {
   const {
     workspacePath,
+    sessionSettled,
     fallbackAgentId,
     fallbackModel,
     trackLabel,
@@ -795,6 +827,7 @@ function renderTranscriptBlock(block: TranscriptBlock, opts: RenderBlockOptions)
       <TraceCluster
         items={block.items}
         workspacePath={workspacePath}
+        sessionSettled={sessionSettled}
         messages={messages}
         onOpenFile={onOpenFile}
       />
@@ -1027,6 +1060,7 @@ export function TranscriptEntryList({
   entries,
   sessionKey,
   workspacePath,
+  sessionSettled = false,
   fallbackAgentId,
   fallbackModel,
   trackLabel = "c2c",
@@ -1045,6 +1079,7 @@ export function TranscriptEntryList({
 
   const renderOpts: RenderBlockOptions = {
     workspacePath,
+    sessionSettled,
     fallbackAgentId,
     fallbackModel,
     trackLabel,

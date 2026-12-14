@@ -576,11 +576,11 @@ export function App() {
     if (!rawText && attachments.length === 0 && !workflowModeName) return;
 
     if (c2c.activeRemoteRef) {
-      if (c2c.isRemoteBusy) return;
       setComposerText("");
       const sent = await c2c.sendRemotePrompt(rawText, {
         attachments: attachments.length > 0 ? attachments : undefined,
         workflowModeName,
+        dispatchMode: payload?.dispatchMode,
       });
       if (!sent) {
         setComposerText(rawText);
@@ -1098,6 +1098,7 @@ export function App() {
                       nodeName: c2c.activeRemoteNode?.name || c2c.activeRemoteSession.nodeId,
                       agentId: c2c.activeRemoteSession.header.agentId,
                       offline: !connection.demoMode && !c2c.activeRemoteNode,
+                      allowBusyDispatch: true,
                       agents: c2c.activeRemoteNode?.agents,
                       configOptions: c2c.activeRemoteSession.configOptions,
                       updatingConfigId: c2c.updatingConfigId,
@@ -1106,9 +1107,13 @@ export function App() {
                       shellTargetLabel: remoteShellTargetLabel,
                       skills: c2c.remoteSkillsCatalog.skills,
                       commands: c2c.remoteSkillsCatalog.commands,
+                      queuedPrompts: c2c.activeRemoteSession.queuedPrompts,
+                      isQueuePaused: c2c.activeRemoteSession.isQueuePaused,
+                      queuePauseReason: c2c.activeRemoteSession.queuePauseReason,
                       onSetConfig: (configId, val) => void c2c.setRemoteConfig(configId, val),
                       onSwitchProvider: (targetAgentId) =>
                         void c2c.switchRemoteProvider(targetAgentId),
+                      onControlQueue: (action, opts) => void c2c.controlRemoteQueue(action, opts),
                       onRunShellCommand: (cmd, shared) => c2c.runRemoteShell(cmd, shared),
                       onHighlightShell: c2c.highlightRemoteShell,
                       onCompleteShell: c2c.completeRemoteShell,

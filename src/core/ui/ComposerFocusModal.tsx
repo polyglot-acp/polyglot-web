@@ -18,6 +18,7 @@ import {
   Satellite,
   Square,
   X,
+  Zap,
 } from "lucide-react";
 
 import type { ComposerAttachment } from "../api/types";
@@ -41,9 +42,11 @@ export interface ComposerFocusModalProps {
   onChange: (next: string) => void;
   onClose: () => void;
   onSubmit: () => void;
+  onSteer?: () => void;
   onStop: () => void;
   onPaste?: (e: React.ClipboardEvent<HTMLTextAreaElement>) => void;
   busy: boolean;
+  canDispatchWhileBusy?: boolean;
   disabledSend: boolean;
   agentId: string;
   agentName: string;
@@ -70,9 +73,11 @@ export function ComposerFocusModal({
   onChange,
   onClose,
   onSubmit,
+  onSteer,
   onStop,
   onPaste,
   busy,
+  canDispatchWhileBusy = false,
   disabledSend,
   agentId,
   agentName,
@@ -225,10 +230,16 @@ export function ComposerFocusModal({
   }, [onChange, value]);
 
   const handleDispatch = useCallback(() => {
-    if (busy || disabledSend) return;
+    if ((busy && !canDispatchWhileBusy) || disabledSend) return;
     onSubmit();
     onClose();
-  }, [busy, disabledSend, onClose, onSubmit]);
+  }, [busy, canDispatchWhileBusy, disabledSend, onClose, onSubmit]);
+
+  const handleSteerDispatch = useCallback(() => {
+    if (!canDispatchWhileBusy || disabledSend || !onSteer) return;
+    onSteer();
+    onClose();
+  }, [canDispatchWhileBusy, disabledSend, onClose, onSteer]);
 
   const handleEditorKeyDown = useCallback(
     (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
@@ -541,7 +552,40 @@ export function ComposerFocusModal({
               </div>
 
               <div className="composer-focus-actions">
-                {busy ? (
+                {busy && canDispatchWhileBusy ? (
+                  <>
+                    {onSteer && (
+                      <button
+                        type="button"
+                        className="composer-focus-submit-btn steer"
+                        disabled={disabledSend}
+                        onClick={handleSteerDispatch}
+                        title={messages.composerSteer}
+                      >
+                        <Zap size={13} />
+                        <span>{messages.composerSteerShort}</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="composer-focus-submit-btn send"
+                      disabled={disabledSend}
+                      onClick={handleDispatch}
+                      title={messages.composerEnqueue}
+                    >
+                      <ArrowUp size={14} strokeWidth={2.25} />
+                      <span>{messages.composerQueueShort}</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="composer-focus-submit-btn stop"
+                      onClick={onStop}
+                    >
+                      <Square size={12} fill="currentColor" />
+                      <span>{messages.stop}</span>
+                    </button>
+                  </>
+                ) : busy ? (
                   <button
                     type="button"
                     className="composer-focus-submit-btn stop"

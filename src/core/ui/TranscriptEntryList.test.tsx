@@ -287,6 +287,30 @@ describe("TranscriptEntryList redesigned trace & tool rail", () => {
     expect(screen.getByText("npm test")).toBeInTheDocument();
     expect(screen.getByText("FAIL: assertion failed")).toBeInTheDocument();
   });
+
+  it("treats stale in_progress tool calls as settled when sessionSettled is true", () => {
+    const staleRun: TranscriptEntry[] = [
+      makeToolCall("s1", { kind: "execute", status: "in_progress", title: "hostname" }),
+      makeToolCall("s2", { kind: "read", status: "completed" }),
+      makeToolCall("s3", { kind: "execute", status: "in_progress", title: "cat config" }),
+      makeToolCall("s4", { kind: "read", status: "completed" }),
+      makeToolCall("s5", { kind: "execute", status: "in_progress", title: "ls logs" }),
+    ];
+
+    render(
+      <TranscriptEntryList
+        entries={staleRun}
+        sessionSettled
+        workspacePath="/Users/dev/workspace"
+        messages={MESSAGES.zh}
+      />,
+    );
+
+    // Should auto-fold calmly and not display noisy "运行中" badges on a settled session
+    const summaryBtn = screen.getByRole("button", { name: /5 步工具调用/ });
+    expect(summaryBtn).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByText("运行中")).not.toBeInTheDocument();
+  });
 });
 
 describe("TranscriptEntryList virtualizer layout & overlap regression", () => {

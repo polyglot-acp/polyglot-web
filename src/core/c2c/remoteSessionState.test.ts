@@ -4,8 +4,12 @@ import type { HubNodeAgent, HubNodeInfo } from "../api/types";
 import {
   BYPASS_PERMISSIONS_MODE_ID,
   applyNodeInventory,
+  applySessionDelta,
+  applySessionSnapshot,
   backfillNodeAgentCapabilities,
+  createInitialRemoteSessionState,
   hydrateNodesWithAgentCache,
+  mergeNodeInventoryIntoSessionState,
   projectAgentConfigOptions,
   resolveRemoteConfigSlots,
   saveCachedNodeAgents,
@@ -159,5 +163,109 @@ describe("remoteSessionState capability caching and pagination preservation", ()
       },
     ]);
     expect(backfilled[0].agents?.find((a) => a.id === "codex")?.configOptions).toHaveLength(1);
+  });
+
+  it("clears lingering isStreaming entries on settled snapshot, status_update, and node inventory", () => {
+    const initial = createInitialRemoteSessionState("node-1", "sess-1");
+    const streamed = applySessionDelta(initial, {
+      nodeId: "node-1",
+      sessionId: "sess-1",
+      seq: 2,
+      ops: [
+        { op: "status_update", status: "running", activityState: "talking" },
+        {
+          op: "entry_append",
+          entry: {
+            type: "thought",
+            id: "th-1",
+            text: "Thinking...",
+            startedAt: "2026-12-14T16:45:00Z",
+          },
+        },
+        {
+          op: "entry_append",
+          entry: {
+            type: "assistant_message",
+            id: "msg-1",
+            text: "All done :3",
+            isStreaming: true,
+          },
+        },
+      ],
+    });
+    expect(streamed.entries[1].type === "assistant_message" && streamed.entries[1].isStreaming).toBe(
+      true,
+    );
+
+    // 1. status_update -> idle clears open streaming assistant + thought
+    const afterIdleDelta = applySessionDelta(streamed, {
+      nodeId: "node-1",
+      sessionId: "sess-1",
+      seq: 3,
+      ops: [{ op: "status_update", status: "idle", activityState: "done" }],
+    });
+    expect(
+      afterIdleDelta.entries[1].type === "assistant_message" &&
+        afterIdleDelta.entries[1].isStreaming,
+    ).toBe(false);
+    expect(
+      afterIdleDelta.entries[0].type === "thought" && Boolean(afterIdleDelta.entries[0].completedAt),
+    ).toBe(true);
+
+    // 2. mergeNodeInventoryIntoSessionState -> idle clears stale streaming state
+    const afterInventoryIdle = mergeNodeInventoryIntoSessionState(streamed, {
+      id: "sess-1",
+      nodeId: "node-1",
+      status: "idle",
+      activityState: "done",
+    });
+    expect(
+      afterInventoryIdle.entries[1].type === "assistant_message" &&
+        afterInventoryIdle.entries[1].isStreaming,
+    ).toBe(false);
+
+    // 3. applySessionSnapshot with idle header normalizes stale isStreaming: true & hydrates queue
+    const snapped = applySessionSnapshot(undefined, "node-1", {
+      header: { id: "sess-1", nodeId: "node-1", status: "idle" },
+      seq: 10,
+      entries: [
+        {
+          type: "assistant_message",
+          id: "msg-1",
+          text: "Recovered reply",
+          isStreaming: true,
+        },
+      ],
+      queuedPrompts: [{ id: "q1", text: "Follow up next" }],
+      isQueuePaused: true,
+      queuePauseReason: "manual",
+    });
+    expect(snapped.entries[0].type === "assistant_message" && snapped.entries[0].isStreaming).toBe(
+      false,
+    );
+    expect(snapped.queuedPrompts).toEqual([{ id: "q1", text: "Follow up next" }]);
+    expect(snapped.isQueuePaused).toBe(true);
+    expect(snapped.queuePauseReason).toBe("manual");
+
+    // 4. queue_replace delta replaces queued prompts & pause state
+    const afterQueueDelta = applySessionDelta(snapped, {
+      nodeId: "node-1",
+      sessionId: "sess-1",
+      seq: 11,
+      ops: [
+        {
+          op: "queue_replace",
+          queuedPrompts: [
+            { id: "q1", text: "Follow up next" },
+            { id: "q2", text: "Check logs too" },
+          ],
+          isPaused: false,
+          pauseReason: null,
+        },
+      ],
+    });
+    expect(afterQueueDelta.queuedPrompts.map((q) => q.id)).toEqual(["q1", "q2"]);
+    expect(afterQueueDelta.isQueuePaused).toBe(false);
+    expect(afterQueueDelta.header.queuedPromptCount).toBe(2);
   });
 });

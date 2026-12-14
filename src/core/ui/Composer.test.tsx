@@ -283,4 +283,90 @@ describe("Composer ! / @ / / capabilities", () => {
     );
     expect(screen.queryByRole("dialog", { name: "展开专注模式" })).toBeNull();
   });
+
+  it("supports enqueue (Enter), steer (Ctrl+Enter / button), stop, and queue controls while a remote turn is busy", () => {
+    const onSubmit = vi.fn<(payload?: ComposerSubmitPayload) => void>();
+    const onStop = vi.fn();
+    const onControlQueue = vi.fn();
+
+    const { container } = render(
+      <ControlledComposer
+        onSubmit={onSubmit}
+        onStop={onStop}
+        busy={true}
+        providerId="gemini"
+        model="gemini-4-hydrogen"
+        modePreference="auto"
+        enableGoogleSearch={false}
+        onSelectProvider={vi.fn()}
+        onSelectModel={vi.fn()}
+        onSelectMode={vi.fn()}
+        onToggleGoogleSearch={vi.fn()}
+        messages={MESSAGES.zh}
+        locale="zh"
+        remoteContext={{
+          nodeName: "MacBook Pro",
+          agentId: "agy",
+          allowBusyDispatch: true,
+          queuedPrompts: [
+            { id: "q_1", text: "重新请求一次审批" },
+            { id: "q_2", text: "顺便看下日志" },
+          ],
+          isQueuePaused: false,
+          onControlQueue,
+        }}
+      />,
+    );
+
+    const textarea = container.querySelector("textarea")!;
+    expect(textarea).not.toBeDisabled();
+
+    // Queue strip renders both queued items and forwards pause / promote / remove / clear
+    expect(screen.getByText("队列中 (2)")).toBeInTheDocument();
+    expect(screen.getByText("重新请求一次审批")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "暂停" }));
+    expect(onControlQueue).toHaveBeenCalledWith("pause");
+
+    fireEvent.click(screen.getAllByRole("button", { name: "立即插队发送" })[0]);
+    expect(onControlQueue).toHaveBeenCalledWith("promote", { itemId: "q_1" });
+
+    fireEvent.click(screen.getAllByRole("button", { name: "移出队列" })[1]);
+    expect(onControlQueue).toHaveBeenCalledWith("remove", { itemId: "q_2" });
+
+    fireEvent.click(screen.getByRole("button", { name: "清空" }));
+    expect(onControlQueue).toHaveBeenCalledWith("clear");
+
+    // Empty input while busy shows Stop button
+    fireEvent.click(screen.getByRole("button", { name: "停止" }));
+    expect(onStop).toHaveBeenCalledTimes(1);
+
+    // Typing while busy enables Enqueue (Enter) + Steer (Ctrl+Enter / button) alongside Stop
+    fireEvent.change(textarea, { target: { value: "排在后面跑" } });
+    fireEvent.keyDown(textarea, { key: "Enter" });
+    expect(onSubmit).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        text: "排在后面跑",
+        dispatchMode: "enqueue",
+      }),
+    );
+
+    fireEvent.change(textarea, { target: { value: "先停一下改方向" } });
+    fireEvent.keyDown(textarea, { key: "Enter", ctrlKey: true });
+    expect(onSubmit).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        text: "先停一下改方向",
+        dispatchMode: "steer",
+      }),
+    );
+
+    fireEvent.change(textarea, { target: { value: "点按钮插话" } });
+    fireEvent.click(screen.getByRole("button", { name: /中途打断并立即发送/ }));
+    expect(onSubmit).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        text: "点按钮插话",
+        dispatchMode: "steer",
+      }),
+    );
+  });
 });

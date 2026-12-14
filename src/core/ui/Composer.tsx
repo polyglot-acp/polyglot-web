@@ -1,12 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowUp,
+  ChevronDown,
+  ChevronRight,
   Clock,
   EyeOff,
   Flag,
   Globe,
   ListChecks,
   Maximize2,
+  Pause,
   Play,
   Satellite,
   Shield,
@@ -25,6 +28,9 @@ import type {
   ComposerWorkflowModeId,
   HubNodeAgent,
   ModePreference,
+  PromptDispatchMode,
+  PromptQueueControlAction,
+  QueuedPromptItem,
   RemoteCommandSummary,
   RemoteConfigOption,
   RemoteSkillSummary,
@@ -64,6 +70,7 @@ export interface ComposerSubmitPayload {
   text: string;
   attachments: ComposerAttachment[];
   workflowModeName?: ComposerWorkflowModeId;
+  dispatchMode?: PromptDispatchMode;
 }
 
 export interface ComposerRemoteContext {
@@ -71,6 +78,7 @@ export interface ComposerRemoteContext {
   agentId?: string;
   agentMenuLabel?: string;
   offline?: boolean;
+  allowBusyDispatch?: boolean;
   agents?: HubNodeAgent[];
   configOptions?: RemoteConfigOption[];
   updatingConfigId?: string | null;
@@ -79,8 +87,15 @@ export interface ComposerRemoteContext {
   shellTargetLabel?: string | null;
   skills?: RemoteSkillSummary[];
   commands?: RemoteCommandSummary[];
+  queuedPrompts?: QueuedPromptItem[];
+  isQueuePaused?: boolean;
+  queuePauseReason?: string | null;
   onSetConfig?: (configId: string, value: string) => void;
   onSwitchProvider?: (targetAgentId: string) => void;
+  onControlQueue?: (
+    action: PromptQueueControlAction,
+    opts?: { itemId?: string; text?: string },
+  ) => void;
   onRunShellCommand?: (command: string, sharedWithAgent: boolean) => Promise<boolean> | void;
   onHighlightShell?: (command: string) => Promise<ShellHighlightResult>;
   onCompleteShell?: (command: string, cursorOffset: number) => Promise<ShellCompletionResult>;
@@ -431,6 +446,16 @@ export function Composer({
     shellMode !== null && shellCompletion && shellCompletion.items.length > 0,
   );
 
+  const [queueCollapsed, setQueueCollapsed] = useState(false);
+
+  const canDispatchWhileBusy = Boolean(
+    busy &&
+      !heroMode &&
+      remoteContext?.allowBusyDispatch &&
+      !remoteContext.offline &&
+      shellMode === null,
+  );
+
   const placeholder =
     shellMode === "localOnly"
       ? messages.shellPrivatePlaceholder
@@ -438,9 +463,11 @@ export function Composer({
         ? messages.shellSharedPlaceholder
         : workflowMode
           ? workflowMode.hintText
-          : remoteContext
-            ? messages.remoteComposerPlaceholder(remoteContext.nodeName)
-            : messages.composerPlaceholder;
+          : canDispatchWhileBusy
+            ? messages.remoteBusyPlaceholder
+            : remoteContext
+              ? messages.remoteComposerPlaceholder(remoteContext.nodeName)
+              : messages.composerPlaceholder;
 
   const isDisabledSend =
     shellMode !== null
@@ -718,36 +745,53 @@ export function Composer({
     setShellCompIdx(0);
   }, [activeRef, applyShellCompletionItem, remoteContext, setValueAndCursor, value]);
 
-  const handleDispatchSubmit = useCallback(() => {
-    if (shellMode !== null) {
-      const cmd = value.trim();
-      if (!cmd || !remoteContext?.onRunShellCommand || remoteContext.offline || remoteContext.runningShell) {
+  const handleDispatchSubmit = useCallback(
+    (overrideDispatchMode?: PromptDispatchMode) => {
+      if (shellMode !== null) {
+        const cmd = value.trim();
+        if (!cmd || !remoteContext?.onRunShellCommand || remoteContext.offline || remoteContext.runningShell) {
+          return;
+        }
+        const mode = shellMode;
+        shellHistoryRef.current = [
+          { cmd, mode },
+          ...shellHistoryRef.current.filter((h) => h.cmd !== cmd),
+        ].slice(0, 40);
+        setShellHistoryIdx(-1);
+        setShellCompletion(null);
+        setShellSpans([]);
+        setShellMode(null);
+        onChange("");
+        void remoteContext.onRunShellCommand(cmd, mode === "agentAware");
         return;
       }
-      const mode = shellMode;
-      shellHistoryRef.current = [
-        { cmd, mode },
-        ...shellHistoryRef.current.filter((h) => h.cmd !== cmd),
-      ].slice(0, 40);
-      setShellHistoryIdx(-1);
-      setShellCompletion(null);
-      setShellSpans([]);
-      setShellMode(null);
-      onChange("");
-      void remoteContext.onRunShellCommand(cmd, mode === "agentAware");
-      return;
-    }
 
-    if (busy || isDisabledSend) return;
-    const payload: ComposerSubmitPayload = {
-      text: value,
-      attachments: [...attachments],
-      workflowModeName: workflowMode?.slashName,
-    };
-    setAttachments([]);
-    setWorkflowMode(null);
-    onSubmit(payload);
-  }, [attachments, busy, isDisabledSend, onChange, onSubmit, remoteContext, shellMode, value, workflowMode]);
+      if ((busy && !canDispatchWhileBusy) || isDisabledSend) return;
+      const dispatchMode =
+        overrideDispatchMode ?? (canDispatchWhileBusy ? "enqueue" : undefined);
+      const payload: ComposerSubmitPayload = {
+        text: value,
+        attachments: [...attachments],
+        workflowModeName: workflowMode?.slashName,
+        ...(dispatchMode ? { dispatchMode } : {}),
+      };
+      setAttachments([]);
+      setWorkflowMode(null);
+      onSubmit(payload);
+    },
+    [
+      attachments,
+      busy,
+      canDispatchWhileBusy,
+      isDisabledSend,
+      onChange,
+      onSubmit,
+      remoteContext,
+      shellMode,
+      value,
+      workflowMode,
+    ],
+  );
 
   function handlePaste(e: React.ClipboardEvent<HTMLTextAreaElement>) {
     const items = e.clipboardData?.items;
@@ -949,10 +993,14 @@ export function Composer({
       return;
     }
 
-    // 6. Enter to submit (Shift+Enter inserts newline)
+    // 6. Enter to submit (Shift+Enter inserts newline; Ctrl/Cmd+Enter steers while busy)
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
-      handleDispatchSubmit();
+      if (canDispatchWhileBusy && (e.ctrlKey || e.metaKey)) {
+        handleDispatchSubmit("steer");
+      } else {
+        handleDispatchSubmit();
+      }
     }
   }
 
@@ -970,28 +1018,60 @@ export function Composer({
         type="button"
         className={`composer-action-btn shell-run ${isLocalOnlyShell ? "private" : "shared"}`}
         disabled={isDisabledSend}
-        onClick={handleDispatchSubmit}
+        onClick={() => handleDispatchSubmit()}
         title={messages.shellRunAction}
         aria-label={messages.shellRunAction}
       >
         <Play size={13} fill="currentColor" />
       </button>
     ) : busy ? (
-      <button
-        type="button"
-        className="composer-action-btn stop"
-        onClick={onStop}
-        title={messages.stop}
-        aria-label={messages.stop}
-      >
-        <Square size={12} fill="currentColor" />
-      </button>
+      canDispatchWhileBusy && !isDisabledSend ? (
+        <div className="composer-busy-actions">
+          <button
+            type="button"
+            className="composer-action-btn steer"
+            onClick={() => handleDispatchSubmit("steer")}
+            title={messages.composerSteer}
+            aria-label={messages.composerSteer}
+          >
+            <Zap size={13.5} />
+          </button>
+          <button
+            type="button"
+            className="composer-action-btn send"
+            onClick={() => handleDispatchSubmit("enqueue")}
+            title={messages.composerEnqueue}
+            aria-label={messages.composerEnqueue}
+          >
+            <ArrowUp size={15} strokeWidth={2.25} />
+          </button>
+          <button
+            type="button"
+            className="composer-action-btn stop"
+            onClick={onStop}
+            title={messages.stop}
+            aria-label={messages.stop}
+          >
+            <Square size={11.5} fill="currentColor" />
+          </button>
+        </div>
+      ) : (
+        <button
+          type="button"
+          className="composer-action-btn stop"
+          onClick={onStop}
+          title={messages.stop}
+          aria-label={messages.stop}
+        >
+          <Square size={12} fill="currentColor" />
+        </button>
+      )
     ) : (
       <button
         type="button"
         className="composer-action-btn send"
         disabled={isDisabledSend}
-        onClick={handleDispatchSubmit}
+        onClick={() => handleDispatchSubmit()}
         title={messages.send}
         aria-label={messages.send}
       >
@@ -1469,6 +1549,98 @@ export function Composer({
       </button>
     ) : null;
 
+  const queuedPrompts = remoteContext?.queuedPrompts ?? [];
+  const isQueuePaused = Boolean(remoteContext?.isQueuePaused);
+  const queueStrip =
+    !heroMode && queuedPrompts.length > 0 ? (
+      <div className="composer-queue-strip">
+        <div className="composer-queue-header">
+          <button
+            type="button"
+            className="composer-queue-toggle"
+            aria-expanded={!queueCollapsed}
+            onClick={() => setQueueCollapsed((prev) => !prev)}
+          >
+            {queueCollapsed ? <ChevronRight size={12} /> : <ChevronDown size={12} />}
+            <span className="composer-queue-title">
+              {messages.queueHeaderCount(queuedPrompts.length)}
+            </span>
+            <span className={`composer-queue-hint ${isQueuePaused ? "is-paused" : ""}`}>
+              {isQueuePaused ? messages.queuePausedLabel : messages.queueAutoSendHint}
+            </span>
+          </button>
+
+          {remoteContext?.onControlQueue && (
+            <div className="composer-queue-header-actions">
+              <button
+                type="button"
+                className="composer-queue-ctrl-btn"
+                disabled={Boolean(remoteContext.offline)}
+                onClick={() =>
+                  remoteContext.onControlQueue?.(isQueuePaused ? "resume" : "pause")
+                }
+              >
+                {isQueuePaused ? <Play size={11} /> : <Pause size={11} />}
+                <span>
+                  {isQueuePaused ? messages.queueResumeAction : messages.queuePauseAction}
+                </span>
+              </button>
+              <button
+                type="button"
+                className="composer-queue-ctrl-btn danger"
+                disabled={Boolean(remoteContext.offline)}
+                onClick={() => remoteContext.onControlQueue?.("clear")}
+              >
+                <span>{messages.queueClearAction}</span>
+              </button>
+            </div>
+          )}
+        </div>
+
+        {!queueCollapsed && (
+          <div className="composer-queue-items">
+            {queuedPrompts.map((item, idx) => (
+              <div key={item.id} className="composer-queue-item">
+                <span className="composer-queue-index">{idx + 1}</span>
+                <span className="composer-queue-text" title={item.text}>
+                  {item.workflowModeName ? `/${item.workflowModeName} ` : ""}
+                  {item.text}
+                </span>
+                {remoteContext?.onControlQueue && (
+                  <div className="composer-queue-item-actions">
+                    <button
+                      type="button"
+                      className="composer-queue-icon-btn promote"
+                      disabled={Boolean(remoteContext.offline)}
+                      title={messages.queuePromoteTooltip}
+                      aria-label={messages.queuePromoteTooltip}
+                      onClick={() =>
+                        remoteContext.onControlQueue?.("promote", { itemId: item.id })
+                      }
+                    >
+                      <Zap size={11.5} />
+                    </button>
+                    <button
+                      type="button"
+                      className="composer-queue-icon-btn remove"
+                      disabled={Boolean(remoteContext.offline)}
+                      title={messages.queueRemoveTooltip}
+                      aria-label={messages.queueRemoveTooltip}
+                      onClick={() =>
+                        remoteContext.onControlQueue?.("remove", { itemId: item.id })
+                      }
+                    >
+                      <X size={11.5} />
+                    </button>
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    ) : null;
+
   const focusModal = (
     <ComposerFocusModal
       open={focusModalOpen}
@@ -1478,10 +1650,12 @@ export function Composer({
         setFocusModalOpen(false);
         window.requestAnimationFrame(() => activeRef.current?.focus());
       }}
-      onSubmit={handleDispatchSubmit}
+      onSubmit={() => handleDispatchSubmit()}
+      onSteer={canDispatchWhileBusy ? () => handleDispatchSubmit("steer") : undefined}
       onStop={onStop}
       onPaste={handlePaste}
       busy={busy}
+      canDispatchWhileBusy={canDispatchWhileBusy}
       disabledSend={isDisabledSend}
       agentId={activeAgentId}
       agentName={activeAgentName}
@@ -1528,7 +1702,12 @@ export function Composer({
   return (
     <div className="composer-anchor">
       {activePopover}
-      <div className={`composer-card docked ${shellCardClass} ${busy ? "is-busy" : ""}`}>
+      {queueStrip}
+      <div
+        className={`composer-card docked ${shellCardClass} ${busy ? "is-busy" : ""} ${
+          canDispatchWhileBusy ? "can-busy-dispatch" : ""
+        }`}
+      >
         {modePillsAndAttachments}
         <div className="composer-docked-row">
           {textareaElement}

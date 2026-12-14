@@ -9,6 +9,9 @@ import type {
   ConnectionConfig,
   HubNodeInfo,
   NodeSkillsListResult,
+  PromptDispatchMode,
+  PromptQueueControlAction,
+  QueuedPromptItem,
   RemoteApprovalRequest,
   RemoteFileReadResult,
   RemoteSessionHeader,
@@ -866,9 +869,13 @@ export function useC2CRemote({
   const sendRemotePrompt = useCallback(
     async (
       prompt: string,
-      opts?: { attachments?: ComposerAttachment[]; workflowModeName?: string },
+      opts?: {
+        attachments?: ComposerAttachment[];
+        workflowModeName?: string;
+        dispatchMode?: PromptDispatchMode;
+      },
     ): Promise<boolean> => {
-      if (!connection || !activeRemoteRef || isRemoteBusy) return false;
+      if (!connection || !activeRemoteRef) return false;
       const hasContent =
         prompt.trim().length > 0 ||
         Boolean(opts?.attachments && opts.attachments.length > 0) ||
@@ -876,7 +883,47 @@ export function useC2CRemote({
       if (!hasContent) return false;
       onErrorRef.current(null);
 
+      const effectiveDispatchMode: PromptDispatchMode =
+        opts?.dispatchMode ?? (isRemoteBusy ? "enqueue" : "normal");
+
       if (connection.demoMode) {
+        const key = remoteSessionKey(activeRemoteRef.nodeId, activeRemoteRef.sessionId);
+        if (isRemoteBusy && effectiveDispatchMode === "enqueue") {
+          const newItem: QueuedPromptItem = {
+            id: `demo_q_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+            text: prompt,
+            ...(opts?.workflowModeName ? { workflowModeName: opts.workflowModeName } : {}),
+            senderDeviceName: deviceName || "Polyglot Web",
+            createdAt: new Date().toISOString(),
+          };
+          setRemoteSessionsByKey((prev) => {
+            const cur =
+              prev[key] ??
+              buildDemoRemoteSessionState(activeRemoteRef.nodeId, activeRemoteRef.sessionId);
+            const nextQueue = [...cur.queuedPrompts, newItem];
+            return {
+              ...prev,
+              [key]: applySessionDelta(cur, {
+                nodeId: activeRemoteRef.nodeId,
+                sessionId: activeRemoteRef.sessionId,
+                seq: cur.seq + 1,
+                ops: [
+                  {
+                    op: "queue_replace",
+                    queuedPrompts: nextQueue,
+                    isPaused: cur.isQueuePaused,
+                    pauseReason: cur.queuePauseReason ?? null,
+                  },
+                ],
+              }),
+            };
+          });
+          return true;
+        }
+        if (isRemoteBusy && effectiveDispatchMode === "steer") {
+          demoRemoteAbortRef.current?.abort();
+          demoRemoteAbortRef.current = null;
+        }
         await runDemoRemoteTurn(activeRemoteRef.nodeId, activeRemoteRef.sessionId, prompt, opts);
         return true;
       }
@@ -892,6 +939,7 @@ export function useC2CRemote({
           prompt,
           attachments: opts?.attachments,
           workflowModeName: opts?.workflowModeName,
+          dispatchMode: effectiveDispatchMode,
           senderDeviceName: deviceName || "Polyglot Web",
         });
         return true;
@@ -901,6 +949,102 @@ export function useC2CRemote({
       }
     },
     [activeRemoteRef, connection, deviceName, isRemoteBusy, runDemoRemoteTurn],
+  );
+
+  const controlRemoteQueue = useCallback(
+    async (
+      action: PromptQueueControlAction,
+      opts?: {
+        itemId?: string;
+        text?: string;
+        oldIndex?: number;
+        newIndex?: number;
+        pauseReason?: string;
+      },
+    ): Promise<boolean> => {
+      const target = activeRemoteRefCurrent.current;
+      if (!target || !connection) return false;
+      onErrorRef.current(null);
+
+      if (connection.demoMode) {
+        const key = remoteSessionKey(target.nodeId, target.sessionId);
+        let promotedPrompt: string | null = null;
+        setRemoteSessionsByKey((prev) => {
+          const cur = prev[key];
+          if (!cur) return prev;
+          let nextQueue = [...cur.queuedPrompts];
+          let nextPaused = cur.isQueuePaused;
+          let nextReason = cur.queuePauseReason ?? null;
+
+          if (action === "pause") {
+            nextPaused = true;
+            nextReason = opts?.pauseReason ?? "manual";
+          } else if (action === "resume") {
+            nextPaused = false;
+            nextReason = null;
+          } else if (action === "clear") {
+            nextQueue = [];
+            nextPaused = false;
+            nextReason = null;
+          } else if (action === "remove" && opts?.itemId) {
+            nextQueue = nextQueue.filter((q) => q.id !== opts.itemId);
+          } else if (action === "promote" && opts?.itemId) {
+            const found = nextQueue.find((q) => q.id === opts.itemId);
+            if (found) {
+              promotedPrompt = found.text;
+              nextQueue = nextQueue.filter((q) => q.id !== opts.itemId);
+            }
+          }
+
+          return {
+            ...prev,
+            [key]: applySessionDelta(cur, {
+              nodeId: target.nodeId,
+              sessionId: target.sessionId,
+              seq: cur.seq + 1,
+              ops: [
+                {
+                  op: "queue_replace",
+                  queuedPrompts: nextQueue,
+                  isPaused: nextPaused,
+                  pauseReason: nextReason,
+                },
+              ],
+            }),
+          };
+        });
+        if (promotedPrompt) {
+          demoRemoteAbortRef.current?.abort();
+          demoRemoteAbortRef.current = null;
+          await runDemoRemoteTurn(target.nodeId, target.sessionId, promotedPrompt);
+        }
+        return true;
+      }
+
+      try {
+        const socket = hubSocketRef.current;
+        if (!socket) {
+          throw new Error("Hub WebSocket is not connected.");
+        }
+        await socket.controlPromptQueue({
+          nodeId: target.nodeId,
+          sessionId: target.sessionId,
+          action,
+          itemId: opts?.itemId,
+          text: opts?.text,
+          oldIndex: opts?.oldIndex,
+          newIndex: opts?.newIndex,
+          pauseReason: opts?.pauseReason,
+        });
+        return true;
+      } catch (err) {
+        onErrorRef.current(
+          err instanceof Error ? err.message : "Failed to update remote prompt queue",
+        );
+        return false;
+      }
+    },
+    [connection, runDemoRemoteTurn],
   );
 
   const runRemoteShell = useCallback(
@@ -2040,6 +2184,7 @@ export function useC2CRemote({
     createAndSendRemotePrompt,
     createAndRunRemoteShell,
     sendRemotePrompt,
+    controlRemoteQueue,
     runRemoteShell,
     highlightRemoteShell,
     highlightNodeShell,

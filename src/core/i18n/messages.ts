@@ -87,6 +87,19 @@ export interface Messages {
   toolFailedLabel: string;
   toolFailedCount: (count: number) => string;
   toolDiffTruncated: string;
+  remoteBusyPlaceholder: string;
+  composerEnqueue: string;
+  composerSteer: string;
+  composerQueueShort: string;
+  composerSteerShort: string;
+  queueHeaderCount: (count: number) => string;
+  queueAutoSendHint: string;
+  queuePausedLabel: string;
+  queuePauseAction: string;
+  queueResumeAction: string;
+  queueClearAction: string;
+  queuePromoteTooltip: string;
+  queueRemoveTooltip: string;
   approvalRequired: string;
   approveCancel: string;
   approveDecline: string;
@@ -245,6 +258,19 @@ export const MESSAGES: Record<Locale, Messages> = {
     toolFailedLabel: "失败",
     toolFailedCount: (n) => `${n} 项失败`,
     toolDiffTruncated: "已精简展示变更片段",
+    remoteBusyPlaceholder: "运行中：回车加入队列，Ctrl+Enter 中途打断插话…",
+    composerEnqueue: "加入队列，当前回复完成后自动发送 (Enter)",
+    composerSteer: "中途打断并立即发送 (Ctrl+Enter)",
+    composerQueueShort: "排队",
+    composerSteerShort: "插话",
+    queueHeaderCount: (n) => `队列中 (${n})`,
+    queueAutoSendHint: "当前回复完成后自动发送",
+    queuePausedLabel: "队列已暂停",
+    queuePauseAction: "暂停",
+    queueResumeAction: "恢复",
+    queueClearAction: "清空",
+    queuePromoteTooltip: "立即插队发送",
+    queueRemoveTooltip: "移出队列",
     approvalRequired: "需要确认审批",
     approveCancel: "取消 / 拒绝",
     approveDecline: "拒绝",
@@ -401,6 +427,19 @@ export const MESSAGES: Record<Locale, Messages> = {
     toolFailedLabel: "failed",
     toolFailedCount: (n) => `${n} failed`,
     toolDiffTruncated: "Showing changed hunk",
+    remoteBusyPlaceholder: "Running: Enter to queue next, Ctrl+Enter to steer…",
+    composerEnqueue: "Queue next after current turn (Enter)",
+    composerSteer: "Steer / interrupt now (Ctrl+Enter)",
+    composerQueueShort: "Queue",
+    composerSteerShort: "Steer",
+    queueHeaderCount: (n) => `Queued (${n})`,
+    queueAutoSendHint: "Auto-sends after current turn",
+    queuePausedLabel: "Queue paused",
+    queuePauseAction: "Pause",
+    queueResumeAction: "Resume",
+    queueClearAction: "Clear",
+    queuePromoteTooltip: "Send now (promote)",
+    queueRemoveTooltip: "Remove from queue",
     approvalRequired: "Approval Required",
     approveCancel: "Cancel / Deny",
     approveDecline: "Decline",

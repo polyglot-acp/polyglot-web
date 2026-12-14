@@ -406,6 +406,7 @@ export function RemoteTranscriptView({
         <TranscriptEntryList
           sessionKey={`${session.nodeId}:${session.sessionId}`}
           workspacePath={header.workspacePath}
+          sessionSettled={status === "idle" || status === "error"}
           entries={session.entries}
           fallbackAgentId={header.agentId}
           fallbackModel={header.currentModelLabel ?? header.currentModelId ?? undefined}

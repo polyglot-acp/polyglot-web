@@ -3,6 +3,7 @@ import type {
   HubNodeAgent,
   HubNodeInfo,
   NodeInventoryPayload,
+  QueuedPromptItem,
   RemoteApprovalRequest,
   RemoteCommandSummary,
   RemoteConfigOption,
@@ -749,6 +750,63 @@ export function extractHeaderConfigSummary(
  * state so topbar titles, agent IDs, and model/effort badges stay in sync even
  * when updated on Desktop or via another connected client.
  */
+function isSettledSessionStatus(status?: string | null): boolean {
+  return status === "idle" || status === "error";
+}
+
+function settleOpenStreamingEntries(entries: TranscriptEntry[]): TranscriptEntry[] {
+  let mutated = false;
+  let nowIso: string | null = null;
+  const next = entries.map((entry) => {
+    if (entry.type === "assistant_message" && entry.isStreaming) {
+      mutated = true;
+      return { ...entry, isStreaming: false };
+    }
+    if (entry.type === "thought" && !entry.completedAt) {
+      mutated = true;
+      nowIso ??= new Date().toISOString();
+      return { ...entry, completedAt: nowIso };
+    }
+    return entry;
+  });
+  return mutated ? next : entries;
+}
+
+function normalizeQueuedPrompts(raw: unknown): QueuedPromptItem[] {
+  if (!Array.isArray(raw)) return [];
+  const out: QueuedPromptItem[] = [];
+  for (let i = 0; i < raw.length; i += 1) {
+    const item = raw[i];
+    if (!item || typeof item !== "object") continue;
+    const obj = item as Record<string, unknown>;
+    const id = typeof obj.id === "string" && obj.id.trim() ? obj.id.trim() : `q_${i}`;
+    const text =
+      typeof obj.text === "string"
+        ? obj.text
+        : typeof obj.prompt === "string"
+          ? obj.prompt
+          : "";
+    if (!text.trim() && !Array.isArray(obj.attachments) && !obj.workflowModeName) {
+      continue;
+    }
+    out.push({
+      id,
+      text,
+      ...(Array.isArray(obj.attachments)
+        ? { attachments: obj.attachments as QueuedPromptItem["attachments"] }
+        : {}),
+      ...(typeof obj.workflowModeName === "string"
+        ? { workflowModeName: obj.workflowModeName }
+        : {}),
+      ...(typeof obj.senderDeviceName === "string"
+        ? { senderDeviceName: obj.senderDeviceName }
+        : {}),
+      ...(typeof obj.createdAt === "string" ? { createdAt: obj.createdAt } : {}),
+    });
+  }
+  return out;
+}
+
 export function mergeNodeInventoryIntoSessionState(
   state: RemoteSessionState,
   incoming: RemoteSessionHeader,
@@ -771,8 +829,14 @@ export function mergeNodeInventoryIntoSessionState(
         )
       : state.configOptions;
 
+  const settledEntries =
+    isSettledSessionStatus(incoming.status) && state.pendingApprovals.length === 0
+      ? settleOpenStreamingEntries(state.entries)
+      : state.entries;
+
   return {
     ...state,
+    entries: settledEntries,
     configOptions: nextConfigOptions,
     header: {
       ...state.header,
@@ -808,6 +872,9 @@ export function createInitialRemoteSessionState(
     entries: [],
     configOptions: [],
     pendingApprovals: [],
+    queuedPrompts: [],
+    isQueuePaused: false,
+    queuePauseReason: null,
     plan: [],
     loading: true,
   };
@@ -865,7 +932,7 @@ export function applySessionSnapshot(
   const configOptions = isBypassActive
     ? syncBypassModeInConfigOptions(rawConfigOptions, BYPASS_PERMISSIONS_MODE_ID)
     : rawConfigOptions;
-  const entries = Array.isArray(snapshot.entries) ? snapshot.entries : [];
+  const rawEntries = Array.isArray(snapshot.entries) ? snapshot.entries : [];
   const configSummary = extractHeaderConfigSummary(configOptions);
   const mergedHeader: RemoteSessionHeader = {
     ...(current?.header ?? { id: sessionId }),
@@ -875,6 +942,27 @@ export function applySessionSnapshot(
     id: sessionId,
     nodeId,
   };
+  const entries = isSettledSessionStatus(mergedHeader.status)
+    ? settleOpenStreamingEntries(rawEntries)
+    : rawEntries;
+  const queuedPrompts = Array.isArray(snapshot.queuedPrompts)
+    ? normalizeQueuedPrompts(snapshot.queuedPrompts)
+    : current?.loading
+      ? current.queuedPrompts
+      : [];
+  const isQueuePaused =
+    typeof snapshot.isQueuePaused === "boolean"
+      ? snapshot.isQueuePaused
+      : current?.loading
+        ? current.isQueuePaused
+        : false;
+  const queuePauseReason =
+    snapshot.queuePauseReason !== undefined
+      ? snapshot.queuePauseReason
+      : current?.loading
+        ? current.queuePauseReason ?? null
+        : null;
+  mergedHeader.queuedPromptCount = queuedPrompts.length;
   if (
     !mergedHeader.customTitle &&
     isPlaceholderTitle(mergedHeader.title, sessionId)
@@ -912,6 +1000,9 @@ export function applySessionSnapshot(
     loadingMoreBefore: false,
     configOptions,
     pendingApprovals,
+    queuedPrompts,
+    isQueuePaused,
+    queuePauseReason,
     plan: Array.isArray(snapshot.plan) ? snapshot.plan : current?.plan ?? [],
     usage: snapshot.usage ?? current?.usage,
     error: snapshot.error ?? null,
@@ -1142,8 +1233,12 @@ function applySingleDeltaOp(state: RemoteSessionState, op: DeltaOp): RemoteSessi
             : nextStatus === "running" || nextStatus === "idle"
               ? null
               : state.error;
+      const nextEntries = isSettledSessionStatus(nextStatus)
+        ? settleOpenStreamingEntries(state.entries)
+        : state.entries;
       return {
         ...state,
+        entries: nextEntries,
         header: {
           ...state.header,
           status: nextStatus,
@@ -1151,6 +1246,34 @@ function applySingleDeltaOp(state: RemoteSessionState, op: DeltaOp): RemoteSessi
           title: nextTitle,
         },
         error: nextError,
+      };
+    }
+
+    case "queue_replace": {
+      const nextQueue = normalizeQueuedPrompts(op.queuedPrompts);
+      const nextPaused =
+        typeof op.isPaused === "boolean"
+          ? op.isPaused
+          : typeof op.isQueuePaused === "boolean"
+            ? op.isQueuePaused
+            : state.isQueuePaused;
+      const nextReason =
+        op.pauseReason !== undefined
+          ? op.pauseReason
+          : op.queuePauseReason !== undefined
+            ? op.queuePauseReason
+            : nextPaused
+              ? state.queuePauseReason ?? null
+              : null;
+      return {
+        ...state,
+        queuedPrompts: nextQueue,
+        isQueuePaused: nextPaused,
+        queuePauseReason: nextReason,
+        header: {
+          ...state.header,
+          queuedPromptCount: nextQueue.length,
+        },
       };
     }
 

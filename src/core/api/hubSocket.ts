@@ -9,6 +9,8 @@ import type {
   NodeInventoryPayload,
   NodePresencePayload,
   NodeSkillsListResult,
+  PromptDispatchMode,
+  PromptQueueControlAction,
   RemoteApprovalRequest,
   RemoteCommandSummary,
   RemoteConfigOption,
@@ -76,8 +78,20 @@ export interface SendRemotePromptInput {
   prompt: string;
   attachments?: ComposerAttachment[];
   workflowModeName?: string;
+  dispatchMode?: PromptDispatchMode;
   clientMessageId?: string;
   senderDeviceName?: string;
+}
+
+export interface ControlPromptQueueInput {
+  nodeId: string;
+  sessionId: string;
+  action: PromptQueueControlAction;
+  itemId?: string;
+  text?: string;
+  oldIndex?: number;
+  newIndex?: number;
+  pauseReason?: string;
 }
 
 export interface RunRemoteShellInput {
@@ -454,11 +468,28 @@ export class HubSocket {
     if (input.workflowModeName) {
       payload.workflowModeName = input.workflowModeName;
     }
+    if (input.dispatchMode && input.dispatchMode !== "normal") {
+      payload.dispatchMode = input.dispatchMode;
+    }
     if (input.senderDeviceName) {
       payload.senderDeviceName = input.senderDeviceName;
     }
     this.sendEnvelope("prompt.send", payload, input.nodeId);
     return clientMessageId;
+  }
+
+  async controlPromptQueue(input: ControlPromptQueueInput): Promise<void> {
+    const payload: Record<string, unknown> = {
+      nodeId: input.nodeId,
+      sessionId: input.sessionId,
+      action: input.action,
+    };
+    if (input.itemId) payload.itemId = input.itemId;
+    if (input.text !== undefined) payload.text = input.text;
+    if (typeof input.oldIndex === "number") payload.oldIndex = input.oldIndex;
+    if (typeof input.newIndex === "number") payload.newIndex = input.newIndex;
+    if (input.pauseReason !== undefined) payload.pauseReason = input.pauseReason;
+    await this.sendRpc("prompt.queue.control", payload, input.nodeId);
   }
 
   async runSessionShell(input: RunRemoteShellInput): Promise<RunRemoteShellResult> {
