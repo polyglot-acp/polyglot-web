@@ -722,8 +722,8 @@ function KeplerOrbitalCanvas({
 
       if (starsP > 0.02) {
         ctx.strokeStyle = textPrimaryColor;
-        ctx.lineWidth = 0.8;
-        ctx.globalAlpha = (pal.isDark ? 0.095 : 0.075) * stageProgress(assembly, 0.16, 0.52);
+        ctx.lineWidth = pal.isDark ? 0.8 : 0.95;
+        ctx.globalAlpha = (pal.isDark ? 0.095 : 0.19) * stageProgress(assembly, 0.16, 0.52);
         ctx.beginPath();
         for (const seg of ASTRO_PLATE.asterisms) {
           ctx.moveTo(offsetX + seg.from.x * scaleFit + starShiftX, offsetY + seg.from.y * scaleFit + starShiftY);
@@ -732,7 +732,8 @@ function KeplerOrbitalCanvas({
         ctx.stroke();
       }
 
-      const starBaseScale = pal.isDark ? 1.0 : 0.38;
+      const starBaseScale = pal.isDark ? 1.0 : 0.92;
+      const starRadiusScale = pal.isDark ? 1.0 : 1.28;
       const starsLen = ASTRO_PLATE.stars.length;
       const nowSec = now * 0.001;
       for (let si = 0; si < starsLen; si++) {
@@ -750,10 +751,18 @@ function KeplerOrbitalCanvas({
           ? 1
           : 0.78 + 0.22 * Math.sin(nowSec * ((Math.PI * 2) / s.twinkleDur) + s.twinkleDelay);
 
+        const starAlpha = Math.min(1, s.opacity * starBaseScale * calm * twinkle * starLocalP);
+        const starRadius = s.radius * starRadiusScale * (0.45 + 0.55 * starLocalP);
         ctx.fillStyle = s.warm ? orbitalColor : textPrimaryColor;
-        ctx.globalAlpha = s.opacity * starBaseScale * calm * twinkle * starLocalP;
+        if (!pal.isDark && s.mag < 1.8) {
+          ctx.globalAlpha = starAlpha * 0.22;
+          ctx.beginPath();
+          ctx.arc(px, py, starRadius * 2.25, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.globalAlpha = starAlpha;
         ctx.beginPath();
-        ctx.arc(px, py, s.radius * (0.45 + 0.55 * starLocalP), 0, Math.PI * 2);
+        ctx.arc(px, py, starRadius, 0, Math.PI * 2);
         ctx.fill();
 
         targets.push({

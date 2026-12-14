@@ -81,6 +81,7 @@
  * ============================================================================ */
 
 .app-shell {
+  position: relative;
   display: flex;
   flex-direction: column;
   height: 100%;
@@ -91,19 +92,22 @@
 }
 
 .topbar {
+  position: relative;
   height: var(--topbar-height);
   flex-shrink: 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
   padding: 0 14px;
-  background: var(--surface-glass);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
-  border-bottom: 1px solid var(--border-subtle);
+  background: color-mix(in srgb, var(--bg-subtle) 56%, transparent);
+  border-bottom: 1px solid color-mix(in srgb, var(--border-subtle) 75%, transparent);
   gap: 8px;
   user-select: none;
   z-index: 20;
+}
+
+:root[data-theme="light"] .topbar {
+  background: color-mix(in srgb, var(--bg-subtle) 52%, transparent);
 }
 
 .topbar-left,
@@ -285,6 +289,7 @@ body.col-resizing * {
   flex: 1;
   min-height: 0;
   position: relative;
+  z-index: 1;
   overflow: hidden;
 }
 
@@ -296,12 +301,16 @@ body.col-resizing * {
   position: relative;
   width: var(--sidebar-width);
   flex-shrink: 0;
-  background: var(--bg-subtle);
+  background: color-mix(in srgb, var(--bg-subtle) 64%, transparent);
   border-right: 1px solid color-mix(in srgb, var(--border-subtle) 65%, transparent);
   display: flex;
   flex-direction: column;
   transition: width var(--dur-normal) var(--ease-out), transform var(--dur-normal) var(--ease-out);
   overflow: hidden;
+}
+
+:root[data-theme="light"] .sidebar {
+  background: color-mix(in srgb, var(--bg-subtle) 60%, transparent);
 }
 
 .sidebar.resizing,
@@ -2685,12 +2694,16 @@ body.col-resizing .panel-resizer:active::after {
   position: relative;
   width: var(--context-width);
   flex-shrink: 0;
-  background: var(--bg-subtle);
+  background: color-mix(in srgb, var(--bg-subtle) 64%, transparent);
   border-left: 1px solid color-mix(in srgb, var(--border-subtle) 65%, transparent);
   display: flex;
   flex-direction: column;
   transition: width var(--dur-normal) var(--ease-out);
   overflow: hidden;
+}
+
+:root[data-theme="light"] .context-panel {
+  background: color-mix(in srgb, var(--bg-subtle) 60%, transparent);
 }
 
 .context-panel.closed {
@@ -3516,6 +3529,9 @@ details[open] > summary .disclosure-chevron {
     width: min(280px, 84vw) !important;
     max-width: 84vw;
     z-index: 45;
+    background: color-mix(in srgb, var(--bg-subtle) 92%, transparent);
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
     box-shadow: var(--shadow-overlay);
   }
   .sidebar.closed {
@@ -3535,6 +3551,9 @@ details[open] > summary .disclosure-chevron {
     width: min(320px, 88vw) !important;
     max-width: 88vw;
     z-index: 45;
+    background: color-mix(in srgb, var(--bg-subtle) 92%, transparent);
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
     box-shadow: var(--shadow-overlay);
   }
   .context-panel.closed {

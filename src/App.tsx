@@ -805,6 +805,16 @@ export function App() {
   return (
     <MotionConfig reducedMotion="user">
       <div className="app-shell">
+      <AerospaceAtmosphere
+        active={
+          activePage === "workbench" &&
+          !c2c.activeRemoteSession &&
+          !activeSession
+        }
+        remoteMode={selectedHeroNodeId !== null}
+        pluginId={atmosphereId}
+        ambientReveal={heroAmbientIdle}
+      />
       <header className="topbar">
         <div className="topbar-left">
           <button
@@ -956,16 +966,6 @@ export function App() {
         )}
 
         <main className="main-stage">
-          <AerospaceAtmosphere
-            active={
-              activePage === "workbench" &&
-              !c2c.activeRemoteSession &&
-              !activeSession
-            }
-            remoteMode={selectedHeroNodeId !== null}
-            pluginId={atmosphereId}
-            ambientReveal={heroAmbientIdle}
-          />
           {connection.demoMode && (
             <div className="demo-banner">
               <span className="demo-banner-text">{messages.demoBanner}</span>
