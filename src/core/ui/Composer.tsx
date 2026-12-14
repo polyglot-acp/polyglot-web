@@ -32,7 +32,10 @@ import type {
   ShellHighlightResult,
   ShellHighlightSpan,
 } from "../api/types";
-import { resolveRemoteConfigSlots } from "../c2c/remoteSessionState";
+import {
+  BYPASS_PERMISSIONS_MODE_ID,
+  resolveRemoteConfigSlots,
+} from "../c2c/remoteSessionState";
 import type { Locale, Messages } from "../i18n/messages";
 import { PROVIDER_CATALOG } from "../theme/presets";
 import { AerospaceSelect, type AerospaceSelectOption } from "./AerospaceSelect";
@@ -503,7 +506,9 @@ export function Composer({
     if (!el) return;
     el.style.height = "auto";
     const maxH = heroMode ? 240 : 180;
-    el.style.height = `${Math.min(el.scrollHeight, maxH)}px`;
+    const nextH = Math.min(el.scrollHeight, maxH);
+    el.style.height = `${nextH}px`;
+    el.style.overflowY = value.length > 0 && el.scrollHeight > maxH ? "auto" : "hidden";
   }, [value, activeRef, heroMode, shellMode]);
 
   const setValueAndCursor = useCallback(
@@ -1123,15 +1128,34 @@ export function Composer({
               <AerospaceSelect
                 ariaLabel={messages.executionModeLabel}
                 value={slots.mode.currentValue}
-                options={slots.mode.options.map((c) => ({
-                  value: c.value,
-                  label: c.name,
-                  description: c.description,
-                  group: c.group,
-                }))}
+                options={(() => {
+                  const base = slots.mode!.options.map((c) => ({
+                    value: c.value,
+                    label: c.name,
+                    description: c.description,
+                    group: c.group,
+                  }));
+                  if (!base.some((c) => c.value === BYPASS_PERMISSIONS_MODE_ID)) {
+                    base.push({
+                      value: BYPASS_PERMISSIONS_MODE_ID,
+                      label: locale === "zh" ? "跳过权限审批" : "Bypass Permissions",
+                      description:
+                        locale === "zh"
+                          ? "自动放行全部编辑、命令与工具调用（无需确认）"
+                          : "Auto-approve all edits, commands, and tool calls",
+                      group: null,
+                    });
+                  }
+                  return base;
+                })()}
                 variant="ghost"
                 placement="top"
                 align="right"
+                className={
+                  slots.mode.currentValue === BYPASS_PERMISSIONS_MODE_ID
+                    ? "composer-mode-bypass"
+                    : undefined
+                }
                 icon={<Shield size={11.5} />}
                 menuHeader={slots.mode.name || messages.executionModeLabel}
                 menuFooter={collabFooter}

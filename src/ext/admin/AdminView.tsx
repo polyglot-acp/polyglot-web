@@ -444,7 +444,8 @@ export function AdminView({
                 </button>
               </form>
 
-              <table className="data-table">
+              <div className="table-scroll-wrap">
+                <table className="data-table">
                 <thead>
                   <tr>
                     <th>Provider</th>
@@ -496,6 +497,7 @@ export function AdminView({
                   )}
                 </tbody>
               </table>
+              </div>
             </div>
 
             <form className="tonal-card" onSubmit={handleSaveCredential}>
@@ -631,6 +633,7 @@ export function AdminView({
 
             <div className="tonal-card">
               <div className="tonal-card-title">{messages.usersAndInvites}</div>
+              <div className="table-scroll-wrap">
               <table className="data-table">
                 <thead>
                   <tr>
@@ -661,6 +664,7 @@ export function AdminView({
                   ))}
                 </tbody>
               </table>
+              </div>
             </div>
 
             <form className="tonal-card" onSubmit={handleCreateUser}>
@@ -724,6 +728,7 @@ export function AdminView({
         {tab === "roles" && isAdmin && (
           <div className="tonal-card">
             <div className="tonal-card-title">{messages.rolesAndPolicy}</div>
+            <div className="table-scroll-wrap">
             <table className="data-table">
               <thead>
                 <tr>
@@ -758,12 +763,14 @@ export function AdminView({
                 ))}
               </tbody>
             </table>
+            </div>
           </div>
         )}
 
         {tab === "devices" && isAdmin && (
           <div className="tonal-card">
             <div className="tonal-card-title">{messages.devices}</div>
+            <div className="table-scroll-wrap">
             <table className="data-table">
               <thead>
                 <tr>
@@ -805,6 +812,7 @@ export function AdminView({
                 ))}
               </tbody>
             </table>
+            </div>
           </div>
         )}
       </div>

@@ -221,6 +221,9 @@ function MonacoCodeView({ ctx }: { ctx: PreviewPluginContext }) {
     </div>
   );
 
+  const isCompactViewport =
+    typeof window !== "undefined" && window.innerWidth <= 640;
+
   if (tab === "diff" && typeof file.diffBaselineText === "string") {
     return (
       <div className="flex-1 min-h-0 w-full h-full">
@@ -240,13 +243,16 @@ function MonacoCodeView({ ctx }: { ctx: PreviewPluginContext }) {
               minimap: { enabled: false },
               scrollBeyondLastLine: false,
               fontFamily: "var(--font-mono)",
-              fontSize: 12.5,
+              fontSize: isCompactViewport ? 12 : 12.5,
               lineHeight: 20,
-              wordWrap: "off",
+              wordWrap: isCompactViewport ? "on" : "off",
+              lineNumbersMinChars: isCompactViewport ? 3 : 5,
+              glyphMargin: !isCompactViewport,
+              folding: !isCompactViewport,
               automaticLayout: true,
               scrollbar: {
-                verticalScrollbarSize: 10,
-                horizontalScrollbarSize: 10,
+                verticalScrollbarSize: isCompactViewport ? 6 : 10,
+                horizontalScrollbarSize: isCompactViewport ? 6 : 10,
                 alwaysConsumeMouseWheel: false,
               },
             }}
@@ -296,15 +302,18 @@ function MonacoCodeView({ ctx }: { ctx: PreviewPluginContext }) {
             minimap: { enabled: false },
             scrollBeyondLastLine: false,
             fontFamily: "var(--font-mono)",
-            fontSize: 12.5,
+            fontSize: isCompactViewport ? 12 : 12.5,
             lineHeight: 20,
-            folding: true,
+            wordWrap: isCompactViewport ? "on" : "off",
+            lineNumbersMinChars: isCompactViewport ? 3 : 5,
+            glyphMargin: !isCompactViewport,
+            folding: !isCompactViewport,
             renderLineHighlight: "line",
             automaticLayout: true,
             padding: { top: 10, bottom: 24 },
             scrollbar: {
-              verticalScrollbarSize: 10,
-              horizontalScrollbarSize: 10,
+              verticalScrollbarSize: isCompactViewport ? 6 : 10,
+              horizontalScrollbarSize: isCompactViewport ? 6 : 10,
               alwaysConsumeMouseWheel: false,
             },
           }}

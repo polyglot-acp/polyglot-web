@@ -385,6 +385,26 @@ export function resolveRemoteConfigSlots(
   return { model, thought, speed, mode, collaboration, extras };
 }
 
+export const BYPASS_PERMISSIONS_MODE_ID = "bypass-permissions";
+
+function syncBypassModeInConfigOptions(
+  configOptions: RemoteConfigOption[],
+  currentModeId?: string | null,
+): RemoteConfigOption[] {
+  if (currentModeId !== BYPASS_PERMISSIONS_MODE_ID) {
+    return configOptions;
+  }
+  let matched = false;
+  const updated = configOptions.map((opt) => {
+    if (classifyConfigOptionSlot(opt) === "mode") {
+      matched = true;
+      return { ...opt, currentValue: BYPASS_PERMISSIONS_MODE_ID };
+    }
+    return opt;
+  });
+  return matched ? updated : configOptions;
+}
+
 export function extractHeaderConfigSummary(
   configOptions: RemoteConfigOption[],
 ): Partial<RemoteSessionHeader> {
@@ -426,8 +446,19 @@ export function mergeNodeInventoryIntoSessionState(
       ? incomingTitle
       : state.header.title || incomingTitle || state.sessionId;
 
+  const nextModeId = incoming.currentModeId ?? state.header.currentModeId;
+  const nextConfigOptions =
+    incoming.currentModeId !== undefined && incoming.currentModeId !== state.header.currentModeId
+      ? state.configOptions.map((opt) =>
+          classifyConfigOptionSlot(opt) === "mode"
+            ? { ...opt, currentValue: incoming.currentModeId! }
+            : opt,
+        )
+      : state.configOptions;
+
   return {
     ...state,
+    configOptions: nextConfigOptions,
     header: {
       ...state.header,
       ...incoming,
@@ -439,7 +470,7 @@ export function mergeNodeInventoryIntoSessionState(
       currentModelLabel: incoming.currentModelLabel ?? state.header.currentModelLabel,
       currentThoughtLevelLabel:
         incoming.currentThoughtLevelLabel ?? state.header.currentThoughtLevelLabel,
-      currentModeId: incoming.currentModeId ?? state.header.currentModeId,
+      currentModeId: nextModeId,
     },
   };
 }
@@ -512,15 +543,20 @@ export function applySessionSnapshot(
     ? mergePendingApprovals(current.pendingApprovals, snapshotApprovals)
     : snapshotApprovals;
 
-  const configOptions = Array.isArray(snapshot.configOptions)
+  const rawConfigOptions = Array.isArray(snapshot.configOptions)
     ? normalizeConfigOptions(snapshot.configOptions)
     : current?.configOptions ?? [];
+  const isBypassActive = snapshot.header?.currentModeId === BYPASS_PERMISSIONS_MODE_ID;
+  const configOptions = isBypassActive
+    ? syncBypassModeInConfigOptions(rawConfigOptions, BYPASS_PERMISSIONS_MODE_ID)
+    : rawConfigOptions;
   const entries = Array.isArray(snapshot.entries) ? snapshot.entries : [];
   const configSummary = extractHeaderConfigSummary(configOptions);
   const mergedHeader: RemoteSessionHeader = {
     ...(current?.header ?? { id: sessionId }),
     ...snapshot.header,
     ...configSummary,
+    ...(isBypassActive ? { currentModeId: BYPASS_PERMISSIONS_MODE_ID } : {}),
     id: sessionId,
     nodeId,
   };
@@ -823,7 +859,12 @@ function applySingleDeltaOp(state: RemoteSessionState, op: DeltaOp): RemoteSessi
 
     case "config_options_replace": {
       if (!Array.isArray(op.configOptions)) return state;
-      const nextOpts = normalizeConfigOptions(op.configOptions);
+      const rawNextOpts = normalizeConfigOptions(op.configOptions);
+      const preserveBypass =
+        state.header.currentModeId === BYPASS_PERMISSIONS_MODE_ID;
+      const nextOpts = preserveBypass
+        ? syncBypassModeInConfigOptions(rawNextOpts, BYPASS_PERMISSIONS_MODE_ID)
+        : rawNextOpts;
       const summary = extractHeaderConfigSummary(nextOpts);
       return {
         ...state,
@@ -831,6 +872,7 @@ function applySingleDeltaOp(state: RemoteSessionState, op: DeltaOp): RemoteSessi
         header: {
           ...state.header,
           ...summary,
+          ...(preserveBypass ? { currentModeId: BYPASS_PERMISSIONS_MODE_ID } : {}),
         },
       };
     }

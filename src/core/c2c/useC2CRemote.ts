@@ -30,6 +30,7 @@ import type { Locale } from "../i18n/messages";
 import type { CreateRemoteSessionFormInput } from "../ui/Sidebar";
 import type { InlineImageResult, RemoteImageResolver } from "../ui/MarkdownView";
 import {
+  BYPASS_PERMISSIONS_MODE_ID,
   applyApprovalRequested,
   applyApprovalResolved,
   applyNodeInventory,
@@ -1191,11 +1192,19 @@ export function useC2CRemote({
       const prevState = remoteSessionsRef.current[key];
       if (!prevState) return;
 
+      const isBypassMode = value === BYPASS_PERMISSIONS_MODE_ID;
+      const wireConfigId = isBypassMode ? "mode" : configId;
+
       // Optimistically update local configOptions & header summary.
       const optimisticOptions = prevState.configOptions.map((opt) =>
-        opt.id === configId ? { ...opt, currentValue: value } : opt,
+        opt.id === configId || (isBypassMode && opt.id === "mode")
+          ? { ...opt, currentValue: value }
+          : opt,
       );
-      const summaryPatch = extractHeaderConfigSummary(optimisticOptions);
+      const summaryPatch = {
+        ...extractHeaderConfigSummary(optimisticOptions),
+        ...(isBypassMode ? { currentModeId: BYPASS_PERMISSIONS_MODE_ID } : {}),
+      };
       setRemoteSessionsByKey((prev) => {
         const cur = prev[key];
         if (!cur) return prev;
@@ -1229,7 +1238,7 @@ export function useC2CRemote({
         await socket.setSessionConfig({
           nodeId: target.nodeId,
           sessionId: target.sessionId,
-          configId,
+          configId: wireConfigId,
           value,
         });
       } catch (err) {
