@@ -230,4 +230,57 @@ describe("Composer ! / @ / / capabilities", () => {
       }),
     );
   });
+
+  it("opens Focus Mode via expand button or Ctrl+Shift+E, supports Write/Split/Preview and Markdown formatting, and submits on Ctrl+Enter", () => {
+    const onSubmit = vi.fn<(payload?: ComposerSubmitPayload) => void>();
+
+    render(
+      <ControlledComposer
+        heroMode
+        initialValue="Draft prompt"
+        onSubmit={onSubmit}
+        onStop={vi.fn()}
+        busy={false}
+        providerId="gemini"
+        model="gemini-4-hydrogen"
+        modePreference="auto"
+        enableGoogleSearch={false}
+        onSelectProvider={vi.fn()}
+        onSelectModel={vi.fn()}
+        onSelectMode={vi.fn()}
+        onToggleGoogleSearch={vi.fn()}
+        messages={MESSAGES.zh}
+        locale="zh"
+      />,
+    );
+
+    // 1. Expand button opens Focus Mode dialog
+    fireEvent.click(screen.getByRole("button", { name: "展开专注模式" }));
+    expect(screen.getByRole("dialog", { name: "展开专注模式" })).toBeInTheDocument();
+
+    const focusEditor = screen.getByLabelText(/在专注模式中从容编写长 Prompt/) as HTMLTextAreaElement;
+    expect(focusEditor.value).toBe("Draft prompt");
+
+    // 2. Plain Enter does NOT submit in Focus Mode
+    fireEvent.keyDown(focusEditor, { key: "Enter" });
+    expect(onSubmit).not.toHaveBeenCalled();
+
+    // 3. Markdown Bold button wraps selected text
+    focusEditor.setSelectionRange(0, 5);
+    fireEvent.click(screen.getByRole("button", { name: "Bold" }));
+    expect(focusEditor.value).toBe("**Draft** prompt");
+
+    // 4. Switch to Preview tab renders formatted Markdown
+    fireEvent.click(screen.getByRole("tab", { name: "预览" }));
+    expect(screen.getByText("Draft").tagName.toLowerCase()).toBe("strong");
+
+    // 5. Switch back to Write tab and submit with Ctrl+Enter
+    fireEvent.click(screen.getByRole("tab", { name: "编辑" }));
+    const editorAgain = screen.getByLabelText(/在专注模式中从容编写长 Prompt/);
+    fireEvent.keyDown(editorAgain, { key: "Enter", ctrlKey: true });
+    expect(onSubmit).toHaveBeenCalledWith(
+      expect.objectContaining({ text: "**Draft** prompt" }),
+    );
+    expect(screen.queryByRole("dialog", { name: "展开专注模式" })).toBeNull();
+  });
 });

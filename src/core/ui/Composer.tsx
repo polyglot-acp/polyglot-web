@@ -6,6 +6,7 @@ import {
   Flag,
   Globe,
   ListChecks,
+  Maximize2,
   Play,
   Satellite,
   Shield,
@@ -55,6 +56,7 @@ import {
   SlashCommandPopover,
   type SessionReferenceOption,
 } from "./ComposerOverlays";
+import { ComposerFocusModal } from "./ComposerFocusModal";
 import { LunarPhaseGlyph, lunarPhaseForChoice } from "./LunarPhaseGlyph";
 import { ProviderGlyph } from "./ProviderGlyph";
 
@@ -67,6 +69,7 @@ export interface ComposerSubmitPayload {
 export interface ComposerRemoteContext {
   nodeName: string;
   agentId?: string;
+  agentMenuLabel?: string;
   offline?: boolean;
   agents?: HubNodeAgent[];
   configOptions?: RemoteConfigOption[];
@@ -271,6 +274,9 @@ export function Composer({
   const [mentionSelectedIdx, setMentionSelectedIdx] = useState(0);
   const mentionEpochRef = useRef(0);
   const attCounterRef = useRef(0);
+
+  // Focused Prompt Editor modal state (mirrors Desktop ComposerFocusDialog)
+  const [focusModalOpen, setFocusModalOpen] = useState(false);
 
   const canUseShell = Boolean(remoteContext?.onRunShellCommand);
 
@@ -480,10 +486,13 @@ export function Composer({
       value: a.id,
       label: a.name || a.id,
       icon: <ProviderGlyph agentId={a.id} size={13} branded={a.installed !== false} />,
-      badge: a.installed === false ? messages.notInstalled : a.version ?? null,
+      badge: a.installed === false ? messages.notInstalled : a.tierLabel ?? a.version ?? null,
       disabled: a.installed === false && a.id !== remoteContext?.agentId,
     }));
   }, [remoteContext?.agents, remoteContext?.agentId, messages.notInstalled]);
+
+  const agentSelectLabel =
+    remoteContext?.agentMenuLabel ?? (heroMode ? messages.agentLabel : messages.switchAgentLabel);
 
   // Exact Desktop slot deduplication: max 1 model, 1 thought (+folded speed), 1 mode (+folded collab)
   const slots = useMemo(
@@ -928,6 +937,18 @@ export function Composer({
       return;
     }
 
+    // 5b. Ctrl/Cmd+Shift+E opens Focused Prompt Editor (mirrors Desktop)
+    if (
+      shellMode === null &&
+      (e.metaKey || e.ctrlKey) &&
+      e.shiftKey &&
+      e.key.toLowerCase() === "e"
+    ) {
+      e.preventDefault();
+      setFocusModalOpen(true);
+      return;
+    }
+
     // 6. Enter to submit (Shift+Enter inserts newline)
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
@@ -1035,18 +1056,18 @@ export function Composer({
         <>
           {remoteAgentOptions.length > 0 && remoteContext.onSwitchProvider ? (
             <AerospaceSelect
-              ariaLabel={messages.switchAgentLabel}
+              ariaLabel={agentSelectLabel}
               value={remoteContext.agentId ?? remoteAgentOptions[0].value}
               options={remoteAgentOptions}
               variant="ghost"
               placement="top"
-              menuHeader={messages.switchAgentLabel}
+              menuHeader={agentSelectLabel}
               disabled={busy || Boolean(remoteContext.offline)}
               busy={Boolean(remoteContext.switchingProvider)}
               title={
                 remoteContext.switchingProvider
                   ? messages.switchingAgent
-                  : messages.switchAgentLabel
+                  : agentSelectLabel
               }
               onChange={(nextAgent) => remoteContext.onSwitchProvider?.(nextAgent)}
             />
@@ -1421,6 +1442,69 @@ export function Composer({
           ? "remote-uplink"
           : "";
 
+  const activeModelDisplayLabel = useMemo(() => {
+    if (remoteContext) {
+      if (slots.model?.currentValue) {
+        return (
+          slots.model.options.find((c) => c.value === slots.model!.currentValue)?.name ||
+          slots.model.currentValue
+        );
+      }
+      return null;
+    }
+    return model || null;
+  }, [model, remoteContext, slots.model]);
+
+  const focusExpandButton =
+    shellMode === null ? (
+      <button
+        type="button"
+        className="composer-ghost-icon-btn composer-focus-expand-btn"
+        disabled={Boolean(remoteContext?.offline)}
+        title={messages.focusModeTooltip}
+        aria-label={messages.focusModeOpen}
+        onClick={() => setFocusModalOpen(true)}
+      >
+        <Maximize2 size={13} />
+      </button>
+    ) : null;
+
+  const focusModal = (
+    <ComposerFocusModal
+      open={focusModalOpen}
+      value={value}
+      onChange={onChange}
+      onClose={() => {
+        setFocusModalOpen(false);
+        window.requestAnimationFrame(() => activeRef.current?.focus());
+      }}
+      onSubmit={handleDispatchSubmit}
+      onStop={onStop}
+      onPaste={handlePaste}
+      busy={busy}
+      disabledSend={isDisabledSend}
+      agentId={activeAgentId}
+      agentName={activeAgentName}
+      modelLabel={activeModelDisplayLabel}
+      remoteNodeName={remoteContext?.nodeName ?? null}
+      workflowMode={workflowMode}
+      onClearWorkflowMode={() => setWorkflowMode(null)}
+      attachments={attachments}
+      onRemoveAttachment={(id) => setAttachments((prev) => prev.filter((a) => a.id !== id))}
+      onClickAttachment={
+        remoteContext?.onPreviewFile
+          ? (att) => {
+              const targetPath = att.path || att.relativePath;
+              if (targetPath && att.kind === "file") {
+                remoteContext.onPreviewFile?.(targetPath);
+              }
+            }
+          : undefined
+      }
+      messages={messages}
+    />
+  );
+
   if (heroMode) {
     return (
       <div className="composer-anchor">
@@ -1430,9 +1514,13 @@ export function Composer({
           <div className="composer-hero-input-wrap">{textareaElement}</div>
           <div className="composer-toolbar hero">
             {controlsStrip}
-            {actionButton}
+            <div className="composer-toolbar-right">
+              {focusExpandButton}
+              {actionButton}
+            </div>
           </div>
         </div>
+        {focusModal}
       </div>
     );
   }
@@ -1446,8 +1534,12 @@ export function Composer({
           {textareaElement}
           {actionButton}
         </div>
-        <div className="composer-toolbar docked">{controlsStrip}</div>
+        <div className="composer-toolbar docked">
+          {controlsStrip}
+          <div className="composer-toolbar-right">{focusExpandButton}</div>
+        </div>
       </div>
+      {focusModal}
     </div>
   );
 }

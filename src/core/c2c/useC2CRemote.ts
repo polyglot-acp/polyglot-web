@@ -36,15 +36,19 @@ import {
   applyNodeInventory,
   applySessionDelta,
   applySessionSnapshot,
+  backfillNodeAgentCapabilities,
   buildPreviewImageSrc,
   createInitialRemoteSessionState,
   extractHeaderConfigSummary,
+  hydrateNodesWithAgentCache,
   isPreviewableImageFile,
   mergeNodeInventoryIntoSessionState,
   mergeNodePresence,
   normalizeConfigOptions,
   prependRemoteEntriesPage,
+  projectAgentConfigOptions,
   remoteSessionKey,
+  saveCachedNodeAgents,
   upsertNodeSessionHeader,
 } from "./remoteSessionState";
 
@@ -219,9 +223,18 @@ export function useC2CRemote({
         }
       },
       onNodePresence: (incomingNodes) => {
-        setNodes((prev) => mergeNodePresence(prev, incomingNodes));
+        setNodes((prev) => hydrateNodesWithAgentCache(mergeNodePresence(prev, incomingNodes)));
       },
       onNodeInventory: (inventory) => {
+        if (inventory.nodeId && Array.isArray(inventory.agents) && inventory.agents.length > 0) {
+          saveCachedNodeAgents(inventory.nodeId, inventory.agents);
+          const prefix = `${inventory.nodeId}::`;
+          for (const k of skillsCacheRef.current.keys()) {
+            if (k.startsWith(prefix)) {
+              skillsCacheRef.current.delete(k);
+            }
+          }
+        }
         setNodes((prev) => applyNodeInventory(prev, inventory));
         if (inventory.nodeId && Array.isArray(inventory.sessions) && inventory.sessions.length > 0) {
           setRemoteSessionsByKey((prev) => {
@@ -270,8 +283,24 @@ export function useC2CRemote({
           return changed ? next : prev;
         });
         const headerToSync = mergedHeader ?? snapshot.header;
-        if (headerToSync) {
-          setNodes((prev) => upsertNodeSessionHeader(prev, nodeId, headerToSync));
+        const normalizedSnapshotOpts = Array.isArray(snapshot.configOptions)
+          ? normalizeConfigOptions(snapshot.configOptions)
+          : [];
+        if (headerToSync || normalizedSnapshotOpts.length > 0) {
+          setNodes((prev) => {
+            let next = headerToSync
+              ? upsertNodeSessionHeader(prev, nodeId, headerToSync)
+              : prev;
+            if (normalizedSnapshotOpts.length > 0) {
+              next = backfillNodeAgentCapabilities(
+                next,
+                nodeId,
+                headerToSync?.agentId,
+                normalizedSnapshotOpts,
+              );
+            }
+            return next;
+          });
         }
       },
       onSessionDelta: (nodeId, delta) => {
@@ -944,26 +973,25 @@ export function useC2CRemote({
     [connection],
   );
 
-  const highlightRemoteShell = useCallback(
-    async (command: string): Promise<ShellHighlightResult> => {
-      const target = activeRemoteRefCurrent.current;
-      if (!target || !connection) return { spans: [] };
-      const key = remoteSessionKey(target.nodeId, target.sessionId);
-      const workspacePath = remoteSessionsRef.current[key]?.header.workspacePath;
-
+  const highlightNodeShell = useCallback(
+    async (
+      nodeId: string,
+      command: string,
+      workspacePath?: string,
+    ): Promise<ShellHighlightResult> => {
+      if (!nodeId || !connection) return { spans: [] };
       if (connection.demoMode) {
         const res = buildDemoShellHighlight(command);
         setRemoteShellInfo({ platform: res.platform, shellName: res.shellName });
         return res;
       }
-
       const socket = hubSocketRef.current;
       if (!socket || socket.getStatus() !== "connected") {
         return { spans: [] };
       }
       try {
         const res = await socket.highlightShell({
-          nodeId: target.nodeId,
+          nodeId,
           command,
           workspacePath,
         });
@@ -978,10 +1006,57 @@ export function useC2CRemote({
     [connection],
   );
 
+  const highlightRemoteShell = useCallback(
+    async (command: string): Promise<ShellHighlightResult> => {
+      const target = activeRemoteRefCurrent.current;
+      if (!target) return { spans: [] };
+      const key = remoteSessionKey(target.nodeId, target.sessionId);
+      const workspacePath = remoteSessionsRef.current[key]?.header.workspacePath;
+      return highlightNodeShell(target.nodeId, command, workspacePath);
+    },
+    [highlightNodeShell],
+  );
+
+  const completeNodeShell = useCallback(
+    async (
+      nodeId: string,
+      command: string,
+      cursorOffset: number,
+      workspacePath?: string,
+    ): Promise<ShellCompletionResult> => {
+      const empty: ShellCompletionResult = {
+        replaceStart: cursorOffset,
+        replaceEnd: cursorOffset,
+        prefix: "",
+        commonPrefix: "",
+        items: [],
+      };
+      if (!nodeId || !connection) return empty;
+      if (connection.demoMode) {
+        return buildDemoShellComplete(command, cursorOffset);
+      }
+      const socket = hubSocketRef.current;
+      if (!socket || socket.getStatus() !== "connected") {
+        return empty;
+      }
+      try {
+        return await socket.completeShell({
+          nodeId,
+          command,
+          cursorOffset,
+          workspacePath,
+        });
+      } catch {
+        return empty;
+      }
+    },
+    [connection],
+  );
+
   const completeRemoteShell = useCallback(
     async (command: string, cursorOffset: number): Promise<ShellCompletionResult> => {
       const target = activeRemoteRefCurrent.current;
-      if (!target || !connection) {
+      if (!target) {
         return {
           replaceStart: cursorOffset,
           replaceEnd: cursorOffset,
@@ -992,36 +1067,74 @@ export function useC2CRemote({
       }
       const key = remoteSessionKey(target.nodeId, target.sessionId);
       const workspacePath = remoteSessionsRef.current[key]?.header.workspacePath;
+      return completeNodeShell(target.nodeId, command, cursorOffset, workspacePath);
+    },
+    [completeNodeShell],
+  );
 
-      if (connection.demoMode) {
-        return buildDemoShellComplete(command, cursorOffset);
+  const searchNodeWorkspaceFiles = useCallback(
+    async (
+      nodeId: string,
+      query: string,
+      workspacePath?: string,
+    ): Promise<ShellCompletionItem[]> => {
+      const trimmed = query.trim();
+      if (!nodeId || !connection) return [];
+      const seen = new Set<string>();
+      const out: ShellCompletionItem[] = [];
+      const syntheticCmd = `cat ${trimmed}`;
+      const res = await completeNodeShell(
+        nodeId,
+        syntheticCmd,
+        syntheticCmd.length,
+        workspacePath,
+      );
+      for (const item of res.items) {
+        if (item.kind === "file" || item.kind === "directory") {
+          const cleanVal = item.value.replace(/^["']|["']$/g, "");
+          const normKey = cleanVal.replaceAll("\\", "/").toLowerCase();
+          if (!normKey || seen.has(normKey)) continue;
+          seen.add(normKey);
+          out.push({
+            ...item,
+            value: cleanVal,
+            label: item.label || cleanVal,
+          });
+        }
       }
+      return out.slice(0, 40);
+    },
+    [completeNodeShell, connection],
+  );
+
+  const fetchNodeSkills = useCallback(
+    async (
+      nodeId: string,
+      workspacePath?: string,
+      agentId?: string,
+    ): Promise<NodeSkillsListResult> => {
+      if (!nodeId || !connection) return { skills: [], commands: [] };
+      if (connection.demoMode) {
+        return buildDemoNodeSkillsList();
+      }
+      const cacheKey = `${nodeId}::${workspacePath ?? ""}::${agentId ?? ""}`;
+      const cached = skillsCacheRef.current.get(cacheKey);
+      if (cached) return cached;
 
       const socket = hubSocketRef.current;
       if (!socket || socket.getStatus() !== "connected") {
-        return {
-          replaceStart: cursorOffset,
-          replaceEnd: cursorOffset,
-          prefix: "",
-          commonPrefix: "",
-          items: [],
-        };
+        return { skills: [], commands: [] };
       }
       try {
-        return await socket.completeShell({
-          nodeId: target.nodeId,
-          command,
-          cursorOffset,
-          workspacePath,
+        const res = await socket.listNodeSkills({
+          nodeId,
+          workspacePath: workspacePath || undefined,
+          agentId: agentId || undefined,
         });
+        skillsCacheRef.current.set(cacheKey, res);
+        return res;
       } catch {
-        return {
-          replaceStart: cursorOffset,
-          replaceEnd: cursorOffset,
-          prefix: "",
-          commonPrefix: "",
-          items: [],
-        };
+        return { skills: [], commands: [] };
       }
     },
     [connection],
@@ -1396,15 +1509,24 @@ export function useC2CRemote({
             },
           };
         });
-        setNodes((prev) =>
-          upsertNodeSessionHeader(prev, target.nodeId, {
+        setNodes((prev) => {
+          let next = upsertNodeSessionHeader(prev, target.nodeId, {
             ...(res.session ?? { id: target.sessionId }),
             id: target.sessionId,
             nodeId: target.nodeId,
             agentId: res.session?.agentId || targetAgentId,
             ...summary,
-          }),
-        );
+          });
+          if (nextConfigOptions && nextConfigOptions.length > 0) {
+            next = backfillNodeAgentCapabilities(
+              next,
+              target.nodeId,
+              res.session?.agentId || targetAgentId,
+              nextConfigOptions,
+            );
+          }
+          return next;
+        });
       } catch (err) {
         if (prevStateSnapshot) {
           setRemoteSessionsByKey((prev) => ({
@@ -1471,10 +1593,11 @@ export function useC2CRemote({
     [connection],
   );
 
-  // Clear negative/failed image cache entries whenever the Hub WebSocket reconnects
-  // so images that failed while disconnected recover automatically.
+  // Clear negative/failed image cache entries and stale skills catalog whenever
+  // the Hub WebSocket reconnects so updated host state recovers automatically.
   useEffect(() => {
     if (wsStatus !== "connected") return;
+    skillsCacheRef.current.clear();
     for (const [k, v] of assetCacheRef.current.entries()) {
       if (!v.exists) {
         assetCacheRef.current.delete(k);
@@ -1663,6 +1786,9 @@ export function useC2CRemote({
       projectId?: string;
       workspacePath?: string;
       agentId?: string;
+      modelId?: string;
+      thoughtLevel?: string;
+      modeId?: string;
       prompt: string;
       attachments?: ComposerAttachment[];
       workflowModeName?: string;
@@ -1681,6 +1807,16 @@ export function useC2CRemote({
         const title = trimmed.length > 48 ? `${trimmed.slice(0, 48)}…` : trimmed || undefined;
         if (connection.demoMode) {
           const sessionId = `sess_demo_${Date.now()}`;
+          const demoNode = nodesRef.current.find((n) => n.nodeId === input.nodeId);
+          const demoAgent = demoNode?.agents?.find((a) => a.id === (input.agentId || "codex"));
+          const projectedOpts = demoAgent?.configOptions?.length
+            ? projectAgentConfigOptions(demoAgent, {
+                modelId: input.modelId,
+                thoughtLevel: input.thoughtLevel,
+                modeId: input.modeId,
+              })
+            : buildDemoConfigOptions(input.agentId || "codex");
+          const summary = extractHeaderConfigSummary(projectedOpts);
           const createdHeader: RemoteSessionHeader = {
             id: sessionId,
             nodeId: input.nodeId,
@@ -1691,12 +1827,19 @@ export function useC2CRemote({
             agentId: input.agentId || "codex",
             status: "idle",
             entryCount: 0,
+            ...summary,
+            ...(input.modeId === BYPASS_PERMISSIONS_MODE_ID
+              ? { currentModeId: BYPASS_PERMISSIONS_MODE_ID }
+              : {}),
           };
           setNodes((prev) => upsertNodeSessionHeader(prev, input.nodeId, createdHeader));
           const key = remoteSessionKey(input.nodeId, sessionId);
           setRemoteSessionsByKey((prev) => ({
             ...prev,
-            [key]: buildDemoRemoteSessionState(input.nodeId, sessionId, createdHeader),
+            [key]: {
+              ...buildDemoRemoteSessionState(input.nodeId, sessionId, createdHeader),
+              configOptions: projectedOpts,
+            },
           }));
           selectRemoteSession(input.nodeId, sessionId);
           await runDemoRemoteTurn(input.nodeId, sessionId, input.prompt, {
@@ -1715,6 +1858,9 @@ export function useC2CRemote({
           projectId: input.projectId,
           workspacePath: input.workspacePath,
           agentId: input.agentId,
+          modelId: input.modelId,
+          thoughtLevel: input.thoughtLevel,
+          modeId: input.modeId,
           title,
           select: false,
         });
@@ -1750,6 +1896,121 @@ export function useC2CRemote({
     [connection, deviceName, runDemoRemoteTurn, selectRemoteSession, setNodes],
   );
 
+  const createAndRunRemoteShell = useCallback(
+    async (input: {
+      nodeId: string;
+      projectId?: string;
+      workspacePath?: string;
+      agentId?: string;
+      modelId?: string;
+      thoughtLevel?: string;
+      modeId?: string;
+      command: string;
+      sharedWithAgent: boolean;
+    }): Promise<boolean> => {
+      if (!connection) return false;
+      const trimmed = input.command.trim();
+      if (!trimmed) return false;
+      onErrorRef.current(null);
+      setCreatingRemoteNodeId(input.nodeId);
+      setRunningRemoteShell(true);
+
+      try {
+        const title = `! ${trimmed}`.slice(0, 56);
+        if (connection.demoMode) {
+          const sessionId = `sess_demo_${Date.now()}`;
+          const createdHeader: RemoteSessionHeader = {
+            id: sessionId,
+            nodeId: input.nodeId,
+            title,
+            projectId: input.projectId,
+            workspacePath: input.workspacePath || "/workspace/polyglot-server",
+            worktreeBranch: "main",
+            agentId: input.agentId || "codex",
+            status: "idle",
+            entryCount: 0,
+          };
+          setNodes((prev) => upsertNodeSessionHeader(prev, input.nodeId, createdHeader));
+          const key = remoteSessionKey(input.nodeId, sessionId);
+          const base = buildDemoRemoteSessionState(input.nodeId, sessionId, createdHeader);
+          setRemoteSessionsByKey((prev) => ({
+            ...prev,
+            [key]: applySessionDelta(base, {
+              nodeId: input.nodeId,
+              sessionId,
+              seq: base.seq + 1,
+              ops: [
+                {
+                  op: "entry_append",
+                  entry: {
+                    type: "local_shell",
+                    id: `demo_sh_${Date.now().toString(36)}`,
+                    timestamp: new Date().toISOString(),
+                    command: trimmed,
+                    workingDirectory: createdHeader.workspacePath || "/workspace/polyglot-server",
+                    sharedWithAgent: input.sharedWithAgent,
+                    stdout: trimmed.startsWith("git status")
+                      ? "## main...origin/main\n M internal/auth/ws_tickets.go\n"
+                      : `[demo ${input.sharedWithAgent ? "! shared" : "!! private"}] executed: ${trimmed}\n`,
+                    exitCode: 0,
+                    isRunning: false,
+                    durationMs: 42,
+                  },
+                },
+              ],
+            }),
+          }));
+          selectRemoteSession(input.nodeId, sessionId);
+          return true;
+        }
+
+        const socket = hubSocketRef.current;
+        if (!socket) {
+          throw new Error("Hub WebSocket is not connected.");
+        }
+        const created = await socket.createSession({
+          nodeId: input.nodeId,
+          projectId: input.projectId,
+          workspacePath: input.workspacePath,
+          agentId: input.agentId,
+          modelId: input.modelId,
+          thoughtLevel: input.thoughtLevel,
+          modeId: input.modeId,
+          title,
+          select: false,
+        });
+        const header: RemoteSessionHeader = created.session ?? {
+          id: created.sessionId,
+          nodeId: input.nodeId,
+          title,
+          projectId: input.projectId,
+          workspacePath: input.workspacePath,
+          agentId: input.agentId,
+          status: "idle",
+        };
+        setNodes((prev) => upsertNodeSessionHeader(prev, input.nodeId, header));
+        selectRemoteSession(input.nodeId, created.sessionId);
+        await socket.runSessionShell({
+          nodeId: input.nodeId,
+          sessionId: created.sessionId,
+          command: trimmed,
+          sharedWithAgent: input.sharedWithAgent,
+          workspacePath: input.workspacePath,
+        });
+        return true;
+      } catch (err) {
+        onErrorRef.current(
+          err instanceof Error ? err.message : "Failed to run remote shell command",
+        );
+        return false;
+      } finally {
+        setRunningRemoteShell(false);
+        setCreatingRemoteNodeId(null);
+      }
+    },
+    [connection, selectRemoteSession, setNodes],
+  );
+
   return {
     wsStatus,
     activeRemoteRef,
@@ -1777,11 +2038,16 @@ export function useC2CRemote({
     loadMoreNodeSessions,
     createRemoteSession,
     createAndSendRemotePrompt,
+    createAndRunRemoteShell,
     sendRemotePrompt,
     runRemoteShell,
     highlightRemoteShell,
+    highlightNodeShell,
     completeRemoteShell,
+    completeNodeShell,
     searchRemoteWorkspaceFiles,
+    searchNodeWorkspaceFiles,
+    fetchNodeSkills,
     cancelRemoteTurn,
     decideApproval,
     setRemoteConfig,

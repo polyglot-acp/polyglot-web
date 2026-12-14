@@ -59,6 +59,9 @@ export interface CreateRemoteSessionInput {
   workspacePath?: string;
   agentId?: string;
   title?: string;
+  modelId?: string;
+  thoughtLevel?: string;
+  modeId?: string;
   select?: boolean;
 }
 
@@ -314,6 +317,9 @@ export class HubSocket {
     if (input.workspacePath) payload.workspacePath = input.workspacePath;
     if (input.agentId) payload.agentId = input.agentId;
     if (input.title) payload.title = input.title;
+    if (input.modelId) payload.modelId = input.modelId;
+    if (input.thoughtLevel) payload.thoughtLevel = input.thoughtLevel;
+    if (input.modeId) payload.modeId = input.modeId;
 
     const ack = await this.sendRpc<{
       ok?: boolean;

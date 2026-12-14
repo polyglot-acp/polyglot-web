@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { motion } from "motion/react";
 import {
   ChevronDown,
@@ -13,8 +13,19 @@ import type {
   HealthResponse,
   HubNodeInfo,
   ModePreference,
+  NodeSkillsListResult,
+  RemoteCommandSummary,
+  ShellCompletionItem,
+  ShellCompletionResult,
+  ShellHighlightResult,
 } from "../api/types";
 import type { HubSocketStatus } from "../api/hubSocket";
+import {
+  BYPASS_PERMISSIONS_MODE_ID,
+  classifyConfigOptionSlot,
+  projectAgentConfigOptions,
+  resolveRemoteConfigSlots,
+} from "../c2c/remoteSessionState";
 import type { Locale, Messages } from "../i18n/messages";
 import { AerospaceAtmosphere } from "./AerospaceAtmosphere";
 import { AerospaceSelect, type AerospaceSelectOption } from "./AerospaceSelect";
@@ -33,6 +44,16 @@ export interface HeroRemoteDraftTarget {
   projectId?: string;
   workspacePath?: string;
   agentId: string;
+  modelId?: string;
+  thoughtLevel?: string;
+  modeId?: string;
+}
+
+export interface HeroDraftWorkspacePreset {
+  nodeId: string;
+  projectId?: string;
+  workspacePath?: string;
+  seq: number;
 }
 
 export interface HeroStageProps {
@@ -65,11 +86,40 @@ export interface HeroStageProps {
   onAmbientIdleChange?: (idle: boolean) => void;
   selectedHeroNodeId: string | null;
   onSelectHeroNodeId: (nodeId: string | null) => void;
+  draftWorkspacePreset?: HeroDraftWorkspacePreset | null;
+  runningRemoteShell?: boolean;
+  remoteShellInfo?: { platform?: string; shellName?: string } | null;
   onSubmitCloudPrompt: (payload: ComposerSubmitPayload) => void;
   onSubmitHeroRemotePrompt: (
     target: HeroRemoteDraftTarget,
     payload: ComposerSubmitPayload,
   ) => void;
+  onSubmitHeroRemoteShell?: (
+    target: HeroRemoteDraftTarget,
+    command: string,
+    sharedWithAgent: boolean,
+  ) => Promise<boolean> | void;
+  onHighlightNodeShell?: (
+    nodeId: string,
+    command: string,
+    workspacePath?: string,
+  ) => Promise<ShellHighlightResult>;
+  onCompleteNodeShell?: (
+    nodeId: string,
+    command: string,
+    cursorOffset: number,
+    workspacePath?: string,
+  ) => Promise<ShellCompletionResult>;
+  onSearchNodeWorkspaceFiles?: (
+    nodeId: string,
+    query: string,
+    workspacePath?: string,
+  ) => Promise<ShellCompletionItem[]>;
+  onFetchNodeSkills?: (
+    nodeId: string,
+    workspacePath?: string,
+    agentId?: string,
+  ) => Promise<NodeSkillsListResult>;
   onStop: () => void;
 }
 
@@ -102,8 +152,16 @@ export function HeroStage({
   onAmbientIdleChange,
   selectedHeroNodeId,
   onSelectHeroNodeId,
+  draftWorkspacePreset = null,
+  runningRemoteShell = false,
+  remoteShellInfo = null,
   onSubmitCloudPrompt,
   onSubmitHeroRemotePrompt,
+  onSubmitHeroRemoteShell,
+  onHighlightNodeShell,
+  onCompleteNodeShell,
+  onSearchNodeWorkspaceFiles,
+  onFetchNodeSkills,
   onStop,
 }: HeroStageProps) {
   const onlineNodes = useMemo(
@@ -121,9 +179,17 @@ export function HeroStage({
   );
   const isRemoteMode = activeRemoteNode !== null;
 
-  // Per-node workspace/project + agent selection state for direct Hero creation.
+  // Per-node workspace/project + agent + capability draft state for direct Hero creation.
   const [selectedProjectKey, setSelectedProjectKey] = useState<string>("");
   const [selectedRemoteAgentId, setSelectedRemoteAgentId] = useState<string>("");
+  const [draftModelId, setDraftModelId] = useState<string | null>(null);
+  const [draftThoughtLevel, setDraftThoughtLevel] = useState<string | null>(null);
+  const [draftModeId, setDraftModeId] = useState<string | null>(null);
+  const [draftExtras, setDraftExtras] = useState<Record<string, string>>({});
+  const [heroSkillsCatalog, setHeroSkillsCatalog] = useState<NodeSkillsListResult>({
+    skills: [],
+    commands: [],
+  });
   const [showAllNodesMenu, setShowAllNodesMenu] = useState(false);
 
   // Ambient Observatory Mode: after 90s idle on an empty Hero screen, gently
@@ -248,6 +314,27 @@ export function HeroStage({
     }));
   }, [activeRemoteNode]);
 
+  // Apply Sidebar '+' node/project preset when user jumps directly to Hero draft.
+  useEffect(() => {
+    if (!draftWorkspacePreset || !activeRemoteNode) return;
+    if (draftWorkspacePreset.nodeId !== activeRemoteNode.nodeId) return;
+    if (projectOptions.length === 0) return;
+
+    const targetWs = draftWorkspacePreset.workspacePath?.replaceAll("\\", "/").toLowerCase();
+    const matched =
+      (targetWs
+        ? projectOptions.find(
+            (p) => p.workspacePath.replaceAll("\\", "/").toLowerCase() === targetWs,
+          )
+        : undefined) ??
+      (draftWorkspacePreset.projectId
+        ? projectOptions.find((p) => p.projectId === draftWorkspacePreset.projectId)
+        : undefined);
+    if (matched) {
+      setSelectedProjectKey(matched.key);
+    }
+  }, [activeRemoteNode, draftWorkspacePreset, projectOptions]);
+
   // Keep project & agent defaults aligned whenever user switches remote target node.
   useEffect(() => {
     if (!activeRemoteNode) return;
@@ -283,6 +370,156 @@ export function HeroStage({
     remoteAgentOptions.find((a) => !a.disabled)?.value ||
     "agy";
 
+  const activeRemoteWorkspace =
+    activeProject?.workspacePath || activeRemoteNode?.activeWorkspacePath || undefined;
+
+  // Reset per-agent capability overrides whenever target node or agent changes.
+  useEffect(() => {
+    setDraftModelId(null);
+    setDraftThoughtLevel(null);
+    setDraftModeId(null);
+    setDraftExtras({});
+  }, [activeRemoteNode?.nodeId, activeRemoteAgent]);
+
+  const activeRemoteAgentObj = useMemo(
+    () => activeRemoteNode?.agents?.find((a) => a.id === activeRemoteAgent) ?? null,
+    [activeRemoteNode?.agents, activeRemoteAgent],
+  );
+
+  const heroRemoteConfigOptions = useMemo(
+    () =>
+      projectAgentConfigOptions(activeRemoteAgentObj, {
+        modelId: draftModelId,
+        thoughtLevel: draftThoughtLevel,
+        modeId: draftModeId,
+        extras: draftExtras,
+      }),
+    [activeRemoteAgentObj, draftModelId, draftThoughtLevel, draftModeId, draftExtras],
+  );
+
+  const heroRemoteSlots = useMemo(
+    () => resolveRemoteConfigSlots(heroRemoteConfigOptions),
+    [heroRemoteConfigOptions],
+  );
+
+  const handleHeroSetConfig = useCallback(
+    (configId: string, val: string) => {
+      if (val === BYPASS_PERMISSIONS_MODE_ID) {
+        setDraftModeId(BYPASS_PERMISSIONS_MODE_ID);
+        return;
+      }
+      const targetOpt = heroRemoteConfigOptions.find((o) => o.id === configId);
+      const slot = targetOpt ? classifyConfigOptionSlot(targetOpt) : "other";
+      if (slot === "model") {
+        setDraftModelId(val);
+        // Re-validate current thought level against the newly selected model.
+        const nextProjected = projectAgentConfigOptions(activeRemoteAgentObj, {
+          modelId: val,
+          thoughtLevel: draftThoughtLevel,
+          modeId: draftModeId,
+          extras: draftExtras,
+        });
+        const nextThought = resolveRemoteConfigSlots(nextProjected).thought;
+        if (
+          draftThoughtLevel &&
+          (!nextThought || !nextThought.options.some((c) => c.value === draftThoughtLevel))
+        ) {
+          setDraftThoughtLevel(null);
+        }
+        return;
+      }
+      if (slot === "thought") {
+        setDraftThoughtLevel(val);
+        return;
+      }
+      if (slot === "mode") {
+        setDraftModeId(val);
+        return;
+      }
+      setDraftExtras((prev) => ({ ...prev, [configId]: val }));
+    },
+    [
+      activeRemoteAgentObj,
+      draftExtras,
+      draftModeId,
+      draftThoughtLevel,
+      heroRemoteConfigOptions,
+    ],
+  );
+
+  // Hydrate remote skills & provider slash commands for the active Hero target node.
+  useEffect(() => {
+    if (!activeRemoteNode || !onFetchNodeSkills) {
+      setHeroSkillsCatalog({ skills: [], commands: [] });
+      return;
+    }
+    if (!connection.demoMode && wsStatus !== "connected") return;
+    let cancelled = false;
+    void onFetchNodeSkills(
+      activeRemoteNode.nodeId,
+      activeRemoteWorkspace,
+      activeRemoteAgent,
+    ).then((res) => {
+      if (!cancelled) {
+        setHeroSkillsCatalog(res);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    activeRemoteAgent,
+    activeRemoteNode,
+    activeRemoteWorkspace,
+    connection.demoMode,
+    onFetchNodeSkills,
+    wsStatus,
+  ]);
+
+  const heroRemoteCommands = useMemo<RemoteCommandSummary[]>(() => {
+    const merged: RemoteCommandSummary[] = [];
+    const seen = new Set<string>();
+    for (const cmd of [
+      ...heroSkillsCatalog.commands,
+      ...(activeRemoteAgentObj?.availableCommands ?? []),
+    ]) {
+      const key = cmd.name.toLowerCase();
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      merged.push(cmd);
+    }
+    return merged;
+  }, [activeRemoteAgentObj?.availableCommands, heroSkillsCatalog.commands]);
+
+  const heroShellTargetLabel = useMemo(() => {
+    if (!activeRemoteNode) return null;
+    const nodeName = activeRemoteNode.name || activeRemoteNode.nodeId;
+    const platform = remoteShellInfo?.platform || activeRemoteNode.platform;
+    const shell = remoteShellInfo?.shellName;
+    return [platform, shell, nodeName].filter(Boolean).join(" · ");
+  }, [activeRemoteNode, remoteShellInfo?.platform, remoteShellInfo?.shellName]);
+
+  const buildCurrentDraftTarget = useCallback((): HeroRemoteDraftTarget | null => {
+    if (!activeRemoteNode) return null;
+    return {
+      nodeId: activeRemoteNode.nodeId,
+      projectId: activeProject?.projectId,
+      workspacePath: activeRemoteWorkspace,
+      agentId: activeRemoteAgent,
+      modelId: heroRemoteSlots.model?.currentValue || undefined,
+      thoughtLevel: heroRemoteSlots.thought?.currentValue || undefined,
+      modeId: heroRemoteSlots.mode?.currentValue || undefined,
+    };
+  }, [
+    activeProject?.projectId,
+    activeRemoteAgent,
+    activeRemoteNode,
+    activeRemoteWorkspace,
+    heroRemoteSlots.mode?.currentValue,
+    heroRemoteSlots.model?.currentValue,
+    heroRemoteSlots.thought?.currentValue,
+  ]);
+
   // Sort online nodes keeping selected node always visible in the top inline strip.
   const sortedNodes = useMemo(() => {
     if (!selectedHeroNodeId) return onlineNodes;
@@ -299,19 +536,11 @@ export function HeroStage({
       text: composerText,
       attachments: [],
     };
-    if (isRemoteMode && activeRemoteNode) {
-      onSubmitHeroRemotePrompt(
-        {
-          nodeId: activeRemoteNode.nodeId,
-          projectId: activeProject?.projectId,
-          workspacePath:
-            activeProject?.workspacePath ||
-            activeRemoteNode.activeWorkspacePath ||
-            undefined,
-          agentId: activeRemoteAgent,
-        },
-        payload,
-      );
+    if (isRemoteMode) {
+      const target = buildCurrentDraftTarget();
+      if (target) {
+        onSubmitHeroRemotePrompt(target, payload);
+      }
       return;
     }
     onSubmitCloudPrompt(payload);
@@ -577,10 +806,48 @@ export function HeroStage({
                   ? {
                       nodeName: activeRemoteNode.name || activeRemoteNode.nodeId,
                       agentId: activeRemoteAgent,
+                      agentMenuLabel: messages.agentLabel,
                       offline: false,
                       agents: activeRemoteNode.agents,
-                      configOptions: [],
+                      configOptions: heroRemoteConfigOptions,
+                      runningShell: runningRemoteShell,
+                      shellTargetLabel: heroShellTargetLabel,
+                      skills: heroSkillsCatalog.skills,
+                      commands: heroRemoteCommands,
+                      onSetConfig: handleHeroSetConfig,
                       onSwitchProvider: setSelectedRemoteAgentId,
+                      onRunShellCommand: onSubmitHeroRemoteShell
+                        ? (cmd, shared) => {
+                            const target = buildCurrentDraftTarget();
+                            if (!target) return Promise.resolve(false);
+                            return onSubmitHeroRemoteShell(target, cmd, shared);
+                          }
+                        : undefined,
+                      onHighlightShell: onHighlightNodeShell
+                        ? (cmd) =>
+                            onHighlightNodeShell(
+                              activeRemoteNode.nodeId,
+                              cmd,
+                              activeRemoteWorkspace,
+                            )
+                        : undefined,
+                      onCompleteShell: onCompleteNodeShell
+                        ? (cmd, cursor) =>
+                            onCompleteNodeShell(
+                              activeRemoteNode.nodeId,
+                              cmd,
+                              cursor,
+                              activeRemoteWorkspace,
+                            )
+                        : undefined,
+                      onSearchWorkspaceFiles: onSearchNodeWorkspaceFiles
+                        ? (query) =>
+                            onSearchNodeWorkspaceFiles(
+                              activeRemoteNode.nodeId,
+                              query,
+                              activeRemoteWorkspace,
+                            )
+                        : undefined,
                     }
                   : undefined
               }

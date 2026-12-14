@@ -15,6 +15,7 @@ import type {
 } from "./core/api/types";
 import { FilePreviewDrawer } from "./core/c2c/FilePreviewDrawer";
 import { ImageLightboxDialog } from "./core/c2c/preview/ZoomPanImagePlugin";
+import { hydrateNodesWithAgentCache } from "./core/c2c/remoteSessionState";
 import { RemoteTranscriptView } from "./core/c2c/RemoteTranscriptView";
 import { useC2CRemote } from "./core/c2c/useC2CRemote";
 import { buildDemoHealth, buildDemoMe, buildDemoNodes } from "./core/demo/fixtures";
@@ -33,8 +34,11 @@ import type { UniversalCommandActionId } from "./core/ui/composerCatalog";
 import type { SessionReferenceOption } from "./core/ui/ComposerOverlays";
 import { ConnectGate } from "./core/ui/ConnectGate";
 import { ContextPanel } from "./core/ui/ContextPanel";
-import { CreateRemoteSessionModal } from "./core/ui/CreateRemoteSessionModal";
-import { HeroStage, type HeroRemoteDraftTarget } from "./core/ui/HeroStage";
+import {
+  HeroStage,
+  type HeroDraftWorkspacePreset,
+  type HeroRemoteDraftTarget,
+} from "./core/ui/HeroStage";
 import { AERO_GENTLE, AERO_SNAPPY, AeroPresence } from "./core/ui/motionPresets";
 import { AerospaceAtmosphere } from "./core/ui/AerospaceAtmosphere";
 import { ProviderGlyph } from "./core/ui/ProviderGlyph";
@@ -190,11 +194,7 @@ export function App() {
 
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [quickOpenSignal, setQuickOpenSignal] = useState(0);
-  const [createRemoteTarget, setCreateRemoteTarget] = useState<{
-    nodeId: string;
-    projectId?: string;
-    workspacePath?: string;
-  } | null>(null);
+  const [heroDraftPreset, setHeroDraftPreset] = useState<HeroDraftWorkspacePreset | null>(null);
 
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [me, setMe] = useState<MeResponse | null>(null);
@@ -341,7 +341,7 @@ export function App() {
       setHealth(h);
       setMe(m);
       setProfiles(p);
-      setNodes(n);
+      setNodes(hydrateNodesWithAgentCache(n));
       hydrateCloudSessionsPage(cs);
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) {
@@ -965,13 +965,23 @@ export function App() {
               setSidebarOpen(false);
             }
           }}
-          onOpenCreateRemote={(nodeId, opts) =>
-            setCreateRemoteTarget({
+          onOpenCreateRemote={(nodeId, opts) => {
+            detachRemote();
+            setActivePage("workbench");
+            setActiveSessionId(null);
+            setErrorBanner(null);
+            setSelectedHeroNodeId(nodeId);
+            setHeroDraftPreset({
               nodeId,
               projectId: opts?.projectId,
               workspacePath: opts?.workspacePath,
-            })
-          }
+              seq: Date.now(),
+            });
+            if (typeof window !== "undefined" && window.innerWidth < 900) {
+              setSidebarOpen(false);
+            }
+            window.setTimeout(() => composerRef.current?.focus(), 0);
+          }}
         />
 
         {(sidebarOpen || contextOpen) && (
@@ -1209,6 +1219,9 @@ export function App() {
                 onAmbientIdleChange={setHeroAmbientIdle}
                 selectedHeroNodeId={selectedHeroNodeId}
                 onSelectHeroNodeId={setSelectedHeroNodeId}
+                draftWorkspacePreset={heroDraftPreset}
+                runningRemoteShell={c2c.runningRemoteShell}
+                remoteShellInfo={c2c.remoteShellInfo}
                 onSubmitCloudPrompt={(payload) => void handleSubmitPrompt(payload)}
                 onSubmitHeroRemotePrompt={(
                   target: HeroRemoteDraftTarget,
@@ -1224,11 +1237,31 @@ export function App() {
                     projectId: target.projectId,
                     workspacePath: target.workspacePath,
                     agentId: target.agentId,
+                    modelId: target.modelId,
+                    thoughtLevel: target.thoughtLevel,
+                    modeId: target.modeId,
                     prompt: payload.text,
                     attachments: payload.attachments,
                     workflowModeName: payload.workflowModeName,
                   });
                 }}
+                onSubmitHeroRemoteShell={(target, cmd, shared) =>
+                  c2c.createAndRunRemoteShell({
+                    nodeId: target.nodeId,
+                    projectId: target.projectId,
+                    workspacePath: target.workspacePath,
+                    agentId: target.agentId,
+                    modelId: target.modelId,
+                    thoughtLevel: target.thoughtLevel,
+                    modeId: target.modeId,
+                    command: cmd,
+                    sharedWithAgent: shared,
+                  })
+                }
+                onHighlightNodeShell={c2c.highlightNodeShell}
+                onCompleteNodeShell={c2c.completeNodeShell}
+                onSearchNodeWorkspaceFiles={c2c.searchNodeWorkspaceFiles}
+                onFetchNodeSkills={c2c.fetchNodeSkills}
                 onStop={handleStop}
               />
             ))}
@@ -1310,23 +1343,6 @@ export function App() {
         commands={paletteCommands}
         placeholder={`${messages.commandPalette}…`}
         onClose={() => setPaletteOpen(false)}
-      />
-
-      <CreateRemoteSessionModal
-        node={
-          createRemoteTarget
-            ? nodes.find((n) => n.nodeId === createRemoteTarget.nodeId) ?? null
-            : null
-        }
-        initialProjectId={createRemoteTarget?.projectId}
-        initialWorkspacePath={createRemoteTarget?.workspacePath}
-        creating={
-          Boolean(createRemoteTarget) &&
-          c2c.creatingRemoteNodeId === createRemoteTarget?.nodeId
-        }
-        messages={messages}
-        onClose={() => setCreateRemoteTarget(null)}
-        onCreate={c2c.createRemoteSession}
       />
 
       <FilePreviewDrawer

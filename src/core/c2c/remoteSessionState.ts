@@ -1,8 +1,10 @@
 import type {
   DeltaOp,
+  HubNodeAgent,
   HubNodeInfo,
   NodeInventoryPayload,
   RemoteApprovalRequest,
+  RemoteCommandSummary,
   RemoteConfigOption,
   RemoteConfigOptionChoice,
   RemoteFileReadResult,
@@ -13,6 +15,194 @@ import type {
   ToolCallContent,
   TranscriptEntry,
 } from "../api/types";
+
+const STORAGE_NODE_AGENTS_CACHE = "polyglot_web_node_agents_cache_v1";
+const MAX_CACHED_NODES = 12;
+
+export function normalizeAgentDescriptor(raw: HubNodeAgent): HubNodeAgent {
+  const normalizedConfig = Array.isArray(raw.configOptions)
+    ? normalizeConfigOptions(raw.configOptions)
+    : undefined;
+
+  let normalizedByModel: Record<string, RemoteConfigOption[]> | undefined;
+  if (raw.modelConfigOptions && typeof raw.modelConfigOptions === "object") {
+    normalizedByModel = {};
+    for (const [modelId, opts] of Object.entries(raw.modelConfigOptions)) {
+      const key = modelId.trim();
+      if (!key) continue;
+      normalizedByModel[key] = Array.isArray(opts) ? normalizeConfigOptions(opts) : [];
+    }
+  }
+
+  const normalizedCommands: RemoteCommandSummary[] | undefined = Array.isArray(raw.availableCommands)
+    ? raw.availableCommands
+        .filter((c): c is RemoteCommandSummary => Boolean(c && typeof c.name === "string" && c.name.trim()))
+        .map((c) => ({
+          name: c.name.trim(),
+          description: typeof c.description === "string" ? c.description : "",
+        }))
+    : undefined;
+
+  return {
+    ...raw,
+    ...(normalizedConfig !== undefined ? { configOptions: normalizedConfig } : {}),
+    ...(normalizedByModel !== undefined ? { modelConfigOptions: normalizedByModel } : {}),
+    ...(normalizedCommands !== undefined ? { availableCommands: normalizedCommands } : {}),
+  };
+}
+
+function mergeAgentDescriptors(
+  prevAgents: HubNodeAgent[] | undefined,
+  incomingAgents: HubNodeAgent[],
+): HubNodeAgent[] {
+  const prevById = new Map<string, HubNodeAgent>();
+  for (const a of prevAgents ?? []) {
+    prevById.set(a.id, a);
+  }
+  return incomingAgents.map((raw) => {
+    const normalized = normalizeAgentDescriptor(raw);
+    const prev = prevById.get(normalized.id);
+    if (!prev) return normalized;
+    const hasIncomingConfig =
+      Array.isArray(normalized.configOptions) && normalized.configOptions.length > 0;
+    const hasIncomingByModel =
+      normalized.modelConfigOptions !== undefined &&
+      Object.keys(normalized.modelConfigOptions).length > 0;
+    const hasIncomingCommands =
+      Array.isArray(normalized.availableCommands) && normalized.availableCommands.length > 0;
+    return {
+      ...normalized,
+      tierLabel: normalized.tierLabel ?? prev.tierLabel,
+      configOptions: hasIncomingConfig ? normalized.configOptions : prev.configOptions,
+      modelConfigOptions: hasIncomingByModel
+        ? normalized.modelConfigOptions
+        : prev.modelConfigOptions,
+      availableCommands: hasIncomingCommands
+        ? normalized.availableCommands
+        : prev.availableCommands,
+    };
+  });
+}
+
+function readAgentsCacheMap(): Record<string, HubNodeAgent[]> {
+  if (typeof localStorage === "undefined") return {};
+  try {
+    const raw = localStorage.getItem(STORAGE_NODE_AGENTS_CACHE);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+    const out: Record<string, HubNodeAgent[]> = {};
+    for (const [nodeId, list] of Object.entries(parsed as Record<string, unknown>)) {
+      if (nodeId && Array.isArray(list)) {
+        out[nodeId] = (list as HubNodeAgent[]).map(normalizeAgentDescriptor);
+      }
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+function writeAgentsCacheMap(map: Record<string, HubNodeAgent[]>): void {
+  if (typeof localStorage === "undefined") return;
+  try {
+    const entries = Object.entries(map).slice(-MAX_CACHED_NODES);
+    localStorage.setItem(STORAGE_NODE_AGENTS_CACHE, JSON.stringify(Object.fromEntries(entries)));
+  } catch {
+    // Ignore storage quota / privacy mode errors.
+  }
+}
+
+export function loadCachedNodeAgents(nodeId: string): HubNodeAgent[] | undefined {
+  const map = readAgentsCacheMap();
+  return map[nodeId];
+}
+
+export function saveCachedNodeAgents(nodeId: string, agents: HubNodeAgent[]): void {
+  if (!nodeId || agents.length === 0) return;
+  const map = readAgentsCacheMap();
+  const normalized = mergeAgentDescriptors(map[nodeId], agents);
+  // Re-insert key at end to maintain recency ordering under MAX_CACHED_NODES cap.
+  delete map[nodeId];
+  map[nodeId] = normalized;
+  writeAgentsCacheMap(map);
+}
+
+export function hydrateNodesWithAgentCache(nodes: HubNodeInfo[]): HubNodeInfo[] {
+  const cache = readAgentsCacheMap();
+  let cacheMutated = false;
+
+  const hydrated = nodes.map((node) => {
+    const cached = cache[node.nodeId];
+    if (Array.isArray(node.agents) && node.agents.length > 0) {
+      const merged = mergeAgentDescriptors(cached, node.agents);
+      if (merged.some((a) => (a.configOptions?.length ?? 0) > 0)) {
+        delete cache[node.nodeId];
+        cache[node.nodeId] = merged;
+        cacheMutated = true;
+      }
+      return { ...node, agents: merged };
+    }
+    if (cached && cached.length > 0) {
+      return { ...node, agents: cached };
+    }
+    return node;
+  });
+
+  if (cacheMutated) {
+    writeAgentsCacheMap(cache);
+  }
+  return hydrated;
+}
+
+/**
+ * Backfills an agent's cached `configOptions` (and per-model thought slot in
+ * `modelConfigOptions`) when a live `session.snapshot` or provider switch
+ * returns concrete ACP options.
+ */
+export function backfillNodeAgentCapabilities(
+  nodes: HubNodeInfo[],
+  nodeId: string,
+  agentId: string | undefined,
+  configOptions: RemoteConfigOption[],
+): HubNodeInfo[] {
+  if (!nodeId || !agentId || configOptions.length === 0) return nodes;
+  const normalized = normalizeConfigOptions(configOptions);
+  if (normalized.length === 0) return nodes;
+
+  const slots = resolveRemoteConfigSlots(normalized);
+  const currentModelId = slots.model?.currentValue?.trim() || "";
+
+  let updatedNodeAgents: HubNodeAgent[] | null = null;
+  const nextNodes = nodes.map((node) => {
+    if (node.nodeId !== nodeId) return node;
+    const existingAgents = node.agents ?? [];
+    const idx = existingAgents.findIndex((a) => a.id === agentId);
+    const applyPatch = (agent: HubNodeAgent): HubNodeAgent => {
+      const nextByModel = { ...(agent.modelConfigOptions ?? {}) };
+      if (currentModelId) {
+        nextByModel[currentModelId] = slots.thought ? [slots.thought] : [];
+      }
+      return {
+        ...agent,
+        configOptions: normalized,
+        modelConfigOptions: nextByModel,
+      };
+    };
+
+    const nextAgents =
+      idx >= 0
+        ? existingAgents.map((a, i) => (i === idx ? applyPatch(a) : a))
+        : [...existingAgents, applyPatch({ id: agentId, name: agentId, installed: true })];
+    updatedNodeAgents = nextAgents;
+    return { ...node, agents: nextAgents };
+  });
+
+  if (updatedNodeAgents) {
+    saveCachedNodeAgents(nodeId, updatedNodeAgents);
+  }
+  return nextNodes;
+}
 
 export function remoteSessionKey(nodeId: string, sessionId: string): string {
   return `${nodeId}::${sessionId}`;
@@ -45,11 +235,14 @@ export function mergeNodePresence(
   for (const entry of incoming) {
     if (entry.online === false) continue;
     const prev = byId.get(entry.nodeId);
+    const mergedAgents = Array.isArray(entry.agents)
+      ? mergeAgentDescriptors(prev?.agents, entry.agents)
+      : prev?.agents;
     next.push({
       ...prev,
       ...entry,
       online: true,
-      agents: entry.agents ?? prev?.agents,
+      agents: mergedAgents,
       projects: entry.projects ?? prev?.projects,
       sessions: entry.sessions ?? prev?.sessions,
       arch: entry.arch ?? prev?.arch,
@@ -63,6 +256,8 @@ export function mergeNodePresence(
 
 /**
  * Applies a realtime `node.inventory` push onto the current node list.
+ * Preserves older paginated sessions when incoming `sessions` is a capped slice
+ * (`hasMoreSessions === true`) and preserves cached `agents` when omitted.
  */
 export function applyNodeInventory(
   existing: HubNodeInfo[],
@@ -79,21 +274,38 @@ export function applyNodeInventory(
   const updated = existing.map((node) => {
     if (node.nodeId !== nodeId) return node;
     found = true;
-    const nextSessions = stampedSessions ?? node.sessions ?? [];
+
+    let nextSessions: RemoteSessionHeader[];
+    if (stampedSessions) {
+      const prevSessions = node.sessions ?? [];
+      if (inventory.hasMoreSessions === true && prevSessions.length > stampedSessions.length) {
+        const incomingIds = new Set(stampedSessions.map((s) => s.id));
+        const olderTail = prevSessions.filter((s) => !incomingIds.has(s.id));
+        nextSessions = [...stampedSessions, ...olderTail];
+      } else {
+        nextSessions = stampedSessions;
+      }
+    } else {
+      nextSessions = node.sessions ?? [];
+    }
+
     const totalCount =
       typeof inventory.totalSessionCount === "number"
         ? Math.max(inventory.totalSessionCount, nextSessions.length)
         : Math.max(node.totalSessionCount ?? 0, nextSessions.length);
     const hasMoreSessions =
       inventory.hasMoreSessions !== undefined
-        ? inventory.hasMoreSessions
+        ? inventory.hasMoreSessions && nextSessions.length < totalCount
         : totalCount > nextSessions.length;
+    const nextAgents = Array.isArray(inventory.agents)
+      ? mergeAgentDescriptors(node.agents, inventory.agents)
+      : node.agents;
     return {
       ...node,
       online: true,
       projects: Array.isArray(inventory.projects) ? inventory.projects : node.projects,
       sessions: nextSessions,
-      agents: Array.isArray(inventory.agents) ? inventory.agents : node.agents,
+      agents: nextAgents,
       activeWorkspacePath:
         inventory.activeWorkspacePath !== undefined
           ? inventory.activeWorkspacePath
@@ -116,6 +328,10 @@ export function applyNodeInventory(
     typeof inventory.totalSessionCount === "number"
       ? Math.max(inventory.totalSessionCount, sessions.length)
       : sessions.length;
+  const cachedAgents = loadCachedNodeAgents(nodeId);
+  const initialAgents = Array.isArray(inventory.agents)
+    ? mergeAgentDescriptors(cachedAgents, inventory.agents)
+    : cachedAgents ?? [];
   return [
     ...updated,
     {
@@ -124,7 +340,7 @@ export function applyNodeInventory(
       online: true,
       projects: Array.isArray(inventory.projects) ? inventory.projects : [],
       sessions,
-      agents: Array.isArray(inventory.agents) ? inventory.agents : [],
+      agents: initialAgents,
       activeWorkspacePath: inventory.activeWorkspacePath,
       activeSessionId: inventory.activeSessionId,
       activeSessionCount: totalCount,
@@ -386,6 +602,105 @@ export function resolveRemoteConfigSlots(
 }
 
 export const BYPASS_PERMISSIONS_MODE_ID = "bypass-permissions";
+
+export interface DraftConfigOverrides {
+  modelId?: string | null;
+  thoughtLevel?: string | null;
+  modeId?: string | null;
+  extras?: Readonly<Record<string, string>>;
+}
+
+/**
+ * Projects an advertised `HubNodeAgent`'s base `configOptions` plus any
+ * per-model `modelConfigOptions[modelId]` overrides and local Hero draft
+ * selections into concrete `RemoteConfigOption[]` ready for `<Composer>`.
+ */
+export function projectAgentConfigOptions(
+  agent: HubNodeAgent | null | undefined,
+  overrides?: DraftConfigOverrides,
+): RemoteConfigOption[] {
+  const base = Array.isArray(agent?.configOptions)
+    ? normalizeConfigOptions(agent.configOptions)
+    : [];
+  if (base.length === 0) return [];
+
+  const modelOpt = base.find((o) => classifyConfigOptionSlot(o) === "model") ?? null;
+  const preferredModel = overrides?.modelId?.trim() || "";
+  const effectiveModelId =
+    preferredModel &&
+    (!modelOpt ||
+      modelOpt.options.length === 0 ||
+      modelOpt.options.some((c) => c.value === preferredModel))
+      ? preferredModel
+      : modelOpt?.currentValue || modelOpt?.options[0]?.value || "";
+
+  let working = base.slice();
+  const byModel = agent?.modelConfigOptions;
+  if (
+    effectiveModelId &&
+    byModel &&
+    Object.prototype.hasOwnProperty.call(byModel, effectiveModelId)
+  ) {
+    const modelOverrides = normalizeConfigOptions(byModel[effectiveModelId]);
+    const overrideThought =
+      modelOverrides.find((o) => classifyConfigOptionSlot(o) === "thought") ?? null;
+    const overrideById = new Map(modelOverrides.map((o) => [o.id, o]));
+
+    working = working
+      .map((opt) => {
+        const slot = classifyConfigOptionSlot(opt);
+        if (slot === "thought") {
+          return overrideThought;
+        }
+        return overrideById.get(opt.id) ?? opt;
+      })
+      .filter((opt): opt is RemoteConfigOption => opt !== null);
+
+    // Append any model-specific option not already present in base.
+    const presentIds = new Set(working.map((o) => o.id));
+    for (const extra of modelOverrides) {
+      const slot = classifyConfigOptionSlot(extra);
+      if (slot === "thought" && working.some((o) => classifyConfigOptionSlot(o) === "thought")) {
+        continue;
+      }
+      if (!presentIds.has(extra.id)) {
+        working.push(extra);
+      }
+    }
+  }
+
+  return working.map((opt) => {
+    const slot = classifyConfigOptionSlot(opt);
+    if (slot === "model" && effectiveModelId) {
+      return { ...opt, currentValue: effectiveModelId };
+    }
+    if (slot === "thought") {
+      const desired = overrides?.thoughtLevel?.trim() || "";
+      if (desired && opt.options.some((c) => c.value === desired)) {
+        return { ...opt, currentValue: desired };
+      }
+      if (!opt.options.some((c) => c.value === opt.currentValue) && opt.options[0]) {
+        return { ...opt, currentValue: opt.options[0].value };
+      }
+      return opt;
+    }
+    if (slot === "mode") {
+      const desired = overrides?.modeId?.trim() || "";
+      if (desired === BYPASS_PERMISSIONS_MODE_ID) {
+        return { ...opt, currentValue: BYPASS_PERMISSIONS_MODE_ID };
+      }
+      if (desired && opt.options.some((c) => c.value === desired)) {
+        return { ...opt, currentValue: desired };
+      }
+      return opt;
+    }
+    const extraVal = overrides?.extras?.[opt.id];
+    if (extraVal && opt.options.some((c) => c.value === extraVal)) {
+      return { ...opt, currentValue: extraVal };
+    }
+    return opt;
+  });
+}
 
 function syncBypassModeInConfigOptions(
   configOptions: RemoteConfigOption[],

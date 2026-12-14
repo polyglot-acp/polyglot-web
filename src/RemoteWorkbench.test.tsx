@@ -617,15 +617,19 @@ describe("C2C Desktop WebSocket Remote Workbench", () => {
       expect(screen.queryByText("Execute git push")).not.toBeInTheDocument();
     });
 
-    // Click '+' on the node to create a new remote session via session.create RPC
+    // Click '+' on the node -> enters Hero remote draft directly (no empty-session modal)
     const addBtn = screen.getByRole("button", {
       name: /在此节点新建远程会话 \(Workstation Alpha\)/,
     });
     fireEvent.click(addBtn);
 
-    const titleInput = screen.getByPlaceholderText(/会话标题/);
-    fireEvent.change(titleInput, { target: { value: "Audit WS auth" } });
-    fireEvent.click(screen.getByRole("button", { name: "创建会话" }));
+    expect(document.querySelector(".empty-state.remote-uplink-mode")).not.toBeNull();
+    expect(screen.queryByPlaceholderText(/会话标题/)).toBeNull();
+
+    // Sending the first prompt on Hero creates the remote session and immediately dispatches prompt.send
+    const heroComposer = screen.getByPlaceholderText(/向桌面节点 Workstation Alpha 发送指令/);
+    fireEvent.change(heroComposer, { target: { value: "Audit WS auth" } });
+    fireEvent.keyDown(heroComposer, { key: "Enter", code: "Enter" });
 
     const createFrame = ws.parsedSent().find((f) => f.type === "session.create");
     expect(createFrame).toBeDefined();
@@ -666,6 +670,15 @@ describe("C2C Desktop WebSocket Remote Workbench", () => {
             f.type === "session.subscribe" && f.payload.sessionId === "sess_desk_new",
         );
       expect(subNew).toBeDefined();
+      const firstPrompt = ws
+        .parsedSent()
+        .find(
+          (f) =>
+            f.type === "prompt.send" &&
+            f.payload.sessionId === "sess_desk_new" &&
+            f.payload.prompt === "Audit WS auth",
+        );
+      expect(firstPrompt).toBeDefined();
     });
   });
 
@@ -1045,5 +1058,174 @@ describe("C2C Desktop WebSocket Remote Workbench", () => {
     fireEvent.click(nodeBtn);
     expect(nodeBtn).toHaveAttribute("aria-expanded", "false");
     expect(screen.queryByRole("button", { name: /^polyglot-server/ })).toBeNull();
+  });
+
+  it("advertises real remote model, per-model reasoning effort, and mode controls in Hero and forwards them on session.create", async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const pathname = new URL(url, "http://localhost").pathname;
+      const method = (init?.method ?? "GET").toUpperCase();
+      if (pathname === "/v1/health") {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            service: "polyglot-server",
+            version: "0.4.0",
+            protocolVersion: 1,
+            onlineNodes: 1,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.endsWith("/v1/nodes")) {
+        return new Response(JSON.stringify({ ok: true, nodes: [] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.endsWith("/v1/ws-ticket") && method === "POST") {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            ticket: "pgtkt_hero_caps",
+            expiresAt: new Date(Date.now() + 30_000).toISOString(),
+            ttlSeconds: 30,
+          }),
+          { status: 201, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response(JSON.stringify({ ok: false, error: "Not Found" }), { status: 404 });
+    });
+
+    vi.stubGlobal("fetch", fetchMock);
+    vi.stubGlobal("WebSocket", MockBrowserWebSocket);
+
+    localStorage.setItem(
+      "polyglot_web_connection_v1",
+      JSON.stringify({ hubUrl: "https://hub.example.com", token: "pgt_caps", demoMode: false }),
+    );
+
+    render(<App />);
+    await waitFor(() => {
+      expect(MockBrowserWebSocket.instances).toHaveLength(1);
+    });
+    const ws = MockBrowserWebSocket.instances[0];
+
+    act(() => {
+      ws.emitOpen();
+      ws.emitFrame({
+        type: "node.presence",
+        payload: {
+          nodes: [{ nodeId: "mac-mini", name: "Mac mini", kind: "desktop", online: true }],
+        },
+      });
+      ws.emitFrame({
+        type: "node.inventory",
+        nodeId: "mac-mini",
+        payload: {
+          nodeId: "mac-mini",
+          projects: [
+            { id: "proj_pg", displayName: "polyglot", rootPath: "/Users/dev/polyglot" },
+          ],
+          agents: [
+            {
+              id: "agy",
+              name: "Antigravity",
+              installed: true,
+              tierLabel: "Google AI Ultra",
+              configOptions: [
+                {
+                  id: "model",
+                  name: "Model",
+                  category: "model",
+                  currentValue: "gemini-4-hydrogen",
+                  options: [
+                    { value: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen" },
+                    { value: "gemini-4-neon", name: "Gemini 4 Neon" },
+                  ],
+                },
+                {
+                  id: "thought_level",
+                  name: "Reasoning",
+                  category: "thought_level",
+                  currentValue: "medium",
+                  options: [
+                    { value: "low", name: "Low" },
+                    { value: "medium", name: "Medium" },
+                    { value: "high", name: "High" },
+                  ],
+                },
+                {
+                  id: "mode",
+                  name: "Mode",
+                  category: "mode",
+                  currentValue: "default",
+                  options: [
+                    { value: "default", name: "Ask before edits" },
+                    { value: "auto_edit", name: "Accept edits" },
+                  ],
+                },
+              ],
+              modelConfigOptions: {
+                "gemini-4-hydrogen": [
+                  {
+                    id: "thought_level",
+                    name: "Reasoning",
+                    category: "thought_level",
+                    currentValue: "medium",
+                    options: [
+                      { value: "low", name: "Low" },
+                      { value: "medium", name: "Medium" },
+                      { value: "high", name: "High" },
+                    ],
+                  },
+                ],
+                "gemini-4-neon": [],
+              },
+            },
+          ],
+          sessions: [],
+        },
+      });
+    });
+
+    // Select Mac mini on Hero target strip
+    const macTab = await screen.findByRole("tab", { name: /Mac mini/i });
+    fireEvent.click(macTab);
+
+    // Hero agent selector uses "Agent 引擎" (NOT "接力 Agent") and renders real model/effort/mode slots
+    expect(screen.getByRole("combobox", { name: "Agent 引擎" })).toBeInTheDocument();
+    expect(screen.queryByRole("combobox", { name: "接力 Agent" })).toBeNull();
+    expect(screen.getByRole("combobox", { name: "模型" })).toHaveTextContent("Gemini 4 Hydrogen");
+    expect(screen.getByRole("combobox", { name: "推理强度" })).toHaveTextContent("Medium");
+    expect(screen.getByRole("combobox", { name: "权限模式" })).toHaveTextContent("Ask before edits");
+
+    // Switching to gemini-4-neon (empty modelConfigOptions) cleanly hides the reasoning effort pill
+    fireEvent.click(screen.getByRole("combobox", { name: "模型" }));
+    fireEvent.click(screen.getByRole("option", { name: /Gemini 4 Neon/ }));
+    expect(screen.queryByRole("combobox", { name: "推理强度" })).toBeNull();
+
+    // Switching back to gemini-4-hydrogen restores reasoning effort; pick High + Bypass Permissions
+    fireEvent.click(screen.getByRole("combobox", { name: "模型" }));
+    fireEvent.click(screen.getByRole("option", { name: /Gemini 4 Hydrogen/ }));
+    fireEvent.click(screen.getByRole("combobox", { name: "推理强度" }));
+    fireEvent.click(screen.getByRole("option", { name: /High/ }));
+    fireEvent.click(screen.getByRole("combobox", { name: "权限模式" }));
+    fireEvent.click(screen.getByRole("option", { name: /跳过权限审批/ }));
+
+    // Submit first prompt -> session.create must carry modelId, thoughtLevel, modeId
+    const heroTextarea = screen.getByPlaceholderText(/向桌面节点 Mac mini 发送指令/);
+    fireEvent.change(heroTextarea, { target: { value: "Verify remote capabilities" } });
+    fireEvent.keyDown(heroTextarea, { key: "Enter", code: "Enter" });
+
+    const createFrame = ws.parsedSent().find((f) => f.type === "session.create");
+    expect(createFrame).toBeDefined();
+    expect(createFrame?.payload).toMatchObject({
+      nodeId: "mac-mini",
+      agentId: "agy",
+      modelId: "gemini-4-hydrogen",
+      thoughtLevel: "high",
+      modeId: "bypass-permissions",
+    });
   });
 });

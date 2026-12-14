@@ -140,6 +140,16 @@ export interface Messages {
   mentionSectionFiles: string;
   shellCompleteHeader: string;
   moreAttachments: (n: number) => string;
+  focusModeOpen: string;
+  focusModeClose: string;
+  focusModeTooltip: string;
+  focusModeWrite: string;
+  focusModeSplit: string;
+  focusModePreview: string;
+  focusModePlaceholder: string;
+  focusModePreviewEmpty: string;
+  focusModeShortcutHint: string;
+  focusModeStats: (chars: number, lines: number) => string;
 }
 
 export const MESSAGES: Record<Locale, Messages> = {
@@ -283,6 +293,16 @@ export const MESSAGES: Record<Locale, Messages> = {
     mentionSectionFiles: "工作区文件与目录",
     shellCompleteHeader: "SHELL COMPLETIONS",
     moreAttachments: (n) => `+${n} 更多`,
+    focusModeOpen: "展开专注模式",
+    focusModeClose: "收起专注模式",
+    focusModeTooltip: "专注模式编辑 Prompt (Ctrl+Shift+E)",
+    focusModeWrite: "编辑",
+    focusModeSplit: "分屏",
+    focusModePreview: "预览",
+    focusModePlaceholder: "在专注模式中从容编写长 Prompt、需求说明或代码片段…（支持 Markdown 实时预览）",
+    focusModePreviewEmpty: "左侧输入 Markdown 内容，此处将实时渲染预览。",
+    focusModeShortcutHint: "Enter 换行 · Ctrl+Enter 发送 · Esc 收起",
+    focusModeStats: (chars, lines) => `${chars} 字符 · ${lines} 行`,
   },
   en: {
     appName: "Polyglot",
@@ -424,5 +444,15 @@ export const MESSAGES: Record<Locale, Messages> = {
     mentionSectionFiles: "WORKSPACE FILES & FOLDERS",
     shellCompleteHeader: "SHELL COMPLETIONS",
     moreAttachments: (n) => `+${n} more`,
+    focusModeOpen: "Expand Focus Mode",
+    focusModeClose: "Collapse Focus Mode",
+    focusModeTooltip: "Edit prompt in Focus Mode (Ctrl+Shift+E)",
+    focusModeWrite: "Write",
+    focusModeSplit: "Split",
+    focusModePreview: "Preview",
+    focusModePlaceholder: "Draft detailed prompts, specs, or code snippets calmly… (live Markdown preview supported)",
+    focusModePreviewEmpty: "Type Markdown on the left to preview it live here.",
+    focusModeShortcutHint: "Enter for newline · Ctrl+Enter to send · Esc to collapse",
+    focusModeStats: (chars, lines) => `${chars} chars · ${lines} ${lines === 1 ? "line" : "lines"}`,
   },
 };

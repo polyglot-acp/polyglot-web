@@ -334,8 +334,55 @@ export function buildDemoNodes(): HubNodeInfo[] {
       online: true,
       pendingApprovalCount: 1,
       agents: [
-        { id: "codex", name: "Codex CLI", installed: true },
-        { id: "antigravity", name: "Antigravity ACP", installed: true },
+        {
+          id: "codex",
+          name: "Codex CLI",
+          providerKind: "codex",
+          installed: true,
+          version: "0.42.0",
+          tierLabel: "ChatGPT Plus",
+          configOptions: buildDemoConfigOptions("codex"),
+          modelConfigOptions: {
+            "gpt-5-codex": buildDemoConfigOptions("codex").filter(
+              (opt) => opt.category === "thought_level",
+            ),
+            "gpt-5-mini": [
+              {
+                id: "reasoning_effort",
+                name: "Reasoning Effort",
+                category: "thought_level",
+                currentValue: "medium",
+                options: [
+                  { value: "low", name: "Low", description: "Fastest responses" },
+                  { value: "medium", name: "Medium", description: "Balanced reasoning" },
+                ],
+              },
+            ],
+          },
+          availableCommands: [
+            { name: "review", description: "Review local git changes" },
+            { name: "compact", description: "Compact conversation context" },
+          ],
+        },
+        {
+          id: "antigravity",
+          name: "Antigravity ACP",
+          providerKind: "antigravity",
+          installed: true,
+          version: "1.5.30",
+          tierLabel: "Google AI Ultra",
+          configOptions: buildDemoConfigOptions("antigravity"),
+          modelConfigOptions: {
+            "gemini-4-hydrogen": buildDemoConfigOptions("antigravity").filter(
+              (opt) => opt.category === "thought_level",
+            ),
+            "gemini-4-neon": [],
+          },
+          availableCommands: [
+            { name: "plan", description: "Draft an implementation plan" },
+            { name: "review", description: "Audit staged changes" },
+          ],
+        },
       ],
       projects: [
         {

@@ -105,6 +105,10 @@ export interface HubNodeAgent {
   installed?: boolean;
   version?: string | null;
   authStatus?: string;
+  tierLabel?: string | null;
+  configOptions?: RemoteConfigOption[];
+  modelConfigOptions?: Record<string, RemoteConfigOption[]>;
+  availableCommands?: RemoteCommandSummary[];
 }
 
 export interface HubNodeWorktree {
