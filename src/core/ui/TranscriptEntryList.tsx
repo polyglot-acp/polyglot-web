@@ -1,20 +1,16 @@
-import { useMemo, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { RefObject } from "react";
 import Anser from "anser";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import {
-  AlertCircle,
   Check,
-  CheckCircle2,
   ChevronRight,
-  Clock,
   Copy,
   FileCode2,
   History,
   Loader2,
   Sparkles,
   Terminal,
-  Wrench,
 } from "lucide-react";
 
 import type {
@@ -27,11 +23,31 @@ import type {
 import type { Messages } from "../i18n/messages";
 import { MarkdownView, type RemoteImageResolver } from "./MarkdownView";
 import { ProviderGlyph } from "./ProviderGlyph";
-
-const VIRTUALIZE_THRESHOLD = 45;
+import {
+  AUTO_COLLAPSE_TOOL_RUN_THRESHOLD,
+  VIRTUALIZE_BLOCK_THRESHOLD,
+  buildDiffHunkPreview,
+  computeToolDiffStats,
+  estimateBlockHeight,
+  formatToolKindLabel,
+  formatToolTitle,
+  groupTranscriptBlocks,
+  hasExpandableToolDetails,
+  hasLiveToolOutput,
+  measureVirtualElement,
+  normalizePathSlashes,
+  summarizeToolRun,
+  titleContainsLocation,
+  toDisplayRelativePath,
+  toolKindTone,
+  type TraceItem,
+  type TranscriptBlock,
+} from "./transcriptBlocks";
 
 export interface TranscriptEntryListProps {
   entries: TranscriptEntry[];
+  sessionKey?: string;
+  workspacePath?: string;
   fallbackAgentId?: string;
   fallbackModel?: string;
   trackLabel?: string;
@@ -44,6 +60,8 @@ export interface TranscriptEntryListProps {
   totalEntryCount?: number;
   loadingMoreBefore?: boolean;
   onLoadEarlier?: () => void;
+  /** Test-only escape hatch to exercise virtualization inside jsdom. */
+  forceVirtualize?: boolean;
 }
 
 export function formatDurationMs(ms?: number | null): string | null {
@@ -72,6 +90,15 @@ function formatContentValue(content: Record<string, unknown>): string {
     return JSON.stringify(content, null, 2);
   } catch {
     return String(content);
+  }
+}
+
+function formatUnknownPayload(value: unknown): string {
+  if (typeof value === "string") return value;
+  try {
+    return JSON.stringify(value, null, 2);
+  } catch {
+    return String(value);
   }
 }
 
@@ -106,37 +133,85 @@ function AnsiOutput({ text, className }: { text: string; className: string }) {
   );
 }
 
+function CopyOutputButton({
+  text,
+  copyLabel,
+  copiedLabel,
+}: {
+  text: string;
+  copyLabel: string;
+  copiedLabel: string;
+}) {
+  const [copied, setCopied] = useState(false);
+
+  async function handleCopy() {
+    if (!text.trim()) return;
+    try {
+      await navigator.clipboard?.writeText(text);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1400);
+    } catch {
+      // ignore clipboard errors in restricted contexts
+    }
+  }
+
+  return (
+    <button
+      type="button"
+      className={`trace-copy-btn ${copied ? "copied" : ""}`}
+      title={copied ? copiedLabel : copyLabel}
+      aria-label={copied ? copiedLabel : copyLabel}
+      onClick={() => void handleCopy()}
+    >
+      {copied ? <Check size={11} className="icon-status-ok" /> : <Copy size={11} />}
+    </button>
+  );
+}
+
 function ToolCallContentView({
   item,
+  workspacePath,
+  messages,
   onOpenFile,
 }: {
   item: ToolCallContent;
+  workspacePath?: string;
+  messages: Messages;
   onOpenFile?: (path: string, line?: number) => void;
 }) {
   if (item.type === "terminal") {
     return (
-      <div className="remote-tool-subblock">
+      <div className="trace-subblock">
         {item.command && (
-          <div className="remote-tool-subhead">
-            <span>$ {item.command}</span>
-            {item.exitCode !== null && item.exitCode !== undefined && (
-              <span className={`pill mono ${item.exitCode === 0 ? "ok" : "danger"}`}>
-                exit {item.exitCode}
-              </span>
-            )}
+          <div className="trace-subhead">
+            <span className="trace-subhead-cmd">$ {item.command}</span>
+            <span className="trace-subhead-right">
+              {item.exitCode !== null && item.exitCode !== undefined && (
+                <span className={`trace-micro-pill ${item.exitCode === 0 ? "ok" : "danger"}`}>
+                  exit {item.exitCode}
+                </span>
+              )}
+              {item.output && (
+                <CopyOutputButton
+                  text={item.output}
+                  copyLabel={messages.copyCode}
+                  copiedLabel={messages.copied}
+                />
+              )}
+            </span>
           </div>
         )}
-        {item.output && <AnsiOutput text={item.output} className="remote-shell-out" />}
+        {item.output && <AnsiOutput text={item.output} className="trace-code-out" />}
       </div>
     );
   }
 
   if (item.type === "diff") {
-    const oldLines = item.oldText ? item.oldText.split("\n").slice(0, 20) : [];
-    const newLines = item.newText ? item.newText.split("\n").slice(0, 20) : [];
+    const hunk = buildDiffHunkPreview(item.oldText, item.newText);
+    const displayPath = toDisplayRelativePath(item.path, workspacePath);
     return (
-      <div className="remote-tool-subblock">
-        <div className="remote-tool-subhead">
+      <div className="trace-subblock">
+        <div className="trace-subhead">
           {onOpenFile ? (
             <button
               type="button"
@@ -144,191 +219,511 @@ function ToolCallContentView({
               onClick={() => onOpenFile(item.path)}
               title={item.path}
             >
-              <FileCode2 size={12} />
-              <span>{item.path}</span>
+              <FileCode2 size={11.5} />
+              <span>{displayPath}</span>
             </button>
           ) : (
-            <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
-              <FileCode2 size={12} />
-              {item.path}
+            <span className="trace-subhead-file" title={item.path}>
+              <FileCode2 size={11.5} />
+              <span>{displayPath}</span>
             </span>
           )}
+          <span className="trace-subhead-right">
+            {hunk.added > 0 && <span className="delta-add">+{hunk.added}</span>}
+            {hunk.removed > 0 && <span className="delta-del">-{hunk.removed}</span>}
+          </span>
         </div>
-        <pre className="remote-diff-preview">
-          {oldLines.map((line, i) => (
-            <span key={`old-${i}`} className="diff-line-del">
-              - {line}
-              {"\n"}
-            </span>
-          ))}
-          {newLines.map((line, i) => (
-            <span key={`new-${i}`} className="diff-line-add">
-              + {line}
-              {"\n"}
-            </span>
-          ))}
-        </pre>
+        {hunk.lines.length > 0 && (
+          <pre className="trace-diff-preview">
+            {hunk.lines.map((line, i) => (
+              <span
+                key={i}
+                className={
+                  line.kind === "add"
+                    ? "diff-line-add"
+                    : line.kind === "del"
+                      ? "diff-line-del"
+                      : "diff-line-ctx"
+                }
+              >
+                {line.kind === "add" ? "+ " : line.kind === "del" ? "- " : "  "}
+                {line.text}
+                {"\n"}
+              </span>
+            ))}
+            {hunk.truncated && (
+              <span className="diff-line-note">… {messages.toolDiffTruncated}</span>
+            )}
+          </pre>
+        )}
       </div>
     );
   }
 
+  const formatted = formatContentValue(item.content);
   return (
-    <div className="remote-tool-subblock">
-      <AnsiOutput text={formatContentValue(item.content)} className="remote-shell-out" />
+    <div className="trace-subblock">
+      <div className="trace-subblock-float-copy">
+        <CopyOutputButton
+          text={formatted}
+          copyLabel={messages.copyCode}
+          copiedLabel={messages.copied}
+        />
+      </div>
+      <AnsiOutput text={formatted} className="trace-code-out" />
     </div>
   );
 }
 
-function ToolCallCard({
+function TraceThoughtRow({
   entry,
+  messages,
+}: {
+  entry: ThoughtEntry;
+  messages: Messages;
+}) {
+  const isLive = !entry.completedAt;
+  const duration = computeThoughtDuration(entry);
+  const hasBody = Boolean(entry.text?.trim());
+  const [userExpanded, setUserExpanded] = useState<boolean | null>(null);
+  const autoExpanded = isLive && hasBody;
+  const expanded = hasBody && (userExpanded ?? autoExpanded);
+  const modelDisplay = entry.modelLabel || entry.modelId;
+
+  return (
+    <div className={`trace-thought ${isLive ? "is-live" : ""} ${expanded ? "is-expanded" : ""}`}>
+      <button
+        type="button"
+        className="trace-thought-trigger"
+        disabled={!hasBody}
+        aria-expanded={hasBody ? expanded : undefined}
+        onClick={hasBody ? () => setUserExpanded((prev) => !(prev ?? autoExpanded)) : undefined}
+      >
+        <span className="trace-rail-dot-slot">
+          <Sparkles
+            size={11.5}
+            className={`trace-thought-spark ${isLive ? "pulse" : ""}`}
+          />
+        </span>
+        <span className="trace-thought-label">
+          {isLive ? messages.thinkingLabel : messages.thoughtLabel}
+        </span>
+        {duration && <span className="trace-thought-duration">{duration}</span>}
+        {hasBody && <ChevronRight size={11.5} className="trace-row-chevron" />}
+        {modelDisplay && <span className="trace-thought-model">{modelDisplay}</span>}
+      </button>
+
+      {expanded && (
+        <div className="trace-thought-rail">
+          <div className="trace-thought-body">{entry.text.trim()}</div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function CompactToolCallRow({
+  entry,
+  workspacePath,
+  messages,
   onOpenFile,
 }: {
   entry: ToolCallEntry;
+  workspacePath?: string;
+  messages: Messages;
   onOpenFile?: (path: string, line?: number) => void;
 }) {
   const status = entry.status || "pending";
-  const hasDetails =
-    (entry.content && entry.content.length > 0) ||
-    Boolean(entry.output) ||
-    (entry.diffFiles && entry.diffFiles.length > 0) ||
-    entry.rawInput !== undefined ||
+  const statusClass =
+    status === "completed"
+      ? "completed"
+      : status === "failed"
+        ? "failed"
+        : status === "in_progress"
+          ? "in-progress"
+          : "pending";
+
+  const kindLabel = formatToolKindLabel(entry.kind);
+  const kindTone = toolKindTone(entry.kind);
+  const displayTitle = formatToolTitle(entry, workspacePath);
+  const diffStats = useMemo(() => computeToolDiffStats(entry), [entry]);
+
+  const primaryLocation = entry.locations?.[0] ?? null;
+  const hasQuickLocation = Boolean(primaryLocation && onOpenFile);
+  const showQuickLocationLabel =
+    primaryLocation !== null &&
+    !titleContainsLocation(displayTitle, primaryLocation, workspacePath);
+  const quickLocationDisplay = primaryLocation
+    ? `${pathBasename(toDisplayRelativePath(primaryLocation.path, workspacePath))}${
+        primaryLocation.line ? `:${primaryLocation.line}` : ""
+      }`
+    : "";
+  const quickLocationAria = primaryLocation
+    ? `${primaryLocation.path}${primaryLocation.line ? `:${primaryLocation.line}` : ""}`
+    : "";
+
+  const expandable =
+    hasExpandableToolDetails(entry) ||
+    Boolean(entry.locations && entry.locations.length > 0 && !hasQuickLocation);
+
+  const [userExpanded, setUserExpanded] = useState<boolean | null>(null);
+  const autoExpanded =
+    expandable &&
+    (status === "failed" || (status === "in_progress" && hasLiveToolOutput(entry)));
+  const expanded = expandable && (userExpanded ?? autoExpanded);
+
+  // Deduplicate file locations already rendered as inline diff headers
+  const dedupedLocations = useMemo(() => {
+    if (!entry.locations?.length) return [];
+    const diffPaths = new Set(
+      (entry.content ?? [])
+        .filter((c): c is Extract<ToolCallContent, { type: "diff" }> => c.type === "diff")
+        .map((c) => normalizePathSlashes(c.path).toLowerCase()),
+    );
+    return entry.locations.filter(
+      (loc) => !diffPaths.has(normalizePathSlashes(loc.path).toLowerCase()),
+    );
+  }, [entry.content, entry.locations]);
+
+  const hasContentOrOutput =
+    Boolean(entry.content && entry.content.length > 0) ||
+    Boolean(entry.output && entry.output.trim().length > 0) ||
+    Boolean(entry.diffFiles && entry.diffFiles.length > 0) ||
     entry.rawOutput !== undefined;
 
-  const statusPillClass =
-    status === "completed"
-      ? "ok"
-      : status === "failed"
-        ? "danger"
-        : status === "in_progress"
-          ? "accent"
-          : "";
+  const showLocationsInRail =
+    dedupedLocations.length > 1 ||
+    (dedupedLocations.length === 1 && (!hasQuickLocation || !hasContentOrOutput));
+
+  const fallbackRawText =
+    !entry.content?.length && !entry.output?.trim()
+      ? entry.rawOutput !== undefined
+        ? formatUnknownPayload(entry.rawOutput)
+        : entry.rawInput !== undefined
+          ? formatUnknownPayload(entry.rawInput)
+          : null
+      : null;
 
   return (
-    <div className="remote-tool-card">
-      <div className="remote-tool-header">
-        <span className="remote-tool-title-wrap">
-          {status === "completed" ? (
-            <CheckCircle2 size={14} className="icon-status-ok" />
-          ) : status === "failed" ? (
-            <AlertCircle size={14} className="icon-status-danger" />
-          ) : status === "in_progress" ? (
-            <span className="status-dot accent pulse" />
-          ) : (
-            <Clock size={13} style={{ color: "var(--text-muted)" }} />
+    <div className={`tool-row is-${statusClass} ${expanded ? "is-expanded" : ""}`}>
+      <div className="tool-row-line">
+        <button
+          type="button"
+          className="tool-row-trigger"
+          disabled={!expandable}
+          aria-expanded={expandable ? expanded : undefined}
+          title={entry.title || entry.toolCallId}
+          onClick={
+            expandable
+              ? () => setUserExpanded((prev) => !(prev ?? autoExpanded))
+              : undefined
+          }
+        >
+          <span className="trace-rail-dot-slot">
+            <span className={`tool-row-dot is-${statusClass}`} />
+          </span>
+
+          {kindLabel && (
+            <span className={`tool-kind-tag tone-${kindTone}`}>{kindLabel}</span>
           )}
-          <Wrench size={12} style={{ color: "var(--text-muted)", flexShrink: 0 }} />
-          <span className="remote-tool-title">{entry.title || entry.toolCallId}</span>
-        </span>
-        <span className="remote-tool-badges">
-          {entry.kind && <span className="pill mono">{entry.kind}</span>}
-          <span className={`pill mono ${statusPillClass}`}>{status}</span>
-        </span>
+
+          <span className="tool-row-title">{displayTitle}</span>
+
+          {(diffStats.added > 0 || diffStats.removed > 0) && (
+            <span className="tool-diff-delta">
+              {diffStats.added > 0 && <span className="delta-add">+{diffStats.added}</span>}
+              {diffStats.removed > 0 && <span className="delta-del">-{diffStats.removed}</span>}
+            </span>
+          )}
+
+          {status === "failed" && (
+            <span className="tool-status-note is-danger">{messages.toolFailedLabel}</span>
+          )}
+          {status === "in_progress" && (
+            <span className="tool-status-note is-accent">{messages.toolRunningLabel}</span>
+          )}
+
+          {expandable && <ChevronRight size={11.5} className="trace-row-chevron" />}
+        </button>
+
+        {primaryLocation && onOpenFile && (
+          <button
+            type="button"
+            className={`tool-quick-file-btn ${showQuickLocationLabel ? "has-label" : ""}`}
+            title={`${messages.previewFile}: ${quickLocationAria}`}
+            aria-label={quickLocationAria}
+            onClick={() =>
+              onOpenFile(primaryLocation.path, primaryLocation.line ?? undefined)
+            }
+          >
+            <FileCode2 size={11.5} />
+            {showQuickLocationLabel && <span>{quickLocationDisplay}</span>}
+          </button>
+        )}
       </div>
 
-      {entry.locations && entry.locations.length > 0 && (
-        <div className="remote-tool-locations">
-          {entry.locations.map((loc, idx) =>
-            onOpenFile ? (
-              <button
-                key={`${loc.path}-${idx}`}
-                type="button"
-                className="file-loc-chip"
-                title={loc.path}
-                onClick={() => onOpenFile(loc.path, loc.line ?? undefined)}
-              >
-                <FileCode2 size={11} />
-                <span>
-                  {loc.path}
-                  {loc.line ? `:${loc.line}` : ""}
-                </span>
-              </button>
-            ) : (
-              <span key={`${loc.path}-${idx}`} className="kbd-chip">
-                {loc.path}
-                {loc.line ? `:${loc.line}` : ""}
-              </span>
-            ),
+      {expanded && (
+        <div className="tool-row-rail">
+          {showLocationsInRail && (
+            <div className="trace-loc-list">
+              {dedupedLocations.map((loc, idx) => {
+                const rel = toDisplayRelativePath(loc.path, workspacePath);
+                const full = `${loc.path}${loc.line ? `:${loc.line}` : ""}`;
+                const relLabel = `${rel}${loc.line ? `:${loc.line}` : ""}`;
+                return onOpenFile ? (
+                  <button
+                    key={`${loc.path}-${idx}`}
+                    type="button"
+                    className="trace-loc-chip"
+                    title={full}
+                    onClick={() => onOpenFile(loc.path, loc.line ?? undefined)}
+                  >
+                    <FileCode2 size={11} />
+                    <span>{relLabel}</span>
+                  </button>
+                ) : (
+                  <span key={`${loc.path}-${idx}`} className="trace-loc-chip is-static" title={full}>
+                    <FileCode2 size={11} />
+                    <span>{relLabel}</span>
+                  </span>
+                );
+              })}
+            </div>
+          )}
+
+          {entry.content?.map((item, idx) => (
+            <ToolCallContentView
+              key={idx}
+              item={item}
+              workspacePath={workspacePath}
+              messages={messages}
+              onOpenFile={onOpenFile}
+            />
+          ))}
+
+          {entry.output && entry.output.trim().length > 0 && (
+            <div className="trace-subblock">
+              <div className="trace-subblock-float-copy">
+                <CopyOutputButton
+                  text={entry.output}
+                  copyLabel={messages.copyCode}
+                  copiedLabel={messages.copied}
+                />
+              </div>
+              <AnsiOutput text={entry.output} className="trace-code-out" />
+            </div>
+          )}
+
+          {entry.diffFiles && entry.diffFiles.length > 0 && (
+            <div className="trace-loc-list">
+              {entry.diffFiles.map((file) => {
+                const rel = toDisplayRelativePath(file, workspacePath);
+                return onOpenFile ? (
+                  <button
+                    key={file}
+                    type="button"
+                    className="trace-loc-chip"
+                    title={file}
+                    onClick={() => onOpenFile(file)}
+                  >
+                    <FileCode2 size={11} />
+                    <span>{rel}</span>
+                  </button>
+                ) : (
+                  <span key={file} className="trace-loc-chip is-static" title={file}>
+                    <FileCode2 size={11} />
+                    <span>{rel}</span>
+                  </span>
+                );
+              })}
+            </div>
+          )}
+
+          {fallbackRawText && fallbackRawText.trim().length > 0 && (
+            <div className="trace-subblock">
+              <div className="trace-subblock-float-copy">
+                <CopyOutputButton
+                  text={fallbackRawText}
+                  copyLabel={messages.copyCode}
+                  copiedLabel={messages.copied}
+                />
+              </div>
+              <AnsiOutput text={fallbackRawText} className="trace-code-out" />
+            </div>
           )}
         </div>
-      )}
-
-      {hasDetails && (
-        <details
-          className="remote-tool-details"
-          open={status === "in_progress" || status === "failed"}
-        >
-          <summary className="remote-tool-summary">
-            <ChevronRight size={12} className="disclosure-chevron" />
-            <span>Details</span>
-          </summary>
-          <div className="remote-tool-body">
-            {entry.content?.map((item, idx) => (
-              <ToolCallContentView key={idx} item={item} onOpenFile={onOpenFile} />
-            ))}
-            {entry.output && <AnsiOutput text={entry.output} className="remote-shell-out" />}
-            {entry.diffFiles && entry.diffFiles.length > 0 && (
-              <div className="remote-tool-locations">
-                {entry.diffFiles.map((file) =>
-                  onOpenFile ? (
-                    <button
-                      key={file}
-                      type="button"
-                      className="file-loc-chip"
-                      title={file}
-                      onClick={() => onOpenFile(file)}
-                    >
-                      <FileCode2 size={11} />
-                      <span>{file}</span>
-                    </button>
-                  ) : (
-                    <span key={file} className="kbd-chip">
-                      {file}
-                    </span>
-                  ),
-                )}
-              </div>
-            )}
-            {!entry.content?.length && !entry.output && entry.rawOutput !== undefined && (
-              <AnsiOutput
-                text={
-                  typeof entry.rawOutput === "string"
-                    ? entry.rawOutput
-                    : JSON.stringify(entry.rawOutput, null, 2)
-                }
-                className="remote-shell-out"
-              />
-            )}
-          </div>
-        </details>
       )}
     </div>
   );
 }
 
-function LocalShellCard({ entry }: { entry: LocalShellEntry }) {
+function ToolRunGroup({
+  entries,
+  workspacePath,
+  messages,
+  onOpenFile,
+}: {
+  entries: ToolCallEntry[];
+  workspacePath?: string;
+  messages: Messages;
+  onOpenFile?: (path: string, line?: number) => void;
+}) {
+  const summary = useMemo(() => summarizeToolRun(entries), [entries]);
+  const shouldShowSummaryBar = entries.length >= AUTO_COLLAPSE_TOOL_RUN_THRESHOLD;
+  const autoExpanded = !shouldShowSummaryBar || summary.hasActiveOrFailed;
+  const [userExpanded, setUserExpanded] = useState<boolean | null>(null);
+  const expanded = shouldShowSummaryBar ? (userExpanded ?? autoExpanded) : true;
+
+  if (!shouldShowSummaryBar) {
+    return (
+      <div className={`tool-run-stack ${entries.length > 1 ? "is-multi" : ""}`}>
+        {entries.map((entry) => (
+          <CompactToolCallRow
+            key={entry.id}
+            entry={entry}
+            workspacePath={workspacePath}
+            messages={messages}
+            onOpenFile={onOpenFile}
+          />
+        ))}
+      </div>
+    );
+  }
+
+  const dotClass =
+    summary.failed > 0
+      ? "failed"
+      : summary.running > 0
+        ? "in-progress"
+        : "completed";
+
+  const breakdown = summary.kindCounts
+    .slice(0, 3)
+    .map((k) => `${k.count} ${k.kind}`)
+    .join(" · ");
+
+  return (
+    <div className={`tool-run-group ${expanded ? "is-expanded" : ""}`}>
+      <button
+        type="button"
+        className="tool-run-summary-trigger"
+        aria-expanded={expanded}
+        onClick={() => setUserExpanded((prev) => !(prev ?? autoExpanded))}
+      >
+        <span className="trace-rail-dot-slot">
+          <span className={`tool-row-dot is-${dotClass}`} />
+        </span>
+        <span className="tool-run-summary-label">
+          {messages.toolStepsSummary(summary.total)}
+        </span>
+        {breakdown && <span className="tool-run-summary-meta">{breakdown}</span>}
+        {(summary.totalAdded > 0 || summary.totalRemoved > 0) && (
+          <span className="tool-diff-delta">
+            {summary.totalAdded > 0 && (
+              <span className="delta-add">+{summary.totalAdded}</span>
+            )}
+            {summary.totalRemoved > 0 && (
+              <span className="delta-del">-{summary.totalRemoved}</span>
+            )}
+          </span>
+        )}
+        {summary.failed > 0 && (
+          <span className="tool-status-note is-danger">
+            {messages.toolFailedCount(summary.failed)}
+          </span>
+        )}
+        {summary.failed === 0 && summary.running > 0 && (
+          <span className="tool-status-note is-accent">{messages.toolRunningLabel}</span>
+        )}
+        <ChevronRight size={11.5} className="trace-row-chevron" />
+      </button>
+
+      {expanded && (
+        <div className="tool-run-group-rail">
+          {entries.map((entry) => (
+            <CompactToolCallRow
+              key={entry.id}
+              entry={entry}
+              workspacePath={workspacePath}
+              messages={messages}
+              onOpenFile={onOpenFile}
+            />
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function TraceCluster({
+  items,
+  workspacePath,
+  messages,
+  onOpenFile,
+}: {
+  items: TraceItem[];
+  workspacePath?: string;
+  messages: Messages;
+  onOpenFile?: (path: string, line?: number) => void;
+}) {
+  return (
+    <div className="trace-cluster">
+      {items.map((item) =>
+        item.kind === "thought" ? (
+          <TraceThoughtRow key={item.key} entry={item.entry} messages={messages} />
+        ) : (
+          <ToolRunGroup
+            key={item.key}
+            entries={item.entries}
+            workspacePath={workspacePath}
+            messages={messages}
+            onOpenFile={onOpenFile}
+          />
+        ),
+      )}
+    </div>
+  );
+}
+
+function LocalShellCard({
+  entry,
+  messages,
+}: {
+  entry: LocalShellEntry;
+  messages: Messages;
+}) {
   const dur = formatDurationMs(entry.durationMs);
   const exitOk = entry.exitCode === 0;
+  const combinedOut = [entry.stdout, entry.stderr].filter(Boolean).join("\n");
+
   return (
     <div className="remote-shell-card">
       <div className="remote-shell-header">
         <span className="remote-shell-cmd">
-          <Terminal size={13} style={{ flexShrink: 0, color: "var(--remote-accent)" }} />
+          <Terminal size={12.5} style={{ flexShrink: 0, color: "var(--remote-accent)" }} />
           <span>$ {entry.command}</span>
         </span>
         <span className="remote-tool-badges">
           {entry.workingDirectory && (
-            <span className="kbd-chip" title={entry.workingDirectory}>
+            <span className="trace-micro-pill" title={entry.workingDirectory}>
               {pathBasename(entry.workingDirectory)}
             </span>
           )}
           {entry.isRunning ? (
-            <span className="pill accent mono">running</span>
+            <span className="trace-micro-pill accent">{messages.toolRunningLabel}</span>
           ) : entry.exitCode !== null && entry.exitCode !== undefined ? (
-            <span className={`pill mono ${exitOk ? "ok" : "danger"}`}>
+            <span className={`trace-micro-pill ${exitOk ? "ok" : "danger"}`}>
               exit {entry.exitCode}
             </span>
           ) : null}
-          {dur && <span className="pill mono">{dur}</span>}
+          {dur && <span className="trace-micro-pill">{dur}</span>}
+          {combinedOut && (
+            <CopyOutputButton
+              text={combinedOut}
+              copyLabel={messages.copyCode}
+              copiedLabel={messages.copied}
+            />
+          )}
         </span>
       </div>
       {entry.stdout && <AnsiOutput text={entry.stdout} className="remote-shell-out" />}
@@ -372,19 +767,20 @@ function CopyMessageButton({
   );
 }
 
-function renderSingleEntry(
-  entry: TranscriptEntry,
-  opts: {
-    fallbackAgentId?: string;
-    fallbackModel?: string;
-    trackLabel: string;
-    messages: Messages;
-    onOpenFile?: (path: string, line?: number) => void;
-    imageResolver?: RemoteImageResolver;
-    onOpenLightbox?: (src: string, alt: string, resolvedPath?: string) => void;
-  },
-) {
+interface RenderBlockOptions {
+  workspacePath?: string;
+  fallbackAgentId?: string;
+  fallbackModel?: string;
+  trackLabel: string;
+  messages: Messages;
+  onOpenFile?: (path: string, line?: number) => void;
+  imageResolver?: RemoteImageResolver;
+  onOpenLightbox?: (src: string, alt: string, resolvedPath?: string) => void;
+}
+
+function renderTranscriptBlock(block: TranscriptBlock, opts: RenderBlockOptions) {
   const {
+    workspacePath,
     fallbackAgentId,
     fallbackModel,
     trackLabel,
@@ -394,6 +790,18 @@ function renderSingleEntry(
     onOpenLightbox,
   } = opts;
 
+  if (block.kind === "trace") {
+    return (
+      <TraceCluster
+        items={block.items}
+        workspacePath={workspacePath}
+        messages={messages}
+        onOpenFile={onOpenFile}
+      />
+    );
+  }
+
+  const { entry } = block;
   switch (entry.type) {
     case "user_prompt":
       return (
@@ -415,32 +823,8 @@ function renderSingleEntry(
         </div>
       );
 
-    case "thought": {
-      const duration = computeThoughtDuration(entry);
-      const isLive = !entry.completedAt;
-      return (
-        <details className="remote-thought-block" open={isLive}>
-          <summary className="remote-thought-summary">
-            <ChevronRight size={12} className="disclosure-chevron" />
-            <Sparkles size={12} style={{ color: "var(--accent-secondary)" }} />
-            <span>{isLive ? messages.thinkingLabel : messages.thoughtLabel}</span>
-            {duration && <span className="kbd-chip">{duration}</span>}
-            {(entry.modelLabel || entry.modelId) && (
-              <span className="turn-meta" style={{ marginLeft: "auto" }}>
-                {entry.modelLabel || entry.modelId}
-              </span>
-            )}
-          </summary>
-          <div className="remote-thought-body">{entry.text}</div>
-        </details>
-      );
-    }
-
-    case "tool_call":
-      return <ToolCallCard entry={entry} onOpenFile={onOpenFile} />;
-
     case "local_shell":
-      return <LocalShellCard entry={entry} />;
+      return <LocalShellCard entry={entry} messages={messages} />;
 
     case "provider_handoff":
       return (
@@ -511,24 +895,95 @@ function renderSingleEntry(
   }
 }
 
-function VirtualizedTranscriptEntries({
-  entries,
+const VIRTUAL_BLOCK_GAP_PX = 18;
+
+function VirtualizedTranscriptBlocks({
+  blocks,
   scrollElementRef,
+  hasHeaderOffset,
   renderOpts,
 }: {
-  entries: TranscriptEntry[];
+  blocks: TranscriptBlock[];
   scrollElementRef: RefObject<HTMLDivElement | null>;
-  renderOpts: Parameters<typeof renderSingleEntry>[1];
+  hasHeaderOffset: boolean;
+  renderOpts: RenderBlockOptions;
 }) {
+  const listRef = useRef<HTMLDivElement | null>(null);
+  const [scrollMargin, setScrollMargin] = useState(0);
+
+  // Measure the virtual list's vertical offset relative to the scroll viewport
+  // (accounting for remote telemetry strip, quick-open bar, and load-earlier pill).
+  useLayoutEffect(() => {
+    const listEl = listRef.current;
+    const scrollEl = scrollElementRef.current;
+    if (!listEl || !scrollEl) return;
+
+    const updateMargin = () => {
+      const next = Math.max(
+        0,
+        Math.round(
+          listEl.getBoundingClientRect().top -
+            scrollEl.getBoundingClientRect().top +
+            scrollEl.scrollTop,
+        ),
+      );
+      setScrollMargin((prev) => (prev === next ? prev : next));
+    };
+
+    updateMargin();
+    window.addEventListener("resize", updateMargin);
+    return () => window.removeEventListener("resize", updateMargin);
+  }, [scrollElementRef, hasHeaderOffset, blocks.length]);
+
+  // Stable block-key extractor whose identity tracks `blocks` so sliding-window
+  // snapshots of identical count still invalidate TanStack's measurement layout
+  // while preserving measured heights keyed by block ID in `itemSizeCache`.
+  const getItemKey = useCallback(
+    (index: number) => blocks[index]?.key ?? index,
+    [blocks],
+  );
+
+  const estimateSize = useCallback(
+    (index: number) => estimateBlockHeight(blocks[index]),
+    [blocks],
+  );
+
   const virtualizer = useVirtualizer({
-    count: entries.length,
+    count: blocks.length,
     getScrollElement: () => scrollElementRef.current,
-    estimateSize: () => 148,
-    overscan: 8,
+    getItemKey,
+    estimateSize,
+    measureElement: measureVirtualElement,
+    gap: VIRTUAL_BLOCK_GAP_PX,
+    scrollMargin,
+    overscan: 6,
   });
+
+  // Re-measure cached heights whenever viewport/sidebar resize changes line wrapping.
+  useEffect(() => {
+    const listEl = listRef.current;
+    if (!listEl || typeof ResizeObserver === "undefined") return;
+    let lastWidth = Math.round(listEl.getBoundingClientRect().width);
+    const ro = new ResizeObserver((entries) => {
+      const width = Math.round(
+        entries[0]?.borderBoxSize?.[0]?.inlineSize ??
+          listEl.getBoundingClientRect().width,
+      );
+      if (width > 0 && width !== lastWidth) {
+        lastWidth = width;
+        virtualizer.measure();
+      }
+    });
+    ro.observe(listEl);
+    return () => ro.disconnect();
+  }, [virtualizer]);
+
+  const offsetOrigin = virtualizer.options.scrollMargin;
 
   return (
     <div
+      ref={listRef}
+      className="transcript-virtual-container"
       style={{
         height: `${virtualizer.getTotalSize()}px`,
         width: "100%",
@@ -536,10 +991,11 @@ function VirtualizedTranscriptEntries({
       }}
     >
       {virtualizer.getVirtualItems().map((vItem) => {
-        const entry = entries[vItem.index];
+        const block = blocks[vItem.index];
+        if (!block) return null;
         return (
           <div
-            key={entry.id}
+            key={vItem.key}
             data-index={vItem.index}
             ref={virtualizer.measureElement}
             style={{
@@ -547,11 +1003,10 @@ function VirtualizedTranscriptEntries({
               top: 0,
               left: 0,
               width: "100%",
-              transform: `translateY(${vItem.start}px)`,
-              paddingBottom: "22px",
+              transform: `translateY(${vItem.start - offsetOrigin}px)`,
             }}
           >
-            {renderSingleEntry(entry, renderOpts)}
+            {renderTranscriptBlock(block, renderOpts)}
           </div>
         );
       })}
@@ -562,10 +1017,16 @@ function VirtualizedTranscriptEntries({
 /**
  * Unified canonical renderer for all 6 hub-protocol-v1.schema.json TranscriptEntry
  * variants, shared identically by Core C2C Desktop sessions and ext/chat Cloud sessions.
- * Automatically engages `@tanstack/react-virtual` for large transcripts (>45 entries).
+ *
+ * Groups consecutive working-trace entries (`thought` + `tool_call`) into calm,
+ * border-diet editorial rails and engages `@tanstack/react-virtual` (with stable
+ * block keys, live DOM measurement, and session-scoped isolation) once grouped
+ * blocks exceed `VIRTUALIZE_BLOCK_THRESHOLD`.
  */
 export function TranscriptEntryList({
   entries,
+  sessionKey,
+  workspacePath,
   fallbackAgentId,
   fallbackModel,
   trackLabel = "c2c",
@@ -578,8 +1039,12 @@ export function TranscriptEntryList({
   totalEntryCount,
   loadingMoreBefore = false,
   onLoadEarlier,
+  forceVirtualize = false,
 }: TranscriptEntryListProps) {
-  const renderOpts = {
+  const blocks = useMemo(() => groupTranscriptBlocks(entries), [entries]);
+
+  const renderOpts: RenderBlockOptions = {
+    workspacePath,
     fallbackAgentId,
     fallbackModel,
     trackLabel,
@@ -597,12 +1062,13 @@ export function TranscriptEntryList({
   const isJsdom =
     typeof navigator !== "undefined" && /jsdom/i.test(navigator.userAgent);
   const shouldVirtualize =
-    !isJsdom && Boolean(scrollElementRef) && entries.length > VIRTUALIZE_THRESHOLD;
+    Boolean(scrollElementRef) &&
+    (forceVirtualize || (!isJsdom && blocks.length > VIRTUALIZE_BLOCK_THRESHOLD));
 
   return (
     <>
       {hasMoreBefore && onLoadEarlier && (
-        <div className="flex justify-center pb-2">
+        <div className="flex justify-center pb-1">
           <button
             type="button"
             className="load-earlier-pill"
@@ -626,14 +1092,16 @@ export function TranscriptEntryList({
       )}
 
       {shouldVirtualize && scrollElementRef ? (
-        <VirtualizedTranscriptEntries
-          entries={entries}
+        <VirtualizedTranscriptBlocks
+          key={sessionKey ?? "default"}
+          blocks={blocks}
           scrollElementRef={scrollElementRef}
+          hasHeaderOffset={Boolean(hasMoreBefore && onLoadEarlier)}
           renderOpts={renderOpts}
         />
       ) : (
-        entries.map((entry) => (
-          <div key={entry.id}>{renderSingleEntry(entry, renderOpts)}</div>
+        blocks.map((block) => (
+          <div key={block.key}>{renderTranscriptBlock(block, renderOpts)}</div>
         ))
       )}
     </>

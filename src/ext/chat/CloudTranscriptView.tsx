@@ -34,6 +34,7 @@ export function CloudTranscriptView({
   return (
     <>
       <TranscriptEntryList
+        sessionKey={session.id}
         entries={session.entries}
         fallbackAgentId={session.providerId}
         fallbackModel={session.model ?? "default"}

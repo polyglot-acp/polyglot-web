@@ -1,0 +1,470 @@
+import type {
+  AssistantMessageEntry,
+  LocalShellEntry,
+  ProviderHandoffEntry,
+  ThoughtEntry,
+  ToolCallContent,
+  ToolCallEntry,
+  ToolCallLocation,
+  TranscriptEntry,
+  UserPromptEntry,
+} from "../api/types";
+
+/**
+ * Engage `@tanstack/react-virtual` only once grouped top-level blocks exceed
+ * this threshold. Because consecutive `thought` + `tool_call` runs collapse
+ * into compact `trace` blocks, typical 60-entry remote tails (~15–30 blocks)
+ * stay in native CSS flow with zero absolute-positioning jitter, while large
+ * multi-hundred-entry transcripts virtualize smoothly.
+ */
+export const VIRTUALIZE_BLOCK_THRESHOLD = 48;
+
+/**
+ * Consecutive completed `tool_call` runs with at least this many entries
+ * auto-fold into a single quiet summary line; runs of 1–4 render directly as
+ * compact single-line rows so quick reads remain scannable with zero extra
+ * clicks.
+ */
+export const AUTO_COLLAPSE_TOOL_RUN_THRESHOLD = 5;
+
+export type TraceItem =
+  | {
+      kind: "thought";
+      key: string;
+      entry: ThoughtEntry;
+    }
+  | {
+      kind: "tool_run";
+      key: string;
+      entries: ToolCallEntry[];
+    };
+
+export type StandaloneTranscriptEntry =
+  | UserPromptEntry
+  | AssistantMessageEntry
+  | LocalShellEntry
+  | ProviderHandoffEntry;
+
+export type TranscriptBlock =
+  | {
+      kind: "entry";
+      key: string;
+      entry: StandaloneTranscriptEntry;
+    }
+  | {
+      kind: "trace";
+      key: string;
+      items: TraceItem[];
+    };
+
+export interface ToolDiffStats {
+  added: number;
+  removed: number;
+}
+
+export interface DiffPreviewLine {
+  kind: "context" | "del" | "add";
+  text: string;
+}
+
+export interface DiffHunkPreview {
+  lines: DiffPreviewLine[];
+  truncated: boolean;
+  added: number;
+  removed: number;
+}
+
+export interface ToolRunSummary {
+  total: number;
+  completed: number;
+  running: number;
+  failed: number;
+  hasActiveOrFailed: boolean;
+  kindCounts: Array<{ kind: string; count: number }>;
+  totalAdded: number;
+  totalRemoved: number;
+}
+
+function makeUniqueKey(base: string, seen: Set<string>): string {
+  if (!seen.has(base)) {
+    seen.add(base);
+    return base;
+  }
+  let suffix = 2;
+  while (seen.has(`${base}#${suffix}`)) {
+    suffix += 1;
+  }
+  const unique = `${base}#${suffix}`;
+  seen.add(unique);
+  return unique;
+}
+
+/**
+ * Groups consecutive agent working-trace entries (`thought` and `tool_call`)
+ * into unified borderless `trace` blocks while collapsing consecutive
+ * `tool_call` runs inside each trace.
+ */
+export function groupTranscriptBlocks(entries: TranscriptEntry[]): TranscriptBlock[] {
+  const blocks: TranscriptBlock[] = [];
+  const seenBlockKeys = new Set<string>();
+  const seenTraceItemKeys = new Set<string>();
+
+  let currentTrace: { key: string; items: TraceItem[] } | null = null;
+
+  const flushTrace = () => {
+    if (currentTrace && currentTrace.items.length > 0) {
+      blocks.push({
+        kind: "trace",
+        key: currentTrace.key,
+        items: currentTrace.items,
+      });
+    }
+    currentTrace = null;
+  };
+
+  for (let i = 0; i < entries.length; i += 1) {
+    const entry = entries[i];
+    if (entry.type === "thought" || entry.type === "tool_call") {
+      if (!currentTrace) {
+        currentTrace = {
+          key: makeUniqueKey(`trace:${entry.id || i}`, seenBlockKeys),
+          items: [],
+        };
+      }
+      if (entry.type === "thought") {
+        currentTrace.items.push({
+          kind: "thought",
+          key: makeUniqueKey(`thought:${entry.id || i}`, seenTraceItemKeys),
+          entry,
+        });
+      } else {
+        const lastItem = currentTrace.items[currentTrace.items.length - 1];
+        if (lastItem && lastItem.kind === "tool_run") {
+          lastItem.entries.push(entry);
+        } else {
+          currentTrace.items.push({
+            kind: "tool_run",
+            key: makeUniqueKey(`tool-run:${entry.id || i}`, seenTraceItemKeys),
+            entries: [entry],
+          });
+        }
+      }
+      continue;
+    }
+
+    flushTrace();
+    blocks.push({
+      kind: "entry",
+      key: makeUniqueKey(entry.id || `entry:${i}`, seenBlockKeys),
+      entry,
+    });
+  }
+
+  flushTrace();
+  return blocks;
+}
+
+export function normalizePathSlashes(rawPath: string): string {
+  return rawPath.replaceAll("\\", "/");
+}
+
+/**
+ * Trims a matching workspace root prefix from an absolute file path so tool
+ * rows show clean repo-relative paths instead of verbose host directories.
+ */
+export function toDisplayRelativePath(rawPath: string, workspacePath?: string): string {
+  const normalized = normalizePathSlashes(rawPath.trim());
+  if (!workspacePath) return normalized;
+  const ws = normalizePathSlashes(workspacePath.trim()).replace(/\/+$/, "");
+  if (!ws) return normalized;
+
+  const prefix = `${ws}/`;
+  if (normalized.startsWith(prefix)) {
+    return normalized.slice(prefix.length);
+  }
+  // Case-insensitive drive/root match for Windows paths
+  if (normalized.toLowerCase().startsWith(prefix.toLowerCase())) {
+    return normalized.slice(prefix.length);
+  }
+  return normalized;
+}
+
+export function formatToolKindLabel(kind?: string | null): string | null {
+  if (!kind) return null;
+  const k = kind.trim().toLowerCase();
+  if (!k) return null;
+  switch (k) {
+    case "execute":
+    case "terminal":
+    case "shell":
+      return "run";
+    case "search":
+    case "grep":
+    case "glob":
+      return "search";
+    case "fetch":
+    case "web":
+      return "fetch";
+    case "read":
+    case "edit":
+    case "delete":
+    case "move":
+    case "think":
+      return k;
+    default:
+      return k.length > 12 ? k.slice(0, 12) : k;
+  }
+}
+
+export function toolKindTone(kind?: string | null): "neutral" | "edit" | "exec" | "danger" {
+  const k = (kind ?? "").trim().toLowerCase();
+  if (k === "edit" || k === "move" || k === "write") return "edit";
+  if (k === "delete") return "danger";
+  if (k === "execute" || k === "terminal" || k === "shell") return "exec";
+  return "neutral";
+}
+
+/**
+ * Cleans redundant absolute workspace prefixes (and verbose "File <path>"
+ * prefixes when the `read` tag already conveys file inspection) without
+ * altering normal human-authored titles.
+ */
+export function formatToolTitle(entry: ToolCallEntry, workspacePath?: string): string {
+  let raw = (entry.title || entry.toolCallId || "tool").trim();
+  if (workspacePath) {
+    const wsNorm = normalizePathSlashes(workspacePath.trim()).replace(/\/+$/, "");
+    if (wsNorm) {
+      const wsSlash = `${wsNorm}/`;
+      const wsBackslash = `${wsNorm.replaceAll("/", "\\")}\\`;
+      if (raw.includes(wsSlash)) {
+        raw = raw.split(wsSlash).join("");
+      }
+      if (raw.includes(wsBackslash)) {
+        raw = raw.split(wsBackslash).join("");
+      }
+    }
+  }
+  const kind = (entry.kind ?? "").trim().toLowerCase();
+  if (kind === "read" && /^File\s+\S+[\\/]\S+/.test(raw)) {
+    raw = raw.replace(/^File\s+/, "");
+  }
+  return raw;
+}
+
+/**
+ * Checks whether the single-line title already displays the primary file
+ * location (avoiding duplicate full-path chips right next to the same title).
+ */
+export function titleContainsLocation(
+  displayTitle: string,
+  loc: ToolCallLocation,
+  workspacePath?: string,
+): boolean {
+  const rel = toDisplayRelativePath(loc.path, workspacePath);
+  const titleNorm = normalizePathSlashes(displayTitle);
+  const fullNorm = normalizePathSlashes(loc.path);
+  const hasPath = titleNorm.includes(rel) || titleNorm.includes(fullNorm);
+  if (!hasPath) return false;
+  if (loc.line && !titleNorm.includes(`:${loc.line}`)) {
+    return false;
+  }
+  return true;
+}
+
+function splitDiffLines(text?: string | null): string[] {
+  if (!text) return [];
+  const normalized = text.replace(/\r\n/g, "\n");
+  const lines = normalized.split("\n");
+  if (lines.length > 0 && lines[lines.length - 1] === "") {
+    lines.pop();
+  }
+  return lines;
+}
+
+/**
+ * Trims unchanged prefix/suffix lines so diff previews show the actual changed
+ * hunk with compact context rather than printing unchanged lines from line 1.
+ */
+export function buildDiffHunkPreview(
+  oldText?: string | null,
+  newText?: string | null,
+  maxLines = 36,
+  contextLines = 2,
+): DiffHunkPreview {
+  const oldLines = splitDiffLines(oldText);
+  const newLines = splitDiffLines(newText);
+
+  let prefix = 0;
+  const minLen = Math.min(oldLines.length, newLines.length);
+  while (prefix < minLen && oldLines[prefix] === newLines[prefix]) {
+    prefix += 1;
+  }
+
+  let oldEnd = oldLines.length;
+  let newEnd = newLines.length;
+  while (
+    oldEnd > prefix &&
+    newEnd > prefix &&
+    oldLines[oldEnd - 1] === newLines[newEnd - 1]
+  ) {
+    oldEnd -= 1;
+    newEnd -= 1;
+  }
+
+  const removed = oldEnd - prefix;
+  const added = newEnd - prefix;
+
+  const allPreview: DiffPreviewLine[] = [];
+  const ctxBeforeStart = Math.max(0, prefix - contextLines);
+  for (let i = ctxBeforeStart; i < prefix; i += 1) {
+    allPreview.push({ kind: "context", text: oldLines[i] });
+  }
+  for (let i = prefix; i < oldEnd; i += 1) {
+    allPreview.push({ kind: "del", text: oldLines[i] });
+  }
+  for (let i = prefix; i < newEnd; i += 1) {
+    allPreview.push({ kind: "add", text: newLines[i] });
+  }
+  const ctxAfterEnd = Math.min(oldLines.length, oldEnd + contextLines);
+  for (let i = oldEnd; i < ctxAfterEnd; i += 1) {
+    allPreview.push({ kind: "context", text: oldLines[i] });
+  }
+
+  const truncated = allPreview.length > maxLines;
+  return {
+    lines: truncated ? allPreview.slice(0, maxLines) : allPreview,
+    truncated,
+    added,
+    removed,
+  };
+}
+
+export function computeToolDiffStats(entry: ToolCallEntry): ToolDiffStats {
+  let added = 0;
+  let removed = 0;
+  for (const item of entry.content ?? []) {
+    if (item.type !== "diff") continue;
+    const hunk = buildDiffHunkPreview(item.oldText, item.newText, 0, 0);
+    added += hunk.added;
+    removed += hunk.removed;
+  }
+  return { added, removed };
+}
+
+export function hasExpandableToolDetails(entry: ToolCallEntry): boolean {
+  return (
+    (entry.content !== undefined && entry.content.length > 0) ||
+    Boolean(entry.output && entry.output.trim().length > 0) ||
+    (entry.diffFiles !== undefined && entry.diffFiles.length > 0) ||
+    (entry.locations !== undefined && entry.locations.length > 1) ||
+    entry.rawInput !== undefined ||
+    entry.rawOutput !== undefined
+  );
+}
+
+export function hasLiveToolOutput(entry: ToolCallEntry): boolean {
+  if (entry.output && entry.output.trim().length > 0) return true;
+  if (entry.content && entry.content.length > 0) {
+    return entry.content.some((c: ToolCallContent) => {
+      if (c.type === "terminal") return Boolean(c.output?.trim() || c.command?.trim());
+      if (c.type === "diff") return true;
+      return true;
+    });
+  }
+  return false;
+}
+
+export function summarizeToolRun(entries: ToolCallEntry[]): ToolRunSummary {
+  let completed = 0;
+  let running = 0;
+  let failed = 0;
+  let totalAdded = 0;
+  let totalRemoved = 0;
+  const counts = new Map<string, number>();
+
+  for (const entry of entries) {
+    const status = entry.status || "pending";
+    if (status === "completed") {
+      completed += 1;
+    } else if (status === "failed") {
+      failed += 1;
+    } else {
+      running += 1;
+    }
+    const label = formatToolKindLabel(entry.kind) ?? "tool";
+    counts.set(label, (counts.get(label) ?? 0) + 1);
+
+    const delta = computeToolDiffStats(entry);
+    totalAdded += delta.added;
+    totalRemoved += delta.removed;
+  }
+
+  const kindCounts = Array.from(counts.entries())
+    .sort((a, b) => b[1] - a[1])
+    .map(([kind, count]) => ({ kind, count }));
+
+  return {
+    total: entries.length,
+    completed,
+    running,
+    failed,
+    hasActiveOrFailed: running > 0 || failed > 0,
+    kindCounts,
+    totalAdded,
+    totalRemoved,
+  };
+}
+
+export function estimateBlockHeight(block: TranscriptBlock | undefined): number {
+  if (!block) return 96;
+  if (block.kind === "trace") {
+    let h = 6;
+    for (const item of block.items) {
+      if (item.kind === "thought") {
+        h += item.entry.completedAt ? 28 : 96;
+      } else {
+        const summary = summarizeToolRun(item.entries);
+        const autoCollapsed =
+          item.entries.length >= AUTO_COLLAPSE_TOOL_RUN_THRESHOLD &&
+          !summary.hasActiveOrFailed;
+        h += autoCollapsed ? 30 : Math.min(item.entries.length, 8) * 30;
+      }
+    }
+    return Math.max(32, h);
+  }
+
+  const { entry } = block;
+  switch (entry.type) {
+    case "user_prompt":
+      return 52 + Math.min(200, Math.ceil((entry.text?.length ?? 0) / 72) * 22);
+    case "assistant_message":
+      return 64 + Math.min(480, Math.ceil((entry.text?.length ?? 0) / 68) * 24);
+    case "local_shell":
+      return 44 + (entry.stdout || entry.stderr ? 104 : 0);
+    case "provider_handoff":
+      return 28;
+  }
+}
+
+/**
+ * Live DOM height reader for `@tanstack/react-virtual`.
+ *
+ * Unlike `@tanstack/virtual-core@3.14`'s default `measureElement` (which
+ * returns a stale `itemSizeCache` value whenever `entry` is undefined), this
+ * always reads live element dimensions and rounds up to prevent sub-pixel
+ * card overlap.
+ */
+export function measureVirtualElement(
+  element: Element,
+  entry?: ResizeObserverEntry,
+): number {
+  const borderBox = entry?.borderBoxSize?.[0];
+  if (borderBox && borderBox.blockSize > 0) {
+    return Math.ceil(borderBox.blockSize);
+  }
+  const rect = element.getBoundingClientRect();
+  if (rect.height > 0) {
+    return Math.ceil(rect.height);
+  }
+  return Math.ceil((element as HTMLElement).offsetHeight || 0);
+}

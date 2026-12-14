@@ -82,6 +82,11 @@ export interface Messages {
   remoteEmptyHint: (nodeName: string) => string;
   thinkingLabel: string;
   thoughtLabel: string;
+  toolStepsSummary: (count: number) => string;
+  toolRunningLabel: string;
+  toolFailedLabel: string;
+  toolFailedCount: (count: number) => string;
+  toolDiffTruncated: string;
   approvalRequired: string;
   approveCancel: string;
   approveDecline: string;
@@ -235,6 +240,11 @@ export const MESSAGES: Record<Locale, Messages> = {
     remoteEmptyHint: (nodeName) => `已连接到桌面节点「${nodeName}」，发送指令即可远程操控该会话。`,
     thinkingLabel: "思考中…",
     thoughtLabel: "思考过程",
+    toolStepsSummary: (n) => `${n} 步工具调用`,
+    toolRunningLabel: "运行中",
+    toolFailedLabel: "失败",
+    toolFailedCount: (n) => `${n} 项失败`,
+    toolDiffTruncated: "已精简展示变更片段",
     approvalRequired: "需要确认审批",
     approveCancel: "取消 / 拒绝",
     approveDecline: "拒绝",
@@ -386,6 +396,11 @@ export const MESSAGES: Record<Locale, Messages> = {
     remoteEmptyHint: (nodeName) => `Connected to ${nodeName}. Send a prompt below to control this Desktop session remotely.`,
     thinkingLabel: "Thinking…",
     thoughtLabel: "Thought",
+    toolStepsSummary: (n) => `${n} tool ${n === 1 ? "call" : "calls"}`,
+    toolRunningLabel: "running",
+    toolFailedLabel: "failed",
+    toolFailedCount: (n) => `${n} failed`,
+    toolDiffTruncated: "Showing changed hunk",
     approvalRequired: "Approval Required",
     approveCancel: "Cancel / Deny",
     approveDecline: "Decline",

@@ -1,0 +1,722 @@
+/* ============================================================================
+ * Editorial Transcript Flow & Border-Diet Working Trace
+ * Open document hierarchy: user anchors + editorial assistant prose are visual
+ * heroes, while thought + tool-call activity traces sit on calm, borderless,
+ * single-line thread rails that expand on demand.
+ * ============================================================================ */
+
+.transcript-scroll {
+  padding: 20px 24px 18px;
+}
+
+.transcript-column {
+  gap: 18px;
+}
+
+.transcript-virtual-container {
+  contain: layout style;
+}
+
+/* Calmer, less boxy user prompt anchor */
+.turn-user {
+  background: color-mix(in srgb, var(--bg-user-card) 74%, transparent);
+  border: 1px solid color-mix(in srgb, var(--border-subtle) 58%, transparent);
+  border-left: 2.5px solid var(--accent-primary);
+  border-radius: var(--radius-sm);
+  padding: 10px 14px;
+  font-size: 14px;
+  line-height: 1.58;
+}
+
+:root[data-theme="light"] .turn-user {
+  background: color-mix(in srgb, var(--bg-user-card) 86%, transparent);
+  border-color: color-mix(in srgb, var(--border-subtle) 75%, transparent);
+}
+
+/* ============================================================================
+ * Unified Borderless Trace Cluster (Thought + Tool Calls)
+ * ============================================================================ */
+
+.trace-cluster {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 1px 0;
+}
+
+.trace-rail-dot-slot {
+  width: 14px;
+  height: 14px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.trace-row-chevron {
+  flex-shrink: 0;
+  color: var(--text-muted);
+  opacity: 0.62;
+  transition:
+    transform var(--dur-fast) var(--ease-out),
+    opacity var(--dur-fast) var(--ease-out);
+}
+
+/* --- Borderless Thought Row --- */
+
+.trace-thought {
+  display: flex;
+  flex-direction: column;
+}
+
+.trace-thought-trigger {
+  width: 100%;
+  min-height: 26px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 3px 8px;
+  border-radius: 6px;
+  text-align: left;
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 1.35;
+  user-select: none;
+  transition:
+    background var(--dur-fast) var(--ease-out),
+    color var(--dur-fast) var(--ease-out);
+}
+
+.trace-thought-trigger:not(:disabled):hover {
+  background: color-mix(in srgb, var(--bg-subtle) 70%, transparent);
+  color: var(--text-secondary);
+}
+
+.trace-thought-trigger:disabled {
+  cursor: default;
+}
+
+.trace-thought-spark {
+  color: color-mix(in srgb, var(--accent-secondary) 78%, transparent);
+  flex-shrink: 0;
+}
+
+.trace-thought-spark.pulse {
+  color: var(--accent-secondary);
+  animation: traceDotPulse 1.6s ease-in-out infinite;
+}
+
+.trace-thought.is-live .trace-thought-label {
+  color: color-mix(in srgb, var(--accent-secondary) 88%, var(--text-secondary));
+}
+
+.trace-thought-label {
+  font-weight: 500;
+  letter-spacing: 0.005em;
+}
+
+.trace-thought-duration {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--text-muted);
+  opacity: 0.85;
+}
+
+.trace-thought-model {
+  margin-left: auto;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--text-muted);
+  opacity: 0.56;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 180px;
+  transition: opacity var(--dur-fast) var(--ease-out);
+}
+
+.trace-thought-trigger:hover .trace-thought-model {
+  opacity: 0.9;
+}
+
+.trace-thought.is-expanded > .trace-thought-trigger .trace-row-chevron {
+  transform: rotate(90deg);
+  opacity: 0.9;
+}
+
+.trace-thought-rail {
+  margin: 4px 0 6px 14px;
+  padding: 2px 4px 3px 14px;
+  border-left: 1.5px solid color-mix(in srgb, var(--accent-secondary) 44%, transparent);
+  animation: aeroEntryReveal 150ms var(--ease-out);
+}
+
+.trace-thought-body {
+  font-size: 12.5px;
+  line-height: 1.62;
+  color: var(--text-secondary);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+/* --- Compact Single-Line Tool Run Stack (1–4 calls) --- */
+
+.tool-run-stack {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.tool-run-stack.is-multi::before {
+  content: "";
+  position: absolute;
+  left: 14.5px;
+  top: 13px;
+  bottom: 13px;
+  width: 1px;
+  background: color-mix(in srgb, var(--border-subtle) 78%, transparent);
+  pointer-events: none;
+}
+
+/* --- Grouped Collapsible Tool Run (5+ calls) --- */
+
+.tool-run-group {
+  display: flex;
+  flex-direction: column;
+}
+
+.tool-run-summary-trigger {
+  width: 100%;
+  min-height: 26px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 3px 8px;
+  border-radius: 6px;
+  text-align: left;
+  user-select: none;
+  color: var(--text-muted);
+  transition:
+    background var(--dur-fast) var(--ease-out),
+    color var(--dur-fast) var(--ease-out);
+}
+
+.tool-run-summary-trigger:hover {
+  background: color-mix(in srgb, var(--bg-subtle) 72%, transparent);
+  color: var(--text-secondary);
+}
+
+.tool-run-summary-label {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.tool-run-summary-meta {
+  flex: 1;
+  min-width: 0;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tool-run-group.is-expanded > .tool-run-summary-trigger .trace-row-chevron {
+  transform: rotate(90deg);
+  opacity: 0.9;
+}
+
+.tool-run-group-rail {
+  margin: 3px 0 5px 14px;
+  padding-left: 8px;
+  border-left: 1.5px solid color-mix(in srgb, var(--border-subtle) 85%, transparent);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  animation: aeroEntryReveal 150ms var(--ease-out);
+}
+
+/* --- Individual Compact Single-Line Tool Row --- */
+
+.tool-row {
+  display: flex;
+  flex-direction: column;
+}
+
+.tool-row-line {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-height: 26px;
+  border-radius: 6px;
+  transition: background var(--dur-fast) var(--ease-out);
+}
+
+.tool-row-line:hover {
+  background: color-mix(in srgb, var(--bg-subtle) 74%, transparent);
+}
+
+.tool-row-trigger {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 3px 8px;
+  text-align: left;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  line-height: 1.35;
+  color: color-mix(in srgb, var(--text-secondary) 80%, var(--text-muted));
+  transition: color var(--dur-fast) var(--ease-out);
+}
+
+.tool-row-trigger:disabled {
+  cursor: default;
+}
+
+.tool-row-line:hover .tool-row-trigger,
+.tool-row.is-expanded > .tool-row-line .tool-row-trigger {
+  color: var(--text-primary);
+}
+
+.tool-row-line:hover .trace-row-chevron {
+  opacity: 0.95;
+}
+
+.tool-row.is-expanded > .tool-row-line .trace-row-chevron {
+  transform: rotate(90deg);
+  opacity: 0.95;
+}
+
+.tool-row-dot {
+  width: 5.5px;
+  height: 5.5px;
+  border-radius: 999px;
+  position: relative;
+  z-index: 1;
+  background: var(--text-muted);
+}
+
+.tool-row-dot.is-completed {
+  background: color-mix(in srgb, var(--status-ok) 72%, transparent);
+}
+
+.tool-row-dot.is-failed {
+  background: var(--status-danger);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--status-danger) 20%, transparent);
+}
+
+.tool-row-dot.is-in-progress,
+.tool-row-dot.is-pending {
+  background: var(--accent-primary);
+  animation: traceDotPulse 1.6s ease-in-out infinite;
+}
+
+.tool-kind-tag {
+  flex-shrink: 0;
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 500;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  padding: 1px 5px;
+  border-radius: 4px;
+  line-height: 1.45;
+}
+
+.tool-kind-tag.tone-neutral {
+  background: color-mix(in srgb, var(--bg-subtle) 88%, transparent);
+  color: var(--text-muted);
+}
+
+.tool-kind-tag.tone-edit {
+  background: color-mix(in srgb, var(--accent-secondary) 13%, transparent);
+  color: color-mix(in srgb, var(--accent-secondary) 86%, var(--text-secondary));
+}
+
+.tool-kind-tag.tone-exec {
+  background: color-mix(in srgb, var(--remote-accent) 12%, transparent);
+  color: color-mix(in srgb, var(--remote-accent) 84%, var(--text-secondary));
+}
+
+.tool-kind-tag.tone-danger {
+  background: var(--status-danger-subtle);
+  color: var(--status-danger);
+}
+
+.tool-row-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tool-row.is-failed .tool-row-title {
+  color: color-mix(in srgb, var(--status-danger) 88%, var(--text-primary));
+}
+
+.tool-diff-delta {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 500;
+}
+
+.delta-add {
+  color: color-mix(in srgb, var(--status-ok) 86%, transparent);
+}
+
+.delta-del {
+  color: color-mix(in srgb, var(--status-danger) 86%, transparent);
+}
+
+.tool-status-note {
+  flex-shrink: 0;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 500;
+  padding: 1px 5px;
+  border-radius: 4px;
+  line-height: 1.35;
+}
+
+.tool-status-note.is-danger {
+  color: var(--status-danger);
+  background: var(--status-danger-subtle);
+}
+
+.tool-status-note.is-accent {
+  color: var(--accent-primary);
+  background: color-mix(in srgb, var(--accent-primary) 13%, transparent);
+}
+
+.tool-quick-file-btn {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 6px;
+  margin-right: 4px;
+  border-radius: 5px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--text-muted);
+  opacity: 0.42;
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  transition:
+    opacity var(--dur-fast) var(--ease-out),
+    background var(--dur-fast) var(--ease-out),
+    color var(--dur-fast) var(--ease-out);
+}
+
+.tool-quick-file-btn.has-label {
+  opacity: 0.78;
+  background: color-mix(in srgb, var(--bg-subtle) 75%, transparent);
+}
+
+.tool-quick-file-btn span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tool-row-line:hover .tool-quick-file-btn,
+.tool-quick-file-btn:focus-visible {
+  opacity: 1;
+  color: var(--text-secondary);
+}
+
+.tool-quick-file-btn:hover {
+  background: var(--bg-hover);
+  color: var(--accent-primary);
+}
+
+/* --- Expanded Tool Detail Thread Rail --- */
+
+.tool-row-rail {
+  margin: 4px 0 8px 14px;
+  padding: 2px 0 3px 14px;
+  border-left: 1.5px solid color-mix(in srgb, var(--border-strong) 55%, transparent);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  animation: aeroEntryReveal 150ms var(--ease-out);
+}
+
+.trace-loc-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.trace-loc-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  padding: 2px 8px;
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--bg-subtle) 84%, transparent);
+  border: 1px solid color-mix(in srgb, var(--border-subtle) 65%, transparent);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-secondary);
+  transition:
+    background var(--dur-fast) var(--ease-out),
+    border-color var(--dur-fast) var(--ease-out),
+    color var(--dur-fast) var(--ease-out);
+}
+
+.trace-loc-chip span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.trace-loc-chip:not(.is-static):hover {
+  background: var(--bg-hover);
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+}
+
+.trace-loc-chip.is-static {
+  cursor: default;
+}
+
+.trace-subblock {
+  position: relative;
+  border-radius: var(--radius-xs);
+  border: 1px solid color-mix(in srgb, var(--border-subtle) 68%, transparent);
+  background: color-mix(in srgb, var(--bg-subtle) 72%, transparent);
+  overflow: hidden;
+}
+
+.trace-subhead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 9px;
+  border-bottom: 1px solid color-mix(in srgb, var(--border-subtle) 65%, transparent);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-secondary);
+  background: color-mix(in srgb, var(--bg-elevated) 55%, transparent);
+}
+
+.trace-subhead-cmd,
+.trace-subhead-file {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.trace-subhead-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.trace-subblock-float-copy {
+  position: absolute;
+  top: 5px;
+  right: 6px;
+  z-index: 2;
+  opacity: 0;
+  transition: opacity var(--dur-fast) var(--ease-out);
+}
+
+.trace-subblock:hover .trace-subblock-float-copy,
+.trace-subblock:focus-within .trace-subblock-float-copy {
+  opacity: 1;
+}
+
+.trace-copy-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 20px;
+  border-radius: 4px;
+  color: var(--text-muted);
+  background: color-mix(in srgb, var(--bg-elevated) 80%, transparent);
+  transition:
+    background var(--dur-fast) var(--ease-out),
+    color var(--dur-fast) var(--ease-out);
+}
+
+.trace-copy-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.trace-micro-pill {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--bg-subtle) 90%, transparent);
+  color: var(--text-muted);
+}
+
+.trace-micro-pill.ok {
+  color: var(--status-ok);
+  background: color-mix(in srgb, var(--status-ok) 12%, transparent);
+}
+
+.trace-micro-pill.danger {
+  color: var(--status-danger);
+  background: var(--status-danger-subtle);
+}
+
+.trace-micro-pill.accent {
+  color: var(--accent-primary);
+  background: color-mix(in srgb, var(--accent-primary) 13%, transparent);
+}
+
+.trace-code-out,
+.trace-diff-preview {
+  margin: 0;
+  padding: 8px 10px;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  line-height: 1.5;
+  max-height: 280px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  color: var(--text-secondary);
+}
+
+.trace-diff-preview {
+  background: color-mix(in srgb, var(--code-block-bg) 82%, transparent);
+}
+
+.trace-diff-preview .diff-line-add,
+.trace-diff-preview .diff-line-del,
+.trace-diff-preview .diff-line-ctx,
+.trace-diff-preview .diff-line-note {
+  display: block;
+}
+
+.trace-diff-preview .diff-line-add {
+  background: color-mix(in srgb, var(--status-ok) 9%, transparent);
+}
+
+.trace-diff-preview .diff-line-del {
+  background: color-mix(in srgb, var(--status-danger) 9%, transparent);
+}
+
+.trace-diff-preview .diff-line-ctx {
+  color: var(--text-muted);
+}
+
+.trace-diff-preview .diff-line-note {
+  margin-top: 4px;
+  color: var(--text-muted);
+  font-style: italic;
+}
+
+/* --- Slimmer Local Shell Strip --- */
+
+.remote-shell-card {
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--bg-subtle) 78%, transparent);
+  border: 1px solid color-mix(in srgb, var(--border-subtle) 72%, transparent);
+}
+
+.remote-shell-header {
+  padding: 6px 10px;
+  background: color-mix(in srgb, var(--bg-elevated) 62%, transparent);
+  border-bottom: 1px solid color-mix(in srgb, var(--border-subtle) 65%, transparent);
+}
+
+.remote-shell-cmd {
+  font-size: 12px;
+}
+
+.remote-shell-out,
+.remote-shell-err {
+  padding: 8px 10px;
+  font-size: 11.5px;
+  max-height: 280px;
+}
+
+@keyframes traceDotPulse {
+  0%,
+  100% {
+    opacity: 0.48;
+    transform: scale(0.92);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.1);
+  }
+}
+
+/* ============================================================================
+ * Touch & Mobile Adaptation
+ * ============================================================================ */
+
+@media (hover: none) {
+  .tool-quick-file-btn,
+  .trace-subblock-float-copy {
+    opacity: 0.85;
+  }
+}
+
+@media (max-width: 768px) {
+  .transcript-scroll {
+    padding: 14px 12px 14px;
+  }
+
+  .transcript-column {
+    gap: 14px;
+  }
+
+  .trace-thought-trigger,
+  .tool-row-line,
+  .tool-run-summary-trigger {
+    min-height: 32px;
+  }
+
+  .trace-thought-rail,
+  .tool-row-rail,
+  .tool-run-group-rail {
+    margin-left: 10px;
+    padding-left: 10px;
+  }
+
+  .tool-quick-file-btn {
+    max-width: 140px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .trace-thought-spark.pulse,
+  .tool-row-dot.is-in-progress,
+  .tool-row-dot.is-pending,
+  .trace-thought-rail,
+  .tool-row-rail,
+  .tool-run-group-rail {
+    animation: none;
+  }
+}

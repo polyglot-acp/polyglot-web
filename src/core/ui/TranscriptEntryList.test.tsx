@@ -1,0 +1,474 @@
+import { fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import type { ToolCallEntry, TranscriptEntry } from "../api/types";
+import { MESSAGES } from "../i18n/messages";
+import { TranscriptEntryList } from "./TranscriptEntryList";
+import {
+  buildDiffHunkPreview,
+  computeToolDiffStats,
+  formatToolTitle,
+  groupTranscriptBlocks,
+  measureVirtualElement,
+  toDisplayRelativePath,
+} from "./transcriptBlocks";
+
+function makeToolCall(
+  id: string,
+  overrides: Partial<ToolCallEntry> = {},
+): ToolCallEntry {
+  return {
+    type: "tool_call",
+    id,
+    toolCallId: `call_${id}`,
+    title: `File polyglot-web/src/file-${id}.ts`,
+    kind: "read",
+    status: "completed",
+    locations: [{ path: `/Users/dev/workspace/polyglot-web/src/file-${id}.ts` }],
+    output: `contents of ${id}`,
+    ...overrides,
+  };
+}
+
+function parseTranslateY(el: HTMLElement): number {
+  const match = el.style.transform.match(/translateY\(([-\d.]+)px\)/);
+  return match ? Number(match[1]) : Number.NaN;
+}
+
+describe("transcriptBlocks helpers", () => {
+  it("groups consecutive thought and tool_call entries into unified borderless traces", () => {
+    const entries: TranscriptEntry[] = [
+      { type: "user_prompt", id: "u1", text: "Check files" },
+      {
+        type: "thought",
+        id: "th1",
+        text: "Need to inspect two files",
+        startedAt: "2026-12-14T00:00:00Z",
+        completedAt: "2026-12-14T00:00:04Z",
+      },
+      makeToolCall("t1"),
+      makeToolCall("t2"),
+      {
+        type: "thought",
+        id: "th2",
+        text: "One more check",
+        startedAt: "2026-12-14T00:00:05Z",
+        completedAt: "2026-12-14T00:00:07Z",
+      },
+      makeToolCall("t3"),
+      { type: "assistant_message", id: "a1", text: "Done!" },
+    ];
+
+    const blocks = groupTranscriptBlocks(entries);
+    expect(blocks).toHaveLength(3);
+    expect(blocks[0]).toMatchObject({ kind: "entry", key: "u1" });
+    expect(blocks[1]).toMatchObject({ kind: "trace", key: "trace:th1" });
+    expect(blocks[2]).toMatchObject({ kind: "entry", key: "a1" });
+
+    if (blocks[1].kind === "trace") {
+      expect(blocks[1].items).toHaveLength(4);
+      expect(blocks[1].items[0].kind).toBe("thought");
+      expect(blocks[1].items[1].kind).toBe("tool_run");
+      if (blocks[1].items[1].kind === "tool_run") {
+        expect(blocks[1].items[1].entries.map((e) => e.id)).toEqual(["t1", "t2"]);
+      }
+      expect(blocks[1].items[2].kind).toBe("thought");
+      expect(blocks[1].items[3].kind).toBe("tool_run");
+    }
+  });
+
+  it("deduplicates duplicate block keys defensively", () => {
+    const entries: TranscriptEntry[] = [
+      { type: "assistant_message", id: "dup", text: "first" },
+      { type: "assistant_message", id: "dup", text: "second" },
+    ];
+    const blocks = groupTranscriptBlocks(entries);
+    expect(blocks.map((b) => b.key)).toEqual(["dup", "dup#2"]);
+  });
+
+  it("strips matching workspace prefixes and redundant read File prefixes", () => {
+    expect(
+      toDisplayRelativePath(
+        "/Users/dev/proj/polyglot-web/src/App.tsx",
+        "/Users/dev/proj",
+      ),
+    ).toBe("polyglot-web/src/App.tsx");
+
+    expect(
+      toDisplayRelativePath(
+        "C:\\Users\\dev\\proj\\src\\App.tsx",
+        "c:/Users/dev/proj/",
+      ),
+    ).toBe("src/App.tsx");
+
+    expect(
+      formatToolTitle(
+        makeToolCall("r1", {
+          title: "File /Users/dev/proj/polyglot-web/src/core/c2c/useC2CRemote.ts",
+          kind: "read",
+        }),
+        "/Users/dev/proj",
+      ),
+    ).toBe("polyglot-web/src/core/c2c/useC2CRemote.ts");
+
+    expect(
+      formatToolTitle(
+        makeToolCall("r2", { title: "Read src/api/hubSocket.ts", kind: "read" }),
+        "/Users/dev/proj",
+      ),
+    ).toBe("Read src/api/hubSocket.ts");
+  });
+
+  it("computes trimmed diff hunk stats without counting unchanged lines", () => {
+    const oldText = ["line1", "line2", "line3", "old4", "line5", "line6"].join("\n");
+    const newText = ["line1", "line2", "line3", "new4a", "new4b", "line5", "line6"].join("\n");
+
+    const hunk = buildDiffHunkPreview(oldText, newText, 20, 1);
+    expect(hunk.added).toBe(2);
+    expect(hunk.removed).toBe(1);
+    expect(hunk.lines).toEqual([
+      { kind: "context", text: "line3" },
+      { kind: "del", text: "old4" },
+      { kind: "add", text: "new4a" },
+      { kind: "add", text: "new4b" },
+      { kind: "context", text: "line5" },
+    ]);
+
+    const stats = computeToolDiffStats(
+      makeToolCall("d1", {
+        kind: "edit",
+        content: [{ type: "diff", path: "a.ts", oldText, newText }],
+      }),
+    );
+    expect(stats).toEqual({ added: 2, removed: 1 });
+  });
+
+  it("measures live DOM height and rounds up sub-pixel values", () => {
+    const el = document.createElement("div");
+    vi.spyOn(el, "getBoundingClientRect").mockReturnValue({
+      height: 142.3,
+      width: 600,
+      top: 0,
+      left: 0,
+      right: 600,
+      bottom: 142.3,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    });
+    expect(measureVirtualElement(el)).toBe(143);
+
+    const fakeRoEntry = {
+      borderBoxSize: [{ blockSize: 215.2, inlineSize: 600 }],
+    } as unknown as ResizeObserverEntry;
+    expect(measureVirtualElement(el, fakeRoEntry)).toBe(216);
+  });
+});
+
+describe("TranscriptEntryList redesigned trace & tool rail", () => {
+  it("renders 1–4 tool calls as quiet single-line rows that expand on click and support direct file preview", () => {
+    const onOpenFile = vi.fn();
+    const entries: TranscriptEntry[] = [
+      {
+        type: "thought",
+        id: "th_1",
+        text: "Checking the c2c hook",
+        startedAt: "2026-12-14T00:00:00.000Z",
+        completedAt: "2026-12-14T00:00:08.300Z",
+        modelLabel: "Gemini 4 Neon",
+      },
+      makeToolCall("1", {
+        title: "File polyglot-web/src/core/c2c/useC2CRemote.ts",
+        locations: [{ path: "/Users/dev/workspace/polyglot-web/src/core/c2c/useC2CRemote.ts" }],
+        output: "export function useC2CRemote() {}",
+      }),
+      makeToolCall("2", {
+        title: "Inspect hub.go",
+        locations: [{ path: "internal/hub/hub.go", line: 42 }],
+        output: "func handleSnapshot() {}",
+      }),
+    ];
+
+    render(
+      <TranscriptEntryList
+        entries={entries}
+        workspacePath="/Users/dev/workspace"
+        messages={MESSAGES.zh}
+        onOpenFile={onOpenFile}
+      />,
+    );
+
+    // Completed thought starts collapsed as a borderless single line
+    expect(screen.getByText("思考过程")).toBeInTheDocument();
+    expect(screen.getByText("8.3s")).toBeInTheDocument();
+    expect(screen.queryByText("Checking the c2c hook")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /思考过程/ }));
+    expect(screen.getByText("Checking the c2c hook")).toBeInTheDocument();
+
+    // Completed tool calls omit noisy "completed" pills and start collapsed
+    expect(screen.queryByText("completed")).not.toBeInTheDocument();
+    expect(screen.getByText("polyglot-web/src/core/c2c/useC2CRemote.ts")).toBeInTheDocument();
+    expect(screen.queryByText("export function useC2CRemote() {}")).not.toBeInTheDocument();
+
+    // Quick-open button works directly without expanding the row
+    fireEvent.click(screen.getByRole("button", { name: /internal\/hub\/hub\.go:42/ }));
+    expect(onOpenFile).toHaveBeenCalledWith("internal/hub/hub.go", 42);
+    expect(screen.queryByText("func handleSnapshot() {}")).not.toBeInTheDocument();
+
+    // Clicking the compact row expands its thread-rail details
+    fireEvent.click(
+      screen.getByRole("button", {
+        expanded: false,
+        name: /polyglot-web\/src\/core\/c2c\/useC2CRemote\.ts/,
+      }),
+    );
+    expect(screen.getByText("export function useC2CRemote() {}")).toBeInTheDocument();
+
+    // Collapsing again hides the thread-rail body
+    fireEvent.click(
+      screen.getByRole("button", {
+        expanded: true,
+        name: /polyglot-web\/src\/core\/c2c\/useC2CRemote\.ts/,
+      }),
+    );
+    expect(screen.queryByText("export function useC2CRemote() {}")).not.toBeInTheDocument();
+  });
+
+  it("auto-folds 5+ consecutive completed tool calls into a summary line and keeps running/failed runs open", () => {
+    const completedRun: TranscriptEntry[] = [
+      makeToolCall("c1", { kind: "read" }),
+      makeToolCall("c2", { kind: "read" }),
+      makeToolCall("c3", { kind: "read" }),
+      makeToolCall("c4", { kind: "search", title: "Search hub.go" }),
+      makeToolCall("c5", { kind: "edit", title: "Edit App.tsx" }),
+    ];
+
+    const { rerender } = render(
+      <TranscriptEntryList
+        entries={completedRun}
+        workspacePath="/Users/dev/workspace"
+        messages={MESSAGES.zh}
+      />,
+    );
+
+    // Collapsed into one quiet summary line
+    const summaryBtn = screen.getByRole("button", { name: /5 步工具调用/ });
+    expect(summaryBtn).toHaveAttribute("aria-expanded", "false");
+    expect(screen.getByText("3 read · 1 search · 1 edit")).toBeInTheDocument();
+    expect(screen.queryByText("Search hub.go")).not.toBeInTheDocument();
+
+    // Clicking expands the compact single-line rail
+    fireEvent.click(summaryBtn);
+    expect(summaryBtn).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByText("Search hub.go")).toBeInTheDocument();
+
+    // A run with a failed call auto-expands both the run and the failed tool's output
+    const failedRun: TranscriptEntry[] = [
+      makeToolCall("f1", { kind: "read" }),
+      makeToolCall("f2", { kind: "read" }),
+      makeToolCall("f3", { kind: "read" }),
+      makeToolCall("f4", { kind: "read" }),
+      makeToolCall("f5", {
+        kind: "execute",
+        title: "npm test",
+        status: "failed",
+        output: "FAIL: assertion failed",
+      }),
+    ];
+
+    rerender(
+      <TranscriptEntryList
+        entries={failedRun}
+        workspacePath="/Users/dev/workspace"
+        messages={MESSAGES.zh}
+      />,
+    );
+
+    expect(screen.getByText("npm test")).toBeInTheDocument();
+    expect(screen.getByText("FAIL: assertion failed")).toBeInTheDocument();
+  });
+});
+
+describe("TranscriptEntryList virtualizer layout & overlap regression", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  function mockHeightByTextContent(heightMap: Record<string, number>) {
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      let height = 40;
+      if (this.classList.contains("test-scroll-viewport")) {
+        height = 1400;
+      } else if (this.hasAttribute("data-index")) {
+        const txt = this.textContent ?? "";
+        for (const [needle, h] of Object.entries(heightMap)) {
+          if (txt.includes(needle)) {
+            height = h;
+            break;
+          }
+        }
+      }
+      return {
+        height,
+        width: 780,
+        top: 0,
+        left: 0,
+        right: 780,
+        bottom: height,
+        x: 0,
+        y: 0,
+        toJSON: () => ({}),
+      };
+    });
+  }
+
+  it("prevents overlapping cards across sliding-window index shifts and prepended older entries", () => {
+    mockHeightByTextContent({
+      "OLD_LEAD": 60,
+      "TALL_ASSISTANT_REPLY": 620,
+      "FOLLOWUP_USER_PROMPT": 72,
+      "NEW_TAIL_REPLY": 90,
+      "OLDER_PREPEND": 84,
+    });
+
+    const scrollEl = document.createElement("div");
+    scrollEl.className = "test-scroll-viewport";
+    Object.defineProperty(scrollEl, "clientHeight", { value: 1400, configurable: true });
+    Object.defineProperty(scrollEl, "offsetHeight", { value: 1400, configurable: true });
+    const scrollRef = { current: scrollEl };
+
+    const initialEntries: TranscriptEntry[] = [
+      { type: "user_prompt", id: "e0", text: "OLD_LEAD" },
+      { type: "assistant_message", id: "e1", text: "TALL_ASSISTANT_REPLY" },
+      { type: "user_prompt", id: "e2", text: "FOLLOWUP_USER_PROMPT" },
+    ];
+
+    const { rerender, container } = render(
+      <TranscriptEntryList
+        sessionKey="node1:sess1"
+        entries={initialEntries}
+        messages={MESSAGES.zh}
+        scrollElementRef={scrollRef}
+        forceVirtualize
+      />,
+    );
+
+    const findRow = (needle: string) => {
+      const rows = Array.from(container.querySelectorAll<HTMLElement>("[data-index]"));
+      const hit = rows.find((r) => (r.textContent ?? "").includes(needle));
+      if (!hit) throw new Error(`Virtual row containing "${needle}" not found`);
+      return hit;
+    };
+
+    const tallRow1 = findRow("TALL_ASSISTANT_REPLY");
+    const followupRow1 = findRow("FOLLOWUP_USER_PROMPT");
+    expect(parseTranslateY(followupRow1)).toBeGreaterThanOrEqual(
+      parseTranslateY(tallRow1) + 620 + 18,
+    );
+
+    // 1. Sliding-window snapshot refresh: drops e0 and appends e3 (same array length = 3,
+    //    shifting TALL_ASSISTANT_REPLY from index 1 -> index 0 and FOLLOWUP from 2 -> 1!).
+    const shiftedEntries: TranscriptEntry[] = [
+      { type: "assistant_message", id: "e1", text: "TALL_ASSISTANT_REPLY" },
+      { type: "user_prompt", id: "e2", text: "FOLLOWUP_USER_PROMPT" },
+      { type: "assistant_message", id: "e3", text: "NEW_TAIL_REPLY" },
+    ];
+
+    rerender(
+      <TranscriptEntryList
+        sessionKey="node1:sess1"
+        entries={shiftedEntries}
+        messages={MESSAGES.zh}
+        scrollElementRef={scrollRef}
+        forceVirtualize
+      />,
+    );
+
+    const tallRow2 = findRow("TALL_ASSISTANT_REPLY");
+    const followupRow2 = findRow("FOLLOWUP_USER_PROMPT");
+    expect(tallRow2.getAttribute("data-index")).toBe("0");
+    expect(followupRow2.getAttribute("data-index")).toBe("1");
+    expect(parseTranslateY(followupRow2)).toBeGreaterThanOrEqual(
+      parseTranslateY(tallRow2) + 620 + 18,
+    );
+
+    // 2. Load earlier messages prepend: shifts all existing indices forward by +2.
+    const prependedEntries: TranscriptEntry[] = [
+      { type: "user_prompt", id: "old_1", text: "OLDER_PREPEND 1" },
+      { type: "user_prompt", id: "old_2", text: "OLDER_PREPEND 2" },
+      ...shiftedEntries,
+    ];
+
+    rerender(
+      <TranscriptEntryList
+        sessionKey="node1:sess1"
+        entries={prependedEntries}
+        messages={MESSAGES.zh}
+        scrollElementRef={scrollRef}
+        forceVirtualize
+      />,
+    );
+
+    const tallRow3 = findRow("TALL_ASSISTANT_REPLY");
+    const followupRow3 = findRow("FOLLOWUP_USER_PROMPT");
+    expect(tallRow3.getAttribute("data-index")).toBe("2");
+    expect(followupRow3.getAttribute("data-index")).toBe("3");
+    expect(parseTranslateY(followupRow3)).toBeGreaterThanOrEqual(
+      parseTranslateY(tallRow3) + 620 + 18,
+    );
+  });
+
+  it("resets virtualizer measurements cleanly when switching sessionKey", () => {
+    mockHeightByTextContent({
+      "SESSION_A_TALL": 580,
+      "SESSION_A_NEXT": 60,
+      "SESSION_B_SHORT": 72,
+      "SESSION_B_NEXT": 60,
+    });
+
+    const scrollEl = document.createElement("div");
+    scrollEl.className = "test-scroll-viewport";
+    Object.defineProperty(scrollEl, "clientHeight", { value: 1400, configurable: true });
+    Object.defineProperty(scrollEl, "offsetHeight", { value: 1400, configurable: true });
+    const scrollRef = { current: scrollEl };
+
+    const { rerender, container } = render(
+      <TranscriptEntryList
+        sessionKey="node1:sessA"
+        entries={[
+          { type: "assistant_message", id: "m0", text: "SESSION_A_TALL" },
+          { type: "user_prompt", id: "m1", text: "SESSION_A_NEXT" },
+        ]}
+        messages={MESSAGES.zh}
+        scrollElementRef={scrollRef}
+        forceVirtualize
+      />,
+    );
+
+    const nextA = Array.from(container.querySelectorAll<HTMLElement>("[data-index]")).find((r) =>
+      (r.textContent ?? "").includes("SESSION_A_NEXT"),
+    )!;
+    expect(parseTranslateY(nextA)).toBe(580 + 18);
+
+    // Switch to Session B (even with identical entry IDs m0/m1!) -> must not inherit 580px!
+    rerender(
+      <TranscriptEntryList
+        sessionKey="node1:sessB"
+        entries={[
+          { type: "assistant_message", id: "m0", text: "SESSION_B_SHORT" },
+          { type: "user_prompt", id: "m1", text: "SESSION_B_NEXT" },
+        ]}
+        messages={MESSAGES.zh}
+        scrollElementRef={scrollRef}
+        forceVirtualize
+      />,
+    );
+
+    const nextB = Array.from(container.querySelectorAll<HTMLElement>("[data-index]")).find((r) =>
+      (r.textContent ?? "").includes("SESSION_B_NEXT"),
+    )!;
+    expect(parseTranslateY(nextB)).toBe(72 + 18);
+  });
+});
