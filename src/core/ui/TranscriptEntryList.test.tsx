@@ -495,4 +495,84 @@ describe("TranscriptEntryList virtualizer layout & overlap regression", () => {
     )!;
     expect(parseTranslateY(nextB)).toBe(72 + 18);
   });
+
+  it("loads user_prompt image attachments on click (zero eager fetch) and renders cached thumbnails immediately", async () => {
+    const load = vi.fn().mockResolvedValue({
+      exists: true,
+      src: "data:image/png;base64,iVBORw0KGgo=",
+      resolvedPath: "/Users/dev/clipboard_cache/clipboard_remote_1.png",
+      byteSize: 1234,
+    });
+    const getCached = vi.fn((path: string) =>
+      path.includes("cached")
+        ? {
+            exists: true,
+            src: "data:image/png;base64,CACHED==",
+            resolvedPath: path,
+            byteSize: 512,
+          }
+        : undefined,
+    );
+    const onOpenLightbox = vi.fn();
+
+    render(
+      <TranscriptEntryList
+        entries={[
+          {
+            type: "user_prompt",
+            id: "u-img",
+            text: "look at these",
+            attachments: [
+              {
+                kind: "image",
+                displayName: "cached.png",
+                path: "/Users/dev/clipboard_cache/cached.png",
+              },
+              {
+                kind: "image",
+                displayName: "history.png",
+                path: "/Users/dev/clipboard_cache/clipboard_remote_1.png",
+              },
+              {
+                kind: "file",
+                displayName: "README.md",
+                path: "README.md",
+              },
+            ],
+          },
+        ]}
+        messages={MESSAGES.zh}
+        imageResolver={{ getCached, load }}
+        onOpenLightbox={onOpenLightbox}
+      />,
+    );
+
+    // Zero eager network fetch for historical image attachments.
+    expect(load).not.toHaveBeenCalled();
+
+    // Cached image renders an immediate inline thumbnail and opens lightbox without fetching.
+    const cachedBtn = screen.getByRole("button", { name: /cached\.png/ });
+    expect(cachedBtn.querySelector("img")).not.toBeNull();
+    fireEvent.click(cachedBtn);
+    expect(onOpenLightbox).toHaveBeenCalledWith(
+      "data:image/png;base64,CACHED==",
+      "cached.png",
+      "/Users/dev/clipboard_cache/cached.png",
+    );
+    expect(load).not.toHaveBeenCalled();
+
+    // Uncached historical image fetches lazily on click and opens lightbox.
+    const historyBtn = screen.getByRole("button", { name: /history\.png/ });
+    expect(historyBtn.querySelector("img")).toBeNull();
+    fireEvent.click(historyBtn);
+    await vi.waitFor(() => {
+      expect(load).toHaveBeenCalledWith("/Users/dev/clipboard_cache/clipboard_remote_1.png");
+      expect(onOpenLightbox).toHaveBeenCalledWith(
+        "data:image/png;base64,iVBORw0KGgo=",
+        "history.png",
+        "/Users/dev/clipboard_cache/clipboard_remote_1.png",
+      );
+      expect(historyBtn.querySelector("img")).not.toBeNull();
+    });
+  });
 });

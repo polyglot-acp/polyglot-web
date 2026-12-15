@@ -133,6 +133,17 @@ export function useC2CRemote({
   const demoRemoteAbortRef = useRef<AbortController | null>(null);
   const previewReqSeqRef = useRef(0);
   const assetCacheRef = useRef<Map<string, InlineImageResult>>(new Map());
+  const pendingSentImagesRef = useRef<
+    Map<
+      string,
+      Array<{
+        displayName: string;
+        src: string;
+        byteSize?: number;
+        createdAt: number;
+      }>
+    >
+  >(new Map());
   const assetInflightRef = useRef<Map<string, Promise<InlineImageResult | null>>>(new Map());
   const skillsCacheRef = useRef<Map<string, NodeSkillsListResult>>(new Map());
   const hubSocketRef = useRef<HubSocket | null>(null);
@@ -348,6 +359,41 @@ export function useC2CRemote({
           createInitialRemoteSessionState(nodeId, delta.sessionId);
         const seqGap = hasDeltaSeqGap(currentState.seq, delta.seq);
         const nextState = applySessionDelta(currentState, delta);
+
+        // Seed assetCacheRef from recently uploaded Web images so the sender can
+        // immediately see thumbnails & lightbox without re-downloading via `node.file.read`.
+        const pendingImgs = pendingSentImagesRef.current.get(key);
+        if (pendingImgs && pendingImgs.length > 0) {
+          const now = Date.now();
+          const ws = nextState.header.workspacePath || currentState.header.workspacePath;
+          const remaining = pendingImgs.filter((p) => now - p.createdAt < 60_000);
+          for (const op of delta.ops) {
+            if (op.op !== "entry_append" || !op.entry || op.entry.type !== "user_prompt") continue;
+            for (const att of op.entry.attachments ?? []) {
+              const attPath = att.path?.trim();
+              if (att.kind !== "image" || !attPath) continue;
+              const matchIdx = remaining.findIndex((p) => p.displayName === att.displayName);
+              if (matchIdx < 0) continue;
+              const [matched] = remaining.splice(matchIdx, 1);
+              const cacheKey = remoteAssetCacheKey(nodeId, attPath, ws);
+              if (assetCacheRef.current.size >= MAX_REMOTE_ASSET_CACHE) {
+                const oldestKey = assetCacheRef.current.keys().next().value;
+                if (oldestKey !== undefined) assetCacheRef.current.delete(oldestKey);
+              }
+              assetCacheRef.current.set(cacheKey, {
+                exists: true,
+                src: matched.src,
+                resolvedPath: attPath,
+                byteSize: matched.byteSize,
+              });
+            }
+          }
+          if (remaining.length > 0) {
+            pendingSentImagesRef.current.set(key, remaining);
+          } else {
+            pendingSentImagesRef.current.delete(key);
+          }
+        }
 
         setRemoteSessionsByKey((prev) => {
           const base =
@@ -905,6 +951,37 @@ export function useC2CRemote({
     [locale],
   );
 
+  const recordPendingSentImages = useCallback(
+    (nodeId: string, sessionId: string, attachments?: ComposerAttachment[]) => {
+      const inlineImages = (attachments ?? []).filter(
+        (att) =>
+          att.kind === "image" &&
+          typeof att.bytesBase64 === "string" &&
+          att.bytesBase64.length > 0,
+      );
+      if (inlineImages.length === 0) return;
+      const key = remoteSessionKey(nodeId, sessionId);
+      const now = Date.now();
+      const existing = (pendingSentImagesRef.current.get(key) ?? []).filter(
+        (p) => now - p.createdAt < 60_000,
+      );
+      for (const img of inlineImages) {
+        const raw = img.bytesBase64!;
+        const src = raw.startsWith("data:")
+          ? raw
+          : `data:${img.mimeType || "image/png"};base64,${raw}`;
+        existing.push({
+          displayName: img.displayName,
+          src,
+          byteSize: img.byteSize,
+          createdAt: now,
+        });
+      }
+      pendingSentImagesRef.current.set(key, existing.slice(-16));
+    },
+    [],
+  );
+
   const sendRemotePrompt = useCallback(
     async (
       prompt: string,
@@ -972,6 +1049,11 @@ export function useC2CRemote({
         if (!socket) {
           throw new Error("Hub WebSocket is not connected.");
         }
+        recordPendingSentImages(
+          activeRemoteRef.nodeId,
+          activeRemoteRef.sessionId,
+          opts?.attachments,
+        );
         socket.sendPrompt({
           nodeId: activeRemoteRef.nodeId,
           sessionId: activeRemoteRef.sessionId,
@@ -2058,6 +2140,7 @@ export function useC2CRemote({
         };
         setNodes((prev) => upsertNodeSessionHeader(prev, input.nodeId, header));
         selectRemoteSession(input.nodeId, created.sessionId);
+        recordPendingSentImages(input.nodeId, created.sessionId, input.attachments);
         socket.sendPrompt({
           nodeId: input.nodeId,
           sessionId: created.sessionId,

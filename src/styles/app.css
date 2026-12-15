@@ -208,6 +208,54 @@ body.col-resizing * {
   color: var(--text-muted);
 }
 
+.prompt-image-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+  color: var(--text-secondary);
+  transition:
+    background-color 0.14s ease,
+    border-color 0.14s ease,
+    color 0.14s ease;
+}
+
+.prompt-image-chip:hover {
+  background: var(--bg-hover);
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+}
+
+.prompt-image-chip.is-missing {
+  opacity: 0.7;
+}
+
+.prompt-image-chip-thumb {
+  width: 18px;
+  height: 18px;
+  border-radius: 3px;
+  object-fit: cover;
+  flex-shrink: 0;
+  border: 1px solid var(--border-subtle);
+}
+
+.prompt-image-chip-icon {
+  color: var(--accent-primary);
+  flex-shrink: 0;
+}
+
+.prompt-image-chip-label {
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.prompt-image-chip-size {
+  color: var(--text-muted);
+  font-size: 10px;
+}
+
 .pill {
   display: inline-flex;
   align-items: center;

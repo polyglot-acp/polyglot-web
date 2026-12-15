@@ -8,6 +8,7 @@ import {
   Copy,
   FileCode2,
   History,
+  Image as ImageIcon,
   Loader2,
   Sparkles,
   Terminal,
@@ -15,13 +16,18 @@ import {
 
 import type {
   LocalShellEntry,
+  PromptAttachmentSummary,
   ThoughtEntry,
   ToolCallContent,
   ToolCallEntry,
   TranscriptEntry,
 } from "../api/types";
 import type { Messages } from "../i18n/messages";
-import { MarkdownView, type RemoteImageResolver } from "./MarkdownView";
+import {
+  MarkdownView,
+  type InlineImageResult,
+  type RemoteImageResolver,
+} from "./MarkdownView";
 import { ProviderGlyph } from "./ProviderGlyph";
 import {
   AUTO_COLLAPSE_TOOL_RUN_THRESHOLD,
@@ -809,6 +815,101 @@ interface RenderBlockOptions {
   onOpenLightbox?: (src: string, alt: string, resolvedPath?: string) => void;
 }
 
+function UserPromptAttachmentChip({
+  att,
+  imageResolver,
+  onOpenFile,
+  onOpenLightbox,
+  inspectLabel,
+}: {
+  att: PromptAttachmentSummary;
+  imageResolver?: RemoteImageResolver;
+  onOpenFile?: (path: string, line?: number) => void;
+  onOpenLightbox?: (src: string, alt: string, resolvedPath?: string) => void;
+  inspectLabel: string;
+}) {
+  const path = att.path?.trim() || "";
+  const isPreviewableImage =
+    att.kind === "image" &&
+    path.length > 0 &&
+    Boolean(imageResolver && (onOpenLightbox || onOpenFile));
+
+  const [loaded, setLoaded] = useState<InlineImageResult | null>(() =>
+    isPreviewableImage ? (imageResolver?.getCached?.(path) ?? null) : null,
+  );
+  const [loading, setLoading] = useState(false);
+
+  // Sync synchronously if the cache was seeded (e.g. just-sent Web screenshot)
+  // without issuing any network `node.file.read` request on mount.
+  const cachedNow = isPreviewableImage ? imageResolver?.getCached?.(path) : undefined;
+  const effective = loaded ?? cachedNow ?? null;
+
+  if (!isPreviewableImage) {
+    return (
+      <span className="kbd-chip" title={path || att.displayName}>
+        {att.displayName}
+      </span>
+    );
+  }
+
+  const handleClick = async (e: React.MouseEvent<HTMLButtonElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (effective?.exists && effective.src) {
+      if (onOpenLightbox) {
+        onOpenLightbox(effective.src, att.displayName, effective.resolvedPath || path);
+      } else {
+        onOpenFile?.(path);
+      }
+      return;
+    }
+    if (loading || !imageResolver) return;
+    setLoading(true);
+    try {
+      const res = await imageResolver.load(path);
+      setLoaded(res);
+      if (res?.exists && res.src) {
+        if (onOpenLightbox) {
+          onOpenLightbox(res.src, att.displayName, res.resolvedPath || path);
+        } else {
+          onOpenFile?.(path);
+        }
+      } else if (onOpenFile) {
+        onOpenFile(path);
+      }
+    } catch {
+      setLoaded({ exists: false, src: null });
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const missing = effective !== null && (!effective.exists || !effective.src);
+  return (
+    <button
+      type="button"
+      className={`kbd-chip prompt-image-chip${missing ? " is-missing" : ""}`}
+      title={`${inspectLabel}: ${att.displayName}`}
+      onClick={(e) => void handleClick(e)}
+      disabled={loading}
+    >
+      {loading ? (
+        <Loader2 size={12} className="spin" />
+      ) : effective?.exists && effective.src ? (
+        <img
+          src={effective.src}
+          alt={att.displayName}
+          className="prompt-image-chip-thumb"
+        />
+      ) : (
+        <ImageIcon size={12} className="prompt-image-chip-icon" />
+      )}
+      <span className="prompt-image-chip-label">{att.displayName}</span>
+      {att.sizeLabel && <span className="prompt-image-chip-size">{att.sizeLabel}</span>}
+    </button>
+  );
+}
+
 function renderTranscriptBlock(block: TranscriptBlock, opts: RenderBlockOptions) {
   const {
     workspacePath,
@@ -846,9 +947,14 @@ function renderTranscriptBlock(block: TranscriptBlock, opts: RenderBlockOptions)
               )}
               {entry.isSteered && <span className="pill mono">steered</span>}
               {entry.attachments?.map((att, idx) => (
-                <span key={`${att.displayName}-${idx}`} className="kbd-chip">
-                  {att.displayName}
-                </span>
+                <UserPromptAttachmentChip
+                  key={`${att.displayName}-${att.path ?? idx}-${idx}`}
+                  att={att}
+                  imageResolver={imageResolver}
+                  onOpenFile={onOpenFile}
+                  onOpenLightbox={onOpenLightbox}
+                  inspectLabel={messages.inspectImage}
+                />
               ))}
             </div>
           )}
