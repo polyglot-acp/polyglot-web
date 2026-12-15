@@ -573,7 +573,7 @@ export function App() {
     const attachments = payload?.attachments ?? [];
     const workflowModeName = payload?.workflowModeName;
     if (!connection) return;
-    if (!rawText && attachments.length === 0 && !workflowModeName) return;
+    if (!rawText && attachments.length === 0 && !workflowModeName && !payload?.forceInterrupt) return;
 
     if (c2c.activeRemoteRef) {
       setComposerText("");
@@ -581,6 +581,7 @@ export function App() {
         attachments: attachments.length > 0 ? attachments : undefined,
         workflowModeName,
         dispatchMode: payload?.dispatchMode,
+        forceInterrupt: payload?.forceInterrupt,
       });
       if (!sent) {
         setComposerText(rawText);
@@ -1110,6 +1111,10 @@ export function App() {
                       queuedPrompts: c2c.activeRemoteSession.queuedPrompts,
                       isQueuePaused: c2c.activeRemoteSession.isQueuePaused,
                       queuePauseReason: c2c.activeRemoteSession.queuePauseReason,
+                      steerPhase: c2c.activeRemoteSession.steerPhase,
+                      steerBuffer: c2c.activeRemoteSession.steerBuffer,
+                      backgroundTasks: c2c.activeRemoteSession.backgroundTasks,
+                      onForceInterruptSteer: () => void c2c.forceInterruptSteer(),
                       onSetConfig: (configId, val) => void c2c.setRemoteConfig(configId, val),
                       onSwitchProvider: (targetAgentId) =>
                         void c2c.switchRemoteProvider(targetAgentId),

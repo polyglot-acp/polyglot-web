@@ -906,13 +906,119 @@
     color var(--dur-fast) var(--ease-out);
 }
 
-.composer-queue-icon-btn.promote:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--accent-secondary) 16%, transparent);
-  color: var(--accent-secondary);
+.composer-queue-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--text-muted);
+  background: color-mix(in srgb, var(--bg-elevated) 85%, transparent);
+  flex-shrink: 0;
+}
+
+.composer-queue-badge.model {
+  color: var(--accent-primary);
+  background: color-mix(in srgb, var(--accent-primary) 12%, transparent);
 }
 
 .composer-queue-icon-btn.remove:hover:not(:disabled) {
   background: var(--status-danger-subtle);
   color: var(--status-danger);
+}
+
+.composer-steer-strip {
+  margin-bottom: 8px;
+  padding: 6px 10px;
+  border-radius: var(--radius-sm);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  background: color-mix(in srgb, var(--bg-subtle) 88%, transparent);
+  border: 1px solid color-mix(in srgb, var(--status-warn) 48%, transparent);
+  animation: aeroEntryReveal 160ms var(--ease-out);
+}
+
+.composer-steer-strip.is-cancelling {
+  border-color: color-mix(in srgb, var(--accent-primary) 48%, transparent);
+}
+
+.composer-steer-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  flex: 1;
+  font-size: 11.5px;
+  color: var(--status-warn);
+}
+
+.composer-steer-strip.is-cancelling .composer-steer-main {
+  color: var(--accent-primary);
+}
+
+.composer-steer-status {
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.composer-steer-preview {
+  color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.composer-steer-force-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 5px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--accent-primary);
+  background: color-mix(in srgb, var(--accent-primary) 12%, transparent);
+  flex-shrink: 0;
+  transition: background var(--dur-fast) var(--ease-out);
+}
+
+.composer-steer-force-btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--accent-primary) 22%, transparent);
+}
+
+.composer-bg-tasks-strip {
+  margin-bottom: 6px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.composer-bg-task-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 6px;
+  font-size: 11px;
+  color: var(--text-secondary);
+  background: color-mix(in srgb, var(--bg-subtle) 82%, transparent);
+  border: 1px solid color-mix(in srgb, var(--border-subtle) 70%, transparent);
+  max-width: 240px;
+}
+
+.composer-bg-task-kind {
+  color: var(--text-muted);
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.composer-bg-task-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 

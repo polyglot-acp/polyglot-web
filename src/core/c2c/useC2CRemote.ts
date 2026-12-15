@@ -1128,18 +1128,27 @@ export function useC2CRemote({
         attachments?: ComposerAttachment[];
         workflowModeName?: string;
         dispatchMode?: PromptDispatchMode;
+        configOverrides?: Record<string, string>;
+        restoreConfigAfterTurn?: Record<string, string>;
+        forceInterrupt?: boolean;
       },
     ): Promise<boolean> => {
       if (!connection || !activeRemoteRef) return false;
+      const isAwaitingBoundary =
+        activeRemoteSession?.steerPhase === "awaiting_tool_boundary";
+      const effectiveDispatchMode: PromptDispatchMode =
+        opts?.dispatchMode ?? (isRemoteBusy ? "enqueue" : "normal");
+      const effectiveForceInterrupt = Boolean(
+        opts?.forceInterrupt ||
+          (effectiveDispatchMode === "steer" && isAwaitingBoundary),
+      );
       const hasContent =
         prompt.trim().length > 0 ||
         Boolean(opts?.attachments && opts.attachments.length > 0) ||
-        Boolean(opts?.workflowModeName);
+        Boolean(opts?.workflowModeName) ||
+        effectiveForceInterrupt;
       if (!hasContent) return false;
       onErrorRef.current(null);
-
-      const effectiveDispatchMode: PromptDispatchMode =
-        opts?.dispatchMode ?? (isRemoteBusy ? "enqueue" : "normal");
 
       if (connection.demoMode) {
         const key = remoteSessionKey(activeRemoteRef.nodeId, activeRemoteRef.sessionId);
@@ -1178,6 +1187,9 @@ export function useC2CRemote({
         if (isRemoteBusy && effectiveDispatchMode === "steer") {
           demoRemoteAbortRef.current?.abort();
           demoRemoteAbortRef.current = null;
+          if (!prompt.trim() && effectiveForceInterrupt) {
+            return true;
+          }
         }
         await runDemoRemoteTurn(activeRemoteRef.nodeId, activeRemoteRef.sessionId, prompt, opts);
         return true;
@@ -1201,6 +1213,9 @@ export function useC2CRemote({
           attachments: wireAttachments,
           workflowModeName: opts?.workflowModeName,
           dispatchMode: effectiveDispatchMode,
+          configOverrides: opts?.configOverrides,
+          restoreConfigAfterTurn: opts?.restoreConfigAfterTurn,
+          forceInterrupt: effectiveForceInterrupt || undefined,
           senderDeviceName: deviceName || "Polyglot Web",
         });
         return true;
@@ -1209,8 +1224,22 @@ export function useC2CRemote({
         return false;
       }
     },
-    [activeRemoteRef, connection, deviceName, isRemoteBusy, runDemoRemoteTurn],
+    [
+      activeRemoteRef,
+      activeRemoteSession?.steerPhase,
+      connection,
+      deviceName,
+      isRemoteBusy,
+      runDemoRemoteTurn,
+    ],
   );
+
+  const forceInterruptSteer = useCallback(async (): Promise<boolean> => {
+    return sendRemotePrompt("", {
+      dispatchMode: "steer",
+      forceInterrupt: true,
+    });
+  }, [sendRemotePrompt]);
 
   const controlRemoteQueue = useCallback(
     async (
@@ -1218,8 +1247,6 @@ export function useC2CRemote({
       opts?: {
         itemId?: string;
         text?: string;
-        oldIndex?: number;
-        newIndex?: number;
         pauseReason?: string;
       },
     ): Promise<boolean> => {
@@ -1229,7 +1256,6 @@ export function useC2CRemote({
 
       if (connection.demoMode) {
         const key = remoteSessionKey(target.nodeId, target.sessionId);
-        let promotedPrompt: string | null = null;
         setRemoteSessionsByKey((prev) => {
           const cur = prev[key];
           if (!cur) return prev;
@@ -1249,12 +1275,10 @@ export function useC2CRemote({
             nextReason = null;
           } else if (action === "remove" && opts?.itemId) {
             nextQueue = nextQueue.filter((q) => q.id !== opts.itemId);
-          } else if (action === "promote" && opts?.itemId) {
-            const found = nextQueue.find((q) => q.id === opts.itemId);
-            if (found) {
-              promotedPrompt = found.text;
-              nextQueue = nextQueue.filter((q) => q.id !== opts.itemId);
-            }
+          } else if (action === "update" && opts?.itemId && opts.text !== undefined) {
+            nextQueue = nextQueue.map((q) =>
+              q.id === opts.itemId ? { ...q, text: opts.text! } : q,
+            );
           }
 
           return {
@@ -1274,11 +1298,6 @@ export function useC2CRemote({
             }),
           };
         });
-        if (promotedPrompt) {
-          demoRemoteAbortRef.current?.abort();
-          demoRemoteAbortRef.current = null;
-          await runDemoRemoteTurn(target.nodeId, target.sessionId, promotedPrompt);
-        }
         return true;
       }
 
@@ -1293,8 +1312,6 @@ export function useC2CRemote({
           action,
           itemId: opts?.itemId,
           text: opts?.text,
-          oldIndex: opts?.oldIndex,
-          newIndex: opts?.newIndex,
           pauseReason: opts?.pauseReason,
         });
         return true;
@@ -1305,7 +1322,7 @@ export function useC2CRemote({
         return false;
       }
     },
-    [connection, runDemoRemoteTurn],
+    [connection],
   );
 
   const runRemoteShell = useCallback(
@@ -2447,6 +2464,7 @@ export function useC2CRemote({
     createAndSendRemotePrompt,
     createAndRunRemoteShell,
     sendRemotePrompt,
+    forceInterruptSteer,
     controlRemoteQueue,
     runRemoteShell,
     highlightRemoteShell,

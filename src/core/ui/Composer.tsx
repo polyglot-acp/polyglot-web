@@ -4,6 +4,7 @@ import {
   ChevronDown,
   ChevronRight,
   Clock,
+  CornerDownLeft,
   EyeOff,
   Flag,
   Globe,
@@ -25,6 +26,7 @@ import {
 } from "lucide-react";
 
 import type {
+  BackgroundTaskRecord,
   ComposerAttachment,
   ComposerShellMode,
   ComposerWorkflowModeId,
@@ -41,6 +43,7 @@ import type {
   ShellCompletionResult,
   ShellHighlightResult,
   ShellHighlightSpan,
+  SteerPhase,
 } from "../api/types";
 import {
   BYPASS_PERMISSIONS_MODE_ID,
@@ -75,6 +78,7 @@ export interface ComposerSubmitPayload {
   attachments: ComposerAttachment[];
   workflowModeName?: ComposerWorkflowModeId;
   dispatchMode?: PromptDispatchMode;
+  forceInterrupt?: boolean;
 }
 
 export interface ComposerRemoteContext {
@@ -94,6 +98,10 @@ export interface ComposerRemoteContext {
   queuedPrompts?: QueuedPromptItem[];
   isQueuePaused?: boolean;
   queuePauseReason?: string | null;
+  steerPhase?: SteerPhase;
+  steerBuffer?: QueuedPromptItem[];
+  backgroundTasks?: BackgroundTaskRecord[];
+  onForceInterruptSteer?: () => void;
   onSetConfig?: (configId: string, value: string) => void;
   onSwitchProvider?: (targetAgentId: string) => void;
   onControlQueue?: (
@@ -976,14 +984,28 @@ export function Composer({
         return;
       }
 
+      if (
+        overrideDispatchMode === "steer" &&
+        isDisabledSend &&
+        remoteContext?.steerPhase === "awaiting_tool_boundary" &&
+        remoteContext.onForceInterruptSteer
+      ) {
+        remoteContext.onForceInterruptSteer();
+        return;
+      }
+
       if ((busy && !canDispatchWhileBusy) || isDisabledSend) return;
       const dispatchMode =
         overrideDispatchMode ?? (canDispatchWhileBusy ? "enqueue" : undefined);
+      const forceInterrupt =
+        dispatchMode === "steer" &&
+        remoteContext?.steerPhase === "awaiting_tool_boundary";
       const payload: ComposerSubmitPayload = {
         text: value,
         attachments: [...attachments],
         workflowModeName: workflowMode?.slashName,
         ...(dispatchMode ? { dispatchMode } : {}),
+        ...(forceInterrupt ? { forceInterrupt: true } : {}),
       };
       setAttachments([]);
       setWorkflowMode(null);
@@ -1256,7 +1278,7 @@ export function Composer({
             title={messages.composerSteer}
             aria-label={messages.composerSteer}
           >
-            <Zap size={13.5} />
+            <CornerDownLeft size={13.5} />
           </button>
           <button
             type="button"
@@ -1815,6 +1837,66 @@ export function Composer({
 
   const queuedPrompts = remoteContext?.queuedPrompts ?? [];
   const isQueuePaused = Boolean(remoteContext?.isQueuePaused);
+  const steerPhase = remoteContext?.steerPhase ?? "idle";
+  const steerBuffer = remoteContext?.steerBuffer ?? [];
+  const runningBackgroundTasks = (remoteContext?.backgroundTasks ?? []).filter(
+    (t) => t.status === "running",
+  );
+
+  const backgroundTasksStrip =
+    !heroMode && runningBackgroundTasks.length > 0 ? (
+      <div className="composer-bg-tasks-strip" data-testid="background-tasks-strip">
+        {runningBackgroundTasks.map((task) => (
+          <span key={task.id} className="composer-bg-task-chip" title={task.title}>
+            <Clock size={11} />
+            <span className="composer-bg-task-kind">
+              {messages.backgroundTaskRunningLabel}
+            </span>
+            <span className="composer-bg-task-title">{task.title}</span>
+          </span>
+        ))}
+      </div>
+    ) : null;
+
+  const steerBufferStrip =
+    !heroMode && (steerPhase !== "idle" || steerBuffer.length > 0) ? (
+      <div
+        className={`composer-steer-strip ${
+          steerPhase === "awaiting_tool_boundary" ? "is-awaiting" : "is-cancelling"
+        }`}
+        data-testid="steer-buffer-strip"
+      >
+        <div className="composer-steer-main">
+          <CornerDownLeft size={12.5} />
+          <span className="composer-steer-status">
+            {steerPhase === "awaiting_tool_boundary"
+              ? messages.steerAwaitingToolBoundary
+              : messages.steerCancelling}
+          </span>
+          {steerBuffer[0]?.text && (
+            <span className="composer-steer-preview" title={steerBuffer[0].text}>
+              {steerBuffer[0].text}
+            </span>
+          )}
+          {steerBuffer.length > 1 && (
+            <span className="composer-queue-badge">+{steerBuffer.length - 1}</span>
+          )}
+        </div>
+        {steerPhase === "awaiting_tool_boundary" &&
+          remoteContext?.onForceInterruptSteer && (
+            <button
+              type="button"
+              className="composer-steer-force-btn"
+              disabled={Boolean(remoteContext.offline)}
+              onClick={() => remoteContext.onForceInterruptSteer?.()}
+            >
+              <CornerDownLeft size={11} />
+              <span>{messages.steerForceInterruptNow}</span>
+            </button>
+          )}
+      </div>
+    ) : null;
+
   const queueStrip =
     !heroMode && queuedPrompts.length > 0 ? (
       <div className="composer-queue-strip">
@@ -1870,20 +1952,19 @@ export function Composer({
                   {item.workflowModeName ? `/${item.workflowModeName} ` : ""}
                   {item.text}
                 </span>
+                {item.configOverrides?.model && (
+                  <span className="composer-queue-badge model">
+                    {item.configOverrides.model}
+                  </span>
+                )}
+                {item.attachments && item.attachments.length > 0 && (
+                  <span className="composer-queue-badge">
+                    <Paperclip size={10} />
+                    {item.attachments.length}
+                  </span>
+                )}
                 {remoteContext?.onControlQueue && (
                   <div className="composer-queue-item-actions">
-                    <button
-                      type="button"
-                      className="composer-queue-icon-btn promote"
-                      disabled={Boolean(remoteContext.offline)}
-                      title={messages.queuePromoteTooltip}
-                      aria-label={messages.queuePromoteTooltip}
-                      onClick={() =>
-                        remoteContext.onControlQueue?.("promote", { itemId: item.id })
-                      }
-                    >
-                      <Zap size={11.5} />
-                    </button>
                     <button
                       type="button"
                       className="composer-queue-icon-btn remove"
@@ -1981,6 +2062,8 @@ export function Composer({
     <div className="composer-anchor">
       {hiddenFileInput}
       {activePopover}
+      {backgroundTasksStrip}
+      {steerBufferStrip}
       {queueStrip}
       <div
         className={`composer-card docked ${shellCardClass} ${busy ? "is-busy" : ""} ${

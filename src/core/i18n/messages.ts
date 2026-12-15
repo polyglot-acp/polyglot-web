@@ -98,8 +98,11 @@ export interface Messages {
   queuePauseAction: string;
   queueResumeAction: string;
   queueClearAction: string;
-  queuePromoteTooltip: string;
   queueRemoveTooltip: string;
+  steerAwaitingToolBoundary: string;
+  steerCancelling: string;
+  steerForceInterruptNow: string;
+  backgroundTaskRunningLabel: string;
   approvalRequired: string;
   approveCancel: string;
   approveDecline: string;
@@ -276,8 +279,11 @@ export const MESSAGES: Record<Locale, Messages> = {
     queuePauseAction: "暂停",
     queueResumeAction: "恢复",
     queueClearAction: "清空",
-    queuePromoteTooltip: "立即插队发送",
     queueRemoveTooltip: "移出队列",
+    steerAwaitingToolBoundary: "当前步骤完成后发送",
+    steerCancelling: "正在发送",
+    steerForceInterruptNow: "立即发送",
+    backgroundTaskRunningLabel: "后台运行",
     approvalRequired: "需要确认审批",
     approveCancel: "取消 / 拒绝",
     approveDecline: "拒绝",
@@ -452,8 +458,11 @@ export const MESSAGES: Record<Locale, Messages> = {
     queuePauseAction: "Pause",
     queueResumeAction: "Resume",
     queueClearAction: "Clear",
-    queuePromoteTooltip: "Send now (promote)",
     queueRemoveTooltip: "Remove from queue",
+    steerAwaitingToolBoundary: "Sending after current step",
+    steerCancelling: "Sending now",
+    steerForceInterruptNow: "Send now",
+    backgroundTaskRunningLabel: "Background",
     approvalRequired: "Approval Required",
     approveCancel: "Cancel / Deny",
     approveDecline: "Decline",

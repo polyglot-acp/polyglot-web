@@ -109,6 +109,7 @@ export interface HubNodeAgent {
   configOptions?: RemoteConfigOption[];
   modelConfigOptions?: Record<string, RemoteConfigOption[]>;
   availableCommands?: RemoteCommandSummary[];
+  supportsNativeSteer?: boolean;
 }
 
 export interface HubNodeWorktree {
@@ -451,13 +452,34 @@ export interface RemoteFileReadResult {
 
 export type PromptDispatchMode = "normal" | "enqueue" | "steer";
 
+export type SteerPhase = "idle" | "awaiting_tool_boundary" | "cancelling";
+
+export type BackgroundTaskKind =
+  | "timer"
+  | "cron"
+  | "daemon"
+  | "monitor"
+  | "subagent"
+  | "terminal"
+  | "other";
+
+export type BackgroundTaskStatus = "running" | "completed" | "failed" | "cancelled";
+
+export interface BackgroundTaskRecord {
+  id: string;
+  kind: BackgroundTaskKind;
+  title: string;
+  status: BackgroundTaskStatus;
+  toolCallId?: string | null;
+  startedAt?: string | null;
+  endedAt?: string | null;
+}
+
 export type PromptQueueControlAction =
   | "pause"
   | "resume"
   | "remove"
   | "clear"
-  | "promote"
-  | "reorder"
   | "update";
 
 export interface QueuedPromptItem {
@@ -466,6 +488,8 @@ export interface QueuedPromptItem {
   attachments?: PromptAttachmentSummary[];
   workflowModeName?: string | null;
   senderDeviceName?: string | null;
+  configOverrides?: Record<string, string>;
+  restoreConfigAfterTurn?: Record<string, string>;
   createdAt?: string;
 }
 
@@ -482,6 +506,9 @@ export interface RemoteSessionSnapshot {
   queuedPrompts?: QueuedPromptItem[];
   isQueuePaused?: boolean;
   queuePauseReason?: string | null;
+  steerPhase?: SteerPhase;
+  steerBuffer?: QueuedPromptItem[];
+  backgroundTasks?: BackgroundTaskRecord[];
   plan?: RemotePlanEntry[];
   usage?: RemoteSessionUsage;
   error?: RemoteSessionError | null;
@@ -536,6 +563,9 @@ export interface DeltaOp {
   isQueuePaused?: boolean;
   pauseReason?: string | null;
   queuePauseReason?: string | null;
+  phase?: SteerPhase;
+  bufferedPrompts?: QueuedPromptItem[];
+  tasks?: BackgroundTaskRecord[];
   configOptions?: unknown[];
   usage?: RemoteSessionUsage;
   error?: RemoteSessionError | null;
@@ -587,6 +617,9 @@ export interface RemoteSessionState {
   queuedPrompts: QueuedPromptItem[];
   isQueuePaused: boolean;
   queuePauseReason?: string | null;
+  steerPhase: SteerPhase;
+  steerBuffer: QueuedPromptItem[];
+  backgroundTasks: BackgroundTaskRecord[];
   plan: RemotePlanEntry[];
   usage?: RemoteSessionUsage;
   error?: RemoteSessionError | null;

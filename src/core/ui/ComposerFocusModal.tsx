@@ -6,6 +6,7 @@ import {
   Bold,
   Code,
   Columns2,
+  CornerDownLeft,
   Eye,
   FileCode2,
   Heading2,
@@ -19,7 +20,6 @@ import {
   Satellite,
   Square,
   X,
-  Zap,
 } from "lucide-react";
 
 import type { ComposerAttachment } from "../api/types";
@@ -584,7 +584,7 @@ export function ComposerFocusModal({
                         onClick={handleSteerDispatch}
                         title={messages.composerSteer}
                       >
-                        <Zap size={13} />
+                        <CornerDownLeft size={13} />
                         <span>{messages.composerSteerShort}</span>
                       </button>
                     )}
