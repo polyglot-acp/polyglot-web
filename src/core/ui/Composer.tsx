@@ -9,6 +9,7 @@ import {
   Globe,
   ListChecks,
   Maximize2,
+  Paperclip,
   Pause,
   Play,
   Satellite,
@@ -17,6 +18,7 @@ import {
   Sparkles,
   Square,
   Terminal,
+  Upload,
   Users,
   X,
   Zap,
@@ -28,6 +30,7 @@ import type {
   ComposerWorkflowModeId,
   HubNodeAgent,
   ModePreference,
+  NodeFileTransferResultFile,
   PromptDispatchMode,
   PromptQueueControlAction,
   QueuedPromptItem,
@@ -43,6 +46,7 @@ import {
   BYPASS_PERMISSIONS_MODE_ID,
   resolveRemoteConfigSlots,
 } from "../c2c/remoteSessionState";
+import { generateTransferId } from "../c2c/fileTransfer";
 import type { Locale, Messages } from "../i18n/messages";
 import { PROVIDER_CATALOG } from "../theme/presets";
 import { AerospaceSelect, type AerospaceSelectOption } from "./AerospaceSelect";
@@ -101,6 +105,15 @@ export interface ComposerRemoteContext {
   onCompleteShell?: (command: string, cursorOffset: number) => Promise<ShellCompletionResult>;
   onSearchWorkspaceFiles?: (query: string) => Promise<ShellCompletionItem[]>;
   onPreviewFile?: (path: string) => void;
+  onUploadFile?: (
+    file: File,
+    opts: {
+      transferId?: string;
+      onProgress: (percent: number) => void;
+      signal: AbortSignal;
+    },
+  ) => Promise<NodeFileTransferResultFile>;
+  onAbortFileTransfer?: (transferId: string) => void;
 }
 
 export interface ComposerProps {
@@ -289,11 +302,23 @@ export function Composer({
   const [mentionSelectedIdx, setMentionSelectedIdx] = useState(0);
   const mentionEpochRef = useRef(0);
   const attCounterRef = useRef(0);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const uploadJobsRef = useRef<
+    Map<string, { file: File; transferId: string; controller: AbortController }>
+  >(new Map());
+  const dragDepthRef = useRef(0);
+  const [isDraggingFiles, setIsDraggingFiles] = useState(false);
 
   // Focused Prompt Editor modal state (mirrors Desktop ComposerFocusDialog)
   const [focusModalOpen, setFocusModalOpen] = useState(false);
 
   const canUseShell = Boolean(remoteContext?.onRunShellCommand);
+  const canUploadFiles = Boolean(
+    remoteContext?.onUploadFile && !remoteContext.offline && shellMode === null,
+  );
+  const hasPendingUploads = attachments.some(
+    (a) => a.uploadStatus === "uploading" || a.uploadStatus === "error",
+  );
 
   // Exit shell mode cleanly if leaving a C2C remote session
   useEffect(() => {
@@ -475,6 +500,7 @@ export function Composer({
         Boolean(remoteContext?.runningShell) ||
         value.trim().length === 0
       : Boolean(remoteContext?.offline) ||
+        hasPendingUploads ||
         (value.trim().length === 0 && attachments.length === 0 && !workflowMode);
 
   const providerOptions = useMemo<AerospaceSelectOption[]>(
@@ -578,6 +604,190 @@ export function Composer({
       return dup ? prev : [...prev, next];
     });
   }, []);
+
+  const onUploadFile = remoteContext?.onUploadFile;
+  const onAbortFileTransfer = remoteContext?.onAbortFileTransfer;
+
+  const startUploadForAttachment = useCallback(
+    (attId: string, file: File, transferId: string) => {
+      if (!onUploadFile) return;
+      const controller = new AbortController();
+      uploadJobsRef.current.set(attId, { file, transferId, controller });
+      void onUploadFile(file, {
+        transferId,
+        signal: controller.signal,
+        onProgress: (percent) => {
+          setAttachments((prev) =>
+            prev.map((a) =>
+              a.id === attId ? { ...a, uploadStatus: "uploading", uploadProgress: percent } : a,
+            ),
+          );
+        },
+      })
+        .then((staged) => {
+          if (controller.signal.aborted) return;
+          uploadJobsRef.current.delete(attId);
+          setAttachments((prev) =>
+            prev.map((a) =>
+              a.id === attId
+                ? {
+                    ...a,
+                    kind: staged.isImage ? "image" : "file",
+                    displayName: staged.displayName || file.name,
+                    path: staged.resolvedPath,
+                    mimeType: staged.mimeType || file.type || a.mimeType,
+                    byteSize: staged.byteSize,
+                    uploadStatus: "ready",
+                    uploadProgress: 100,
+                    uploadError: undefined,
+                  }
+                : a,
+            ),
+          );
+        })
+        .catch((err) => {
+          if (
+            controller.signal.aborted ||
+            (err instanceof DOMException && err.name === "AbortError")
+          ) {
+            return;
+          }
+          const msg = err instanceof Error ? err.message : messages.uploadFailedShort;
+          setAttachments((prev) =>
+            prev.map((a) =>
+              a.id === attId
+                ? {
+                    ...a,
+                    uploadStatus: "error",
+                    uploadError: msg,
+                  }
+                : a,
+            ),
+          );
+        });
+    },
+    [messages.uploadFailedShort, onUploadFile],
+  );
+
+  const enqueueLocalFiles = useCallback(
+    (files: FileList | File[]) => {
+      if (!onUploadFile) return;
+      const list = Array.from(files);
+      for (const file of list) {
+        attCounterRef.current += 1;
+        const id = `att_upload_${attCounterRef.current}`;
+        const transferId = generateTransferId();
+        const isImage = file.type.startsWith("image/");
+        const previewUrl =
+          isImage && typeof URL !== "undefined" && typeof URL.createObjectURL === "function"
+            ? URL.createObjectURL(file)
+            : undefined;
+        setAttachments((prev) => [
+          ...prev,
+          {
+            id,
+            kind: isImage ? "image" : "file",
+            displayName: file.name || `upload-${attCounterRef.current}`,
+            mimeType: file.type || undefined,
+            byteSize: file.size,
+            previewUrl,
+            transferId,
+            uploadStatus: "uploading",
+            uploadProgress: 0,
+          },
+        ]);
+        startUploadForAttachment(id, file, transferId);
+      }
+    },
+    [onUploadFile, startUploadForAttachment],
+  );
+
+  const handleRemoveAttachment = useCallback(
+    (id: string) => {
+      const job = uploadJobsRef.current.get(id);
+      if (job) {
+        job.controller.abort();
+        uploadJobsRef.current.delete(id);
+        onAbortFileTransfer?.(job.transferId);
+      }
+      setAttachments((prev) => {
+        const target = prev.find((a) => a.id === id);
+        if (
+          target?.previewUrl?.startsWith("blob:") &&
+          typeof URL !== "undefined" &&
+          typeof URL.revokeObjectURL === "function"
+        ) {
+          URL.revokeObjectURL(target.previewUrl);
+        }
+        return prev.filter((a) => a.id !== id);
+      });
+    },
+    [onAbortFileTransfer],
+  );
+
+  const handleRetryAttachment = useCallback(
+    (id: string) => {
+      const job = uploadJobsRef.current.get(id);
+      if (!job) return;
+      setAttachments((prev) =>
+        prev.map((a) =>
+          a.id === id
+            ? { ...a, uploadStatus: "uploading", uploadError: undefined }
+            : a,
+        ),
+      );
+      startUploadForAttachment(id, job.file, job.transferId);
+    },
+    [startUploadForAttachment],
+  );
+
+  const openFilePicker = useCallback(() => {
+    if (!canUploadFiles) return;
+    fileInputRef.current?.click();
+  }, [canUploadFiles]);
+
+  const handleDragEnter = useCallback(
+    (e: React.DragEvent<HTMLDivElement>) => {
+      if (!canUploadFiles) return;
+      if (!Array.from(e.dataTransfer?.types ?? []).includes("Files")) return;
+      e.preventDefault();
+      dragDepthRef.current += 1;
+      setIsDraggingFiles(true);
+    },
+    [canUploadFiles],
+  );
+
+  const handleDragOver = useCallback(
+    (e: React.DragEvent<HTMLDivElement>) => {
+      if (!canUploadFiles) return;
+      if (!Array.from(e.dataTransfer?.types ?? []).includes("Files")) return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = "copy";
+    },
+    [canUploadFiles],
+  );
+
+  const handleDragLeave = useCallback((e: React.DragEvent<HTMLDivElement>) => {
+    if (!Array.from(e.dataTransfer?.types ?? []).includes("Files")) return;
+    e.preventDefault();
+    dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+    if (dragDepthRef.current === 0) {
+      setIsDraggingFiles(false);
+    }
+  }, []);
+
+  const handleDrop = useCallback(
+    (e: React.DragEvent<HTMLDivElement>) => {
+      if (!canUploadFiles) return;
+      const dropped = e.dataTransfer?.files;
+      if (!dropped || dropped.length === 0) return;
+      e.preventDefault();
+      dragDepthRef.current = 0;
+      setIsDraggingFiles(false);
+      enqueueLocalFiles(dropped);
+    },
+    [canUploadFiles, enqueueLocalFiles],
+  );
 
   const handleTextChange = useCallback(
     (nextRaw: string, selectionStart: number) => {
@@ -796,10 +1006,22 @@ export function Composer({
   function handlePaste(e: React.ClipboardEvent<HTMLTextAreaElement>) {
     const items = e.clipboardData?.items;
     if (!items) return;
+    const pastedFiles: File[] = [];
     for (const item of Array.from(items)) {
-      if (item.kind === "file" && item.type.startsWith("image/")) {
+      if (item.kind === "file") {
         const file = item.getAsFile();
-        if (!file || file.size > 4 * 1024 * 1024) continue;
+        if (file) pastedFiles.push(file);
+      }
+    }
+    if (pastedFiles.length === 0) return;
+    if (onUploadFile && !remoteContext?.offline && shellMode === null) {
+      e.preventDefault();
+      enqueueLocalFiles(pastedFiles);
+      return;
+    }
+    for (const file of pastedFiles) {
+      if (file.type.startsWith("image/")) {
+        if (file.size > 4 * 1024 * 1024) continue;
         e.preventDefault();
         const reader = new FileReader();
         reader.onload = () => {
@@ -1409,12 +1631,13 @@ export function Composer({
         <ComposerAttachmentStrip
           attachments={attachments}
           messages={messages}
-          onRemove={(id) => setAttachments((prev) => prev.filter((a) => a.id !== id))}
+          onRemove={handleRemoveAttachment}
+          onRetryAttachment={handleRetryAttachment}
           onClickAttachment={
             remoteContext?.onPreviewFile
               ? (att) => {
                   const targetPath = att.path || att.relativePath;
-                  if (targetPath && att.kind === "file") {
+                  if (targetPath && (att.kind === "file" || att.kind === "image")) {
                     remoteContext.onPreviewFile?.(targetPath);
                   }
                 }
@@ -1534,6 +1757,47 @@ export function Composer({
     }
     return model || null;
   }, [model, remoteContext, slots.model]);
+
+  const attachFilesButton =
+    shellMode === null && remoteContext?.onUploadFile ? (
+      <button
+        type="button"
+        className="composer-ghost-icon-btn composer-attach-btn"
+        disabled={Boolean(remoteContext.offline)}
+        title={messages.attachFilesTooltip}
+        aria-label={messages.attachFilesAction}
+        onClick={openFilePicker}
+      >
+        <Paperclip size={13.5} />
+      </button>
+    ) : null;
+
+  const hiddenFileInput = remoteContext?.onUploadFile ? (
+    <input
+      ref={fileInputRef}
+      type="file"
+      multiple
+      className="composer-file-input-hidden"
+      tabIndex={-1}
+      aria-hidden="true"
+      onChange={(e) => {
+        if (e.target.files && e.target.files.length > 0) {
+          enqueueLocalFiles(e.target.files);
+        }
+        e.target.value = "";
+      }}
+    />
+  ) : null;
+
+  const dropOverlay = isDraggingFiles ? (
+    <div className="composer-drop-overlay" aria-live="polite">
+      <Upload size={16} />
+      <div className="composer-drop-overlay-text">
+        <span className="composer-drop-overlay-title">{messages.dropFilesOverlayTitle}</span>
+        <span className="composer-drop-overlay-sub">{messages.dropFilesOverlaySubtitle}</span>
+      </div>
+    </div>
+  ) : null;
 
   const focusExpandButton =
     shellMode === null ? (
@@ -1664,12 +1928,15 @@ export function Composer({
       workflowMode={workflowMode}
       onClearWorkflowMode={() => setWorkflowMode(null)}
       attachments={attachments}
-      onRemoveAttachment={(id) => setAttachments((prev) => prev.filter((a) => a.id !== id))}
+      onRemoveAttachment={handleRemoveAttachment}
+      onRetryAttachment={handleRetryAttachment}
+      onPickFiles={openFilePicker}
+      canPickFiles={canUploadFiles}
       onClickAttachment={
         remoteContext?.onPreviewFile
           ? (att) => {
               const targetPath = att.path || att.relativePath;
-              if (targetPath && att.kind === "file") {
+              if (targetPath && (att.kind === "file" || att.kind === "image")) {
                 remoteContext.onPreviewFile?.(targetPath);
               }
             }
@@ -1682,13 +1949,24 @@ export function Composer({
   if (heroMode) {
     return (
       <div className="composer-anchor">
+        {hiddenFileInput}
         {activePopover}
-        <div className={`composer-card hero ${shellCardClass} ${busy ? "is-busy" : ""}`}>
+        <div
+          className={`composer-card hero ${shellCardClass} ${busy ? "is-busy" : ""} ${
+            isDraggingFiles ? "is-drag-over" : ""
+          }`}
+          onDragEnter={handleDragEnter}
+          onDragOver={handleDragOver}
+          onDragLeave={handleDragLeave}
+          onDrop={handleDrop}
+        >
+          {dropOverlay}
           {modePillsAndAttachments}
           <div className="composer-hero-input-wrap">{textareaElement}</div>
           <div className="composer-toolbar hero">
             {controlsStrip}
             <div className="composer-toolbar-right">
+              {attachFilesButton}
               {focusExpandButton}
               {actionButton}
             </div>
@@ -1701,13 +1979,19 @@ export function Composer({
 
   return (
     <div className="composer-anchor">
+      {hiddenFileInput}
       {activePopover}
       {queueStrip}
       <div
         className={`composer-card docked ${shellCardClass} ${busy ? "is-busy" : ""} ${
           canDispatchWhileBusy ? "can-busy-dispatch" : ""
-        }`}
+        } ${isDraggingFiles ? "is-drag-over" : ""}`}
+        onDragEnter={handleDragEnter}
+        onDragOver={handleDragOver}
+        onDragLeave={handleDragLeave}
+        onDrop={handleDrop}
       >
+        {dropOverlay}
         {modePillsAndAttachments}
         <div className="composer-docked-row">
           {textareaElement}
@@ -1715,7 +1999,10 @@ export function Composer({
         </div>
         <div className="composer-toolbar docked">
           {controlsStrip}
-          <div className="composer-toolbar-right">{focusExpandButton}</div>
+          <div className="composer-toolbar-right">
+            {attachFilesButton}
+            {focusExpandButton}
+          </div>
         </div>
       </div>
       {focusModal}

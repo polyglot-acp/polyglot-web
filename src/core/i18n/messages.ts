@@ -158,6 +158,13 @@ export interface Messages {
   mentionSectionFiles: string;
   shellCompleteHeader: string;
   moreAttachments: (n: number) => string;
+  attachFilesAction: string;
+  attachFilesTooltip: string;
+  dropFilesOverlayTitle: string;
+  dropFilesOverlaySubtitle: string;
+  uploadRetryTooltip: string;
+  uploadWaitingHint: string;
+  uploadFailedShort: string;
   focusModeOpen: string;
   focusModeClose: string;
   focusModeTooltip: string;
@@ -329,6 +336,13 @@ export const MESSAGES: Record<Locale, Messages> = {
     mentionSectionFiles: "工作区文件与目录",
     shellCompleteHeader: "SHELL COMPLETIONS",
     moreAttachments: (n) => `+${n} 更多`,
+    attachFilesAction: "上传本地文件",
+    attachFilesTooltip: "上传本地文件或图片到远程桌面节点（支持多选与拖拽，单文件 ≤ 50 MB）",
+    dropFilesOverlayTitle: "松开即可上传到远程节点",
+    dropFilesOverlaySubtitle: "文件将流式分片暂存到目标节点隔离目录，不落盘服务器",
+    uploadRetryTooltip: "断点续传重试",
+    uploadWaitingHint: "等待附件上传完成…",
+    uploadFailedShort: "上传失败",
     focusModeOpen: "展开专注模式",
     focusModeClose: "收起专注模式",
     focusModeTooltip: "专注模式编辑 Prompt (Ctrl+Shift+E)",
@@ -498,6 +512,13 @@ export const MESSAGES: Record<Locale, Messages> = {
     mentionSectionFiles: "WORKSPACE FILES & FOLDERS",
     shellCompleteHeader: "SHELL COMPLETIONS",
     moreAttachments: (n) => `+${n} more`,
+    attachFilesAction: "Upload files",
+    attachFilesTooltip: "Upload local files or photos to remote Desktop node (multi-select & drag-drop, up to 50 MB)",
+    dropFilesOverlayTitle: "Drop files to upload to remote node",
+    dropFilesOverlaySubtitle: "Streamed directly to the node staging directory without server disk storage",
+    uploadRetryTooltip: "Retry / resume upload",
+    uploadWaitingHint: "Waiting for uploads to finish…",
+    uploadFailedShort: "Failed",
     focusModeOpen: "Expand Focus Mode",
     focusModeClose: "Collapse Focus Mode",
     focusModeTooltip: "Edit prompt in Focus Mode (Ctrl+Shift+E)",

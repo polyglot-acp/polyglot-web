@@ -140,4 +140,20 @@ describe("Hub Protocol v1 golden contract fixtures", () => {
     expect(imgPrompt.attachments[0]?.mimeType).toBe("image/png");
     expect(imgPrompt.attachments[0]?.bytesBase64?.length).toBeGreaterThan(20);
   });
+
+  it("validates golden node.file.transfer.{init,chunk,commit,abort} contract shapes", () => {
+    expect(cases.node_file_transfer_init?.type).toBe("node.file.transfer.init");
+    expect(cases.node_file_transfer_init?.payload.transferId).toBe("xfer_golden_001");
+    expect(cases.node_file_transfer_init?.payload.preferredTransport).toBe("relay_chunked");
+
+    expect(cases.node_file_transfer_chunk?.type).toBe("node.file.transfer.chunk");
+    expect(cases.node_file_transfer_chunk?.payload.offset).toBe(0);
+    expect(cases.node_file_transfer_chunk?.payload.isLast).toBe(true);
+
+    expect(cases.node_file_transfer_commit?.type).toBe("node.file.transfer.commit");
+    expect(cases.node_file_transfer_commit?.payload.transferId).toBe("xfer_golden_001");
+
+    expect(cases.node_file_transfer_abort?.type).toBe("node.file.transfer.abort");
+    expect(cases.node_file_transfer_abort?.payload.reason).toBe("user_removed_attachment");
+  });
 });

@@ -369,4 +369,187 @@ describe("Composer ! / @ / / capabilities", () => {
       }),
     );
   });
+
+  it("uploads picked local files to remote node, gates send while uploading, and submits staged path", async () => {
+    const onSubmit = vi.fn();
+    let resolveUpload!: (val: {
+      transferId: string;
+      resolvedPath: string;
+      displayName: string;
+      sanitizedFilename: string;
+      mimeType: string;
+      byteSize: number;
+      sha256: string;
+      isImage: boolean;
+    }) => void;
+    let progressCb!: (pct: number) => void;
+    const onUploadFile = vi.fn(
+      (_file: File, opts: { transferId?: string; onProgress: (pct: number) => void }) => {
+        progressCb = opts.onProgress;
+        return new Promise<{
+          transferId: string;
+          resolvedPath: string;
+          displayName: string;
+          sanitizedFilename: string;
+          mimeType: string;
+          byteSize: number;
+          sha256: string;
+          isImage: boolean;
+        }>((resolve) => {
+          resolveUpload = resolve;
+        });
+      },
+    );
+
+    const { container } = render(
+      <ControlledComposer
+        onSubmit={onSubmit}
+        onStop={vi.fn()}
+        busy={false}
+        providerId="codex"
+        model="gpt-5"
+        modePreference="c2c"
+        enableGoogleSearch={false}
+        onSelectProvider={vi.fn()}
+        onSelectModel={vi.fn()}
+        onSelectMode={vi.fn()}
+        onToggleGoogleSearch={vi.fn()}
+        messages={MESSAGES.zh}
+        remoteContext={{
+          nodeName: "MacBook Pro",
+          agentId: "codex",
+          onUploadFile,
+        }}
+      />,
+    );
+
+    const input = container.querySelector('input[type="file"]') as HTMLInputElement;
+    expect(input).toBeTruthy();
+
+    const pdf = new File(["%PDF-1.4"], "design.pdf", { type: "application/pdf" });
+    fireEvent.change(input, { target: { files: [pdf] } });
+
+    expect(onUploadFile).toHaveBeenCalledTimes(1);
+    expect(screen.getByText("design.pdf")).toBeInTheDocument();
+
+    // Progress updates and Send remains disabled while uploading
+    progressCb(48);
+    await waitFor(() => {
+      expect(screen.getByText("48%")).toBeInTheDocument();
+    });
+    expect(screen.getByRole("button", { name: "发送" })).toBeDisabled();
+
+    // Completing upload unlocks Send and delivers staged path without bytesBase64
+    resolveUpload({
+      transferId: "xfer_ui_1",
+      resolvedPath: "/tmp/polyglot-acpd-transfers/node-1/s1/xfer_ui_1/design.pdf",
+      displayName: "design.pdf",
+      sanitizedFilename: "design.pdf",
+      mimeType: "application/pdf",
+      byteSize: 8,
+      sha256: "deadbeef",
+      isImage: false,
+    });
+
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "发送" })).not.toBeDisabled();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "发送" }));
+    expect(onSubmit).toHaveBeenCalledWith(
+      expect.objectContaining({
+        attachments: [
+          expect.objectContaining({
+            kind: "file",
+            displayName: "design.pdf",
+            path: "/tmp/polyglot-acpd-transfers/node-1/s1/xfer_ui_1/design.pdf",
+            mimeType: "application/pdf",
+            byteSize: 8,
+          }),
+        ],
+      }),
+    );
+  });
+
+  it("aborts in-flight upload on chip removal and retries failed upload with same transferId", async () => {
+    const onAbortFileTransfer = vi.fn();
+    const seenTransferIds: Array<string | undefined> = [];
+    let attempt = 0;
+    const onUploadFile = vi.fn(
+      (
+        file: File,
+        opts: { transferId?: string; onProgress: (pct: number) => void; signal: AbortSignal },
+      ) => {
+        seenTransferIds.push(opts.transferId);
+        attempt += 1;
+        if (attempt === 1) {
+          return Promise.reject(new Error("network drop"));
+        }
+        return Promise.resolve({
+          transferId: opts.transferId || "xfer_retry",
+          resolvedPath: `/tmp/staging/${file.name}`,
+          displayName: file.name,
+          sanitizedFilename: file.name,
+          mimeType: file.type || "application/octet-stream",
+          byteSize: file.size,
+          sha256: "abc",
+          isImage: false,
+        });
+      },
+    );
+
+    const { container } = render(
+      <ControlledComposer
+        onSubmit={vi.fn()}
+        onStop={vi.fn()}
+        busy={false}
+        providerId="codex"
+        model="gpt-5"
+        modePreference="c2c"
+        enableGoogleSearch={false}
+        onSelectProvider={vi.fn()}
+        onSelectModel={vi.fn()}
+        onSelectMode={vi.fn()}
+        onToggleGoogleSearch={vi.fn()}
+        messages={MESSAGES.zh}
+        remoteContext={{
+          nodeName: "MacBook Pro",
+          agentId: "codex",
+          onUploadFile,
+          onAbortFileTransfer,
+        }}
+      />,
+    );
+
+    const input = container.querySelector('input[type="file"]') as HTMLInputElement;
+    const logFile = new File(["error line"], "trace.log", { type: "text/plain" });
+    fireEvent.change(input, { target: { files: [logFile] } });
+
+    await waitFor(() => {
+      expect(screen.getByText("上传失败")).toBeInTheDocument();
+    });
+
+    // Click Retry and verify the same transferId is reused for resume
+    fireEvent.click(screen.getByRole("button", { name: /断点续传重试/ }));
+    await waitFor(() => {
+      expect(screen.queryByText("上传失败")).not.toBeInTheDocument();
+    });
+    expect(seenTransferIds).toHaveLength(2);
+    expect(seenTransferIds[0]).toBeTruthy();
+    expect(seenTransferIds[1]).toBe(seenTransferIds[0]);
+
+    // Removing an in-flight upload notifies onAbortFileTransfer
+    onUploadFile.mockImplementationOnce(
+      (_file: File, opts: { transferId?: string; signal: AbortSignal }) =>
+        new Promise((_resolve, reject) => {
+          opts.signal.addEventListener("abort", () =>
+            reject(new DOMException("aborted", "AbortError")),
+          );
+        }),
+    );
+    const slowFile = new File(["slow"], "slow.zip", { type: "application/zip" });
+    fireEvent.change(input, { target: { files: [slowFile] } });
+    fireEvent.click(screen.getByRole("button", { name: "Remove slow.zip" }));
+    expect(onAbortFileTransfer).toHaveBeenCalledTimes(1);
+  });
 });

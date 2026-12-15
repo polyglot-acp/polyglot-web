@@ -6,6 +6,9 @@ import type {
   ComposerAttachment,
   HubEnvelope,
   HubNodeInfo,
+  NodeFileTransferCommitResult,
+  NodeFileTransferInitResult,
+  NodeFileTransferResultFile,
   NodeInventoryPayload,
   NodePresencePayload,
   NodeSkillsListResult,
@@ -651,6 +654,94 @@ export class HubSocket {
       throw new Error("Remote node did not return a file payload");
     }
     return ack.file;
+  }
+
+  async initFileTransfer(input: {
+    nodeId: string;
+    transferId: string;
+    filename: string;
+    byteSize: number;
+    mimeType?: string;
+    sha256?: string;
+    sessionId?: string;
+    workspacePath?: string;
+    targetScope?: "staging" | "workspace";
+    preferredTransport?: "relay_chunked";
+  }): Promise<NodeFileTransferInitResult> {
+    const payload: Record<string, unknown> = {
+      nodeId: input.nodeId,
+      transferId: input.transferId,
+      direction: "upload",
+      filename: input.filename,
+      byteSize: input.byteSize,
+      targetScope: input.targetScope ?? "staging",
+      preferredTransport: input.preferredTransport ?? "relay_chunked",
+    };
+    if (input.mimeType) payload.mimeType = input.mimeType;
+    if (input.sha256) payload.sha256 = input.sha256;
+    if (input.sessionId) payload.sessionId = input.sessionId;
+    if (input.workspacePath) payload.workspacePath = input.workspacePath;
+
+    const ack = await this.sendRpc<{
+      ok?: boolean;
+      transferId?: string;
+      transport?: string;
+      chunkSize?: number;
+      maxBytes?: number;
+      resumeOffset?: number;
+      alreadyCommitted?: boolean;
+      file?: NodeFileTransferResultFile;
+    }>("node.file.transfer.init", payload, input.nodeId);
+
+    return {
+      transferId: typeof ack.transferId === "string" ? ack.transferId : input.transferId,
+      transport: typeof ack.transport === "string" ? ack.transport : "relay_chunked",
+      chunkSize: typeof ack.chunkSize === "number" && ack.chunkSize > 0 ? ack.chunkSize : 512 * 1024,
+      maxBytes:
+        typeof ack.maxBytes === "number" && ack.maxBytes > 0 ? ack.maxBytes : 50 * 1024 * 1024,
+      resumeOffset: typeof ack.resumeOffset === "number" && ack.resumeOffset >= 0 ? ack.resumeOffset : 0,
+      alreadyCommitted: Boolean(ack.alreadyCommitted),
+      file: ack.file,
+    };
+  }
+
+  async commitFileTransfer(input: {
+    nodeId: string;
+    transferId: string;
+    sha256?: string;
+  }): Promise<NodeFileTransferCommitResult> {
+    const payload: Record<string, unknown> = {
+      nodeId: input.nodeId,
+      transferId: input.transferId,
+    };
+    if (input.sha256) payload.sha256 = input.sha256;
+
+    const ack = await this.sendRpc<{
+      ok?: boolean;
+      transferId?: string;
+      file?: NodeFileTransferResultFile;
+    }>("node.file.transfer.commit", payload, input.nodeId);
+
+    if (!ack.file) {
+      throw new Error("Remote node did not return a staged file descriptor on commit");
+    }
+    return {
+      transferId: typeof ack.transferId === "string" ? ack.transferId : input.transferId,
+      file: ack.file,
+    };
+  }
+
+  async abortFileTransfer(input: {
+    nodeId: string;
+    transferId: string;
+    reason?: string;
+  }): Promise<void> {
+    const payload: Record<string, unknown> = {
+      nodeId: input.nodeId,
+      transferId: input.transferId,
+    };
+    if (input.reason) payload.reason = input.reason;
+    await this.sendRpc("node.file.transfer.abort", payload, input.nodeId);
   }
 
   private sendSubscribeFrame(

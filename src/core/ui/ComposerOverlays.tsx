@@ -1,14 +1,17 @@
 import { useEffect, useRef, useState } from "react";
 import {
+  AlertCircle,
   ChevronDown,
   FileCode2,
   Folder,
   FunctionSquare,
   GitBranch,
   Image as ImageIcon,
+  Loader2,
   MessageSquare,
   Play,
   Quote,
+  RotateCw,
   Terminal,
   X,
   Zap,
@@ -35,8 +38,23 @@ export interface SessionReferenceOption {
 }
 
 function AttachmentKindIcon({ attachment }: { attachment: ComposerAttachment }) {
+  if (attachment.uploadStatus === "uploading") {
+    return <Loader2 size={13} className="attachment-icon accent spin" />;
+  }
+  if (attachment.uploadStatus === "error") {
+    return <AlertCircle size={13} className="attachment-icon error" />;
+  }
   switch (attachment.kind) {
     case "image":
+      if (attachment.previewUrl) {
+        return (
+          <img
+            src={attachment.previewUrl}
+            alt={attachment.displayName}
+            className="attachment-thumb"
+          />
+        );
+      }
       if (attachment.bytesBase64 && attachment.mimeType) {
         return (
           <img
@@ -78,12 +96,14 @@ export function ComposerAttachmentStrip({
   attachments,
   messages,
   onRemove,
+  onRetryAttachment,
   onClickAttachment,
   maxVisible = 3,
 }: {
   attachments: ComposerAttachment[];
   messages: Messages;
   onRemove: (id: string) => void;
+  onRetryAttachment?: (id: string) => void;
   onClickAttachment?: (attachment: ComposerAttachment) => void;
   maxVisible?: number;
 }) {
@@ -110,13 +130,24 @@ export function ComposerAttachmentStrip({
     <div className="composer-attachment-strip">
       <div className="composer-attachment-row">
         {visible.map((att) => {
-          const sizeLabel = att.kind === "image" ? formatShortSize(att.byteSize) : null;
-          const clickable = Boolean(onClickAttachment && (att.path || att.relativePath));
+          const isUploading = att.uploadStatus === "uploading";
+          const isError = att.uploadStatus === "error";
+          const sizeLabel = formatShortSize(att.byteSize);
+          const progressPct = Math.max(0, Math.min(100, Math.round(att.uploadProgress ?? 0)));
+          const clickable =
+            !isUploading &&
+            !isError &&
+            Boolean(onClickAttachment && (att.path || att.relativePath));
+          const titleText = isError
+            ? att.uploadError || messages.uploadFailedShort
+            : att.path || att.relativePath || att.displayName;
           return (
             <div
               key={att.id}
-              className={`composer-attachment-chip ${clickable ? "clickable" : ""}`}
-              title={att.path || att.relativePath || att.displayName}
+              className={`composer-attachment-chip ${clickable ? "clickable" : ""} ${
+                isUploading ? "is-uploading" : ""
+              } ${isError ? "is-error" : ""}`}
+              title={titleText}
               onClick={clickable ? () => onClickAttachment?.(att) : undefined}
             >
               <AttachmentKindIcon attachment={att} />
@@ -126,7 +157,29 @@ export function ComposerAttachmentStrip({
                   {att.sourceNodeName || att.sourceNodeId}
                 </span>
               )}
-              {sizeLabel && <span className="composer-attachment-size">{sizeLabel}</span>}
+              {isUploading ? (
+                <span className="composer-attachment-progress-text">{progressPct}%</span>
+              ) : isError ? (
+                <span className="composer-attachment-error-text">
+                  {messages.uploadFailedShort}
+                </span>
+              ) : (
+                sizeLabel && <span className="composer-attachment-size">{sizeLabel}</span>
+              )}
+              {isError && onRetryAttachment && (
+                <button
+                  type="button"
+                  className="composer-attachment-retry"
+                  title={messages.uploadRetryTooltip}
+                  aria-label={`${messages.uploadRetryTooltip}: ${att.displayName}`}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onRetryAttachment(att.id);
+                  }}
+                >
+                  <RotateCw size={11} />
+                </button>
+              )}
               <button
                 type="button"
                 className="composer-attachment-remove"
@@ -138,6 +191,13 @@ export function ComposerAttachmentStrip({
               >
                 <X size={11.5} />
               </button>
+              {isUploading && (
+                <span
+                  className="composer-attachment-progress-bar"
+                  style={{ width: `${progressPct}%` }}
+                  aria-hidden="true"
+                />
+              )}
             </div>
           );
         })}

@@ -606,6 +606,41 @@ export type ComposerWorkflowModeId =
 
 export type ComposerAttachmentKind = "file" | "folder" | "image" | "session" | "quote";
 
+export type ComposerAttachmentUploadStatus = "uploading" | "ready" | "error";
+
+export interface NodeFileTransferResultFile {
+  transferId: string;
+  resolvedPath: string;
+  displayName: string;
+  sanitizedFilename: string;
+  mimeType: string;
+  byteSize: number;
+  sha256: string;
+  isImage: boolean;
+}
+
+export interface NodeFileTransferInitResult {
+  transferId: string;
+  transport: string;
+  chunkSize: number;
+  maxBytes: number;
+  resumeOffset: number;
+  alreadyCommitted: boolean;
+  file?: NodeFileTransferResultFile;
+}
+
+export interface NodeFileTransferChunkResult {
+  ok: boolean;
+  transferId: string;
+  receivedOffset: number;
+  byteSize: number;
+}
+
+export interface NodeFileTransferCommitResult {
+  transferId: string;
+  file: NodeFileTransferResultFile;
+}
+
 export interface ComposerAttachment {
   id: string;
   kind: ComposerAttachmentKind;
@@ -624,6 +659,12 @@ export interface ComposerAttachment {
   quotedText?: string;
   projectName?: string;
   workspacePath?: string;
+  /** Client-only UI state (stripped before sending over Hub Protocol v1). */
+  previewUrl?: string;
+  transferId?: string;
+  uploadStatus?: ComposerAttachmentUploadStatus;
+  uploadProgress?: number;
+  uploadError?: string;
 }
 
 export interface ShellHighlightSpan {

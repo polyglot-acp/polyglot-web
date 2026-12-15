@@ -1119,6 +1119,9 @@ export function App() {
                       onCompleteShell: c2c.completeRemoteShell,
                       onSearchWorkspaceFiles: c2c.searchRemoteWorkspaceFiles,
                       onPreviewFile: (path) => void c2c.openRemoteFile(path),
+                      onUploadFile: c2c.uploadRemoteFile,
+                      onAbortFileTransfer: (transferId) =>
+                        void c2c.abortRemoteFileTransfer(transferId, "user_removed_attachment"),
                     }}
                     textareaRef={composerRef}
                     messages={messages}
@@ -1267,6 +1270,10 @@ export function App() {
                 onCompleteNodeShell={c2c.completeNodeShell}
                 onSearchNodeWorkspaceFiles={c2c.searchNodeWorkspaceFiles}
                 onFetchNodeSkills={c2c.fetchNodeSkills}
+                onUploadNodeFile={c2c.uploadFileToNode}
+                onAbortNodeFileTransfer={(nodeId, transferId, reason) =>
+                  void c2c.abortNodeFileTransfer(nodeId, transferId, reason)
+                }
                 onStop={handleStop}
               />
             ))}

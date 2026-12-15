@@ -13,6 +13,7 @@ import {
   Link2,
   List,
   Minimize2,
+  Paperclip,
   PenLine,
   Quote,
   Satellite,
@@ -56,7 +57,10 @@ export interface ComposerFocusModalProps {
   onClearWorkflowMode?: () => void;
   attachments?: ComposerAttachment[];
   onRemoveAttachment?: (id: string) => void;
+  onRetryAttachment?: (id: string) => void;
   onClickAttachment?: (att: ComposerAttachment) => void;
+  onPickFiles?: () => void;
+  canPickFiles?: boolean;
   messages: Messages;
 }
 
@@ -87,7 +91,10 @@ export function ComposerFocusModal({
   onClearWorkflowMode,
   attachments = [],
   onRemoveAttachment,
+  onRetryAttachment,
   onClickAttachment,
+  onPickFiles,
+  canPickFiles = false,
   messages,
 }: ComposerFocusModalProps) {
   const [viewMode, setViewMode] = useState<ComposerFocusViewMode>(defaultViewMode);
@@ -394,6 +401,7 @@ export function ComposerFocusModal({
                     attachments={attachments}
                     messages={messages}
                     onRemove={onRemoveAttachment}
+                    onRetryAttachment={onRetryAttachment}
                     onClickAttachment={onClickAttachment}
                   />
                 )}
@@ -489,6 +497,20 @@ export function ComposerFocusModal({
                     >
                       <Link2 size={13} />
                     </button>
+                    {canPickFiles && onPickFiles && (
+                      <>
+                        <span className="composer-focus-fmt-sep" aria-hidden="true" />
+                        <button
+                          type="button"
+                          className="composer-focus-fmt-btn"
+                          title={messages.attachFilesTooltip}
+                          aria-label={messages.attachFilesAction}
+                          onClick={onPickFiles}
+                        >
+                          <Paperclip size={13} />
+                        </button>
+                      </>
+                    )}
                   </div>
                 </motion.div>
               )}

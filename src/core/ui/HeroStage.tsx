@@ -13,6 +13,7 @@ import type {
   HealthResponse,
   HubNodeInfo,
   ModePreference,
+  NodeFileTransferResultFile,
   NodeSkillsListResult,
   RemoteCommandSummary,
   ShellCompletionItem,
@@ -120,6 +121,17 @@ export interface HeroStageProps {
     workspacePath?: string,
     agentId?: string,
   ) => Promise<NodeSkillsListResult>;
+  onUploadNodeFile?: (
+    nodeId: string,
+    file: File,
+    opts?: {
+      workspacePath?: string;
+      transferId?: string;
+      onProgress?: (percent: number) => void;
+      signal?: AbortSignal;
+    },
+  ) => Promise<NodeFileTransferResultFile>;
+  onAbortNodeFileTransfer?: (nodeId: string, transferId: string, reason?: string) => void;
   onStop: () => void;
 }
 
@@ -162,6 +174,8 @@ export function HeroStage({
   onCompleteNodeShell,
   onSearchNodeWorkspaceFiles,
   onFetchNodeSkills,
+  onUploadNodeFile,
+  onAbortNodeFileTransfer,
   onStop,
 }: HeroStageProps) {
   const onlineNodes = useMemo(
@@ -846,6 +860,23 @@ export function HeroStage({
                               activeRemoteNode.nodeId,
                               query,
                               activeRemoteWorkspace,
+                            )
+                        : undefined,
+                      onUploadFile: onUploadNodeFile
+                        ? (file, opts) =>
+                            onUploadNodeFile(activeRemoteNode.nodeId, file, {
+                              workspacePath: activeRemoteWorkspace,
+                              transferId: opts.transferId,
+                              onProgress: opts.onProgress,
+                              signal: opts.signal,
+                            })
+                        : undefined,
+                      onAbortFileTransfer: onAbortNodeFileTransfer
+                        ? (transferId) =>
+                            onAbortNodeFileTransfer(
+                              activeRemoteNode.nodeId,
+                              transferId,
+                              "user_removed_attachment",
                             )
                         : undefined,
                     }

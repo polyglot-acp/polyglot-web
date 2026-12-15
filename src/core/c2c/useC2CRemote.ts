@@ -8,6 +8,7 @@ import type {
   ComposerAttachment,
   ConnectionConfig,
   HubNodeInfo,
+  NodeFileTransferResultFile,
   NodeSkillsListResult,
   PromptDispatchMode,
   PromptQueueControlAction,
@@ -56,6 +57,11 @@ import {
   saveCachedNodeAgents,
   upsertNodeSessionHeader,
 } from "./remoteSessionState";
+import {
+  generateTransferId,
+  stripClientAttachmentFields,
+  uploadFileToRemoteNode,
+} from "./fileTransfer";
 
 const MAX_REMOTE_ASSET_CACHE = 64;
 const SUBSCRIBE_SNAPSHOT_TIMEOUT_MS = 12_000;
@@ -953,33 +959,166 @@ export function useC2CRemote({
 
   const recordPendingSentImages = useCallback(
     (nodeId: string, sessionId: string, attachments?: ComposerAttachment[]) => {
-      const inlineImages = (attachments ?? []).filter(
+      const previewImages = (attachments ?? []).filter(
         (att) =>
           att.kind === "image" &&
-          typeof att.bytesBase64 === "string" &&
-          att.bytesBase64.length > 0,
+          ((typeof att.bytesBase64 === "string" && att.bytesBase64.length > 0) ||
+            (typeof att.previewUrl === "string" && att.previewUrl.length > 0)),
       );
-      if (inlineImages.length === 0) return;
+      if (previewImages.length === 0) return;
       const key = remoteSessionKey(nodeId, sessionId);
       const now = Date.now();
       const existing = (pendingSentImagesRef.current.get(key) ?? []).filter(
         (p) => now - p.createdAt < 60_000,
       );
-      for (const img of inlineImages) {
-        const raw = img.bytesBase64!;
-        const src = raw.startsWith("data:")
-          ? raw
-          : `data:${img.mimeType || "image/png"};base64,${raw}`;
+      for (const img of previewImages) {
+        const src =
+          typeof img.previewUrl === "string" && img.previewUrl.length > 0
+            ? img.previewUrl
+            : img.bytesBase64!.startsWith("data:")
+              ? img.bytesBase64!
+              : `data:${img.mimeType || "image/png"};base64,${img.bytesBase64!}`;
         existing.push({
           displayName: img.displayName,
           src,
           byteSize: img.byteSize,
           createdAt: now,
         });
+        if (img.path) {
+          const cacheKey = remoteAssetCacheKey(nodeId, img.path, img.workspacePath);
+          assetCacheRef.current.set(cacheKey, {
+            exists: true,
+            src,
+            resolvedPath: img.path,
+            byteSize: img.byteSize ?? null,
+            mimeType: img.mimeType ?? null,
+            error: null,
+          });
+          // Also seed without workspacePath so staged absolute paths hit cache regardless of workspacePath argument.
+          const absCacheKey = remoteAssetCacheKey(nodeId, img.path, undefined);
+          if (absCacheKey !== cacheKey) {
+            assetCacheRef.current.set(absCacheKey, {
+              exists: true,
+              src,
+              resolvedPath: img.path,
+              byteSize: img.byteSize ?? null,
+              mimeType: img.mimeType ?? null,
+              error: null,
+            });
+          }
+        }
       }
       pendingSentImagesRef.current.set(key, existing.slice(-16));
     },
     [],
+  );
+
+  const uploadFileToNode = useCallback(
+    async (
+      nodeId: string,
+      file: File,
+      opts?: {
+        sessionId?: string;
+        workspacePath?: string;
+        transferId?: string;
+        onProgress?: (percent: number) => void;
+        signal?: AbortSignal;
+      },
+    ): Promise<NodeFileTransferResultFile> => {
+      if (!connection) {
+        throw new Error("Hub connection is not configured.");
+      }
+      if (connection.demoMode) {
+        const transferId = opts?.transferId || generateTransferId();
+        opts?.onProgress?.(25);
+        await new Promise((r) => window.setTimeout(r, 80));
+        if (opts?.signal?.aborted) {
+          throw new DOMException("Upload aborted", "AbortError");
+        }
+        opts?.onProgress?.(75);
+        await new Promise((r) => window.setTimeout(r, 80));
+        if (opts?.signal?.aborted) {
+          throw new DOMException("Upload aborted", "AbortError");
+        }
+        opts?.onProgress?.(100);
+        const safeName = (file.name || "attachment.bin").replace(/[^a-zA-Z0-9._-]/g, "_");
+        const mimeType = file.type || "application/octet-stream";
+        return {
+          transferId,
+          resolvedPath: `/tmp/polyglot-demo-transfers/${opts?.sessionId || "_unscoped"}/${transferId}/${safeName}`,
+          displayName: file.name || safeName,
+          sanitizedFilename: safeName,
+          mimeType,
+          byteSize: file.size,
+          sha256: "0".repeat(64),
+          isImage: mimeType.startsWith("image/"),
+        };
+      }
+      const socket = hubSocketRef.current;
+      if (!client || !socket) {
+        throw new Error("Hub connection is not ready for file transfer.");
+      }
+      return uploadFileToRemoteNode({
+        client,
+        socket,
+        nodeId,
+        file,
+        sessionId: opts?.sessionId,
+        workspacePath: opts?.workspacePath,
+        transferId: opts?.transferId,
+        onProgress: opts?.onProgress,
+        signal: opts?.signal,
+      });
+    },
+    [client, connection],
+  );
+
+  const abortNodeFileTransfer = useCallback(
+    async (nodeId: string, transferId: string, reason?: string): Promise<void> => {
+      if (!connection || connection.demoMode) return;
+      const socket = hubSocketRef.current;
+      if (!socket) return;
+      try {
+        await socket.abortFileTransfer({ nodeId, transferId, reason });
+      } catch {
+        // best-effort cleanup on remote node
+      }
+    },
+    [connection],
+  );
+
+  const uploadRemoteFile = useCallback(
+    async (
+      file: File,
+      opts?: {
+        transferId?: string;
+        onProgress?: (percent: number) => void;
+        signal?: AbortSignal;
+      },
+    ): Promise<NodeFileTransferResultFile> => {
+      const target = activeRemoteRefCurrent.current;
+      if (!target) {
+        throw new Error("No active remote session selected.");
+      }
+      const sess = remoteSessionsRef.current[remoteSessionKey(target.nodeId, target.sessionId)];
+      return uploadFileToNode(target.nodeId, file, {
+        sessionId: target.sessionId,
+        workspacePath: sess?.header.workspacePath,
+        transferId: opts?.transferId,
+        onProgress: opts?.onProgress,
+        signal: opts?.signal,
+      });
+    },
+    [uploadFileToNode],
+  );
+
+  const abortRemoteFileTransfer = useCallback(
+    async (transferId: string, reason?: string): Promise<void> => {
+      const target = activeRemoteRefCurrent.current;
+      if (!target) return;
+      await abortNodeFileTransfer(target.nodeId, transferId, reason);
+    },
+    [abortNodeFileTransfer],
   );
 
   const sendRemotePrompt = useCallback(
@@ -1054,11 +1193,12 @@ export function useC2CRemote({
           activeRemoteRef.sessionId,
           opts?.attachments,
         );
+        const wireAttachments = opts?.attachments?.map(stripClientAttachmentFields);
         socket.sendPrompt({
           nodeId: activeRemoteRef.nodeId,
           sessionId: activeRemoteRef.sessionId,
           prompt,
-          attachments: opts?.attachments,
+          attachments: wireAttachments,
           workflowModeName: opts?.workflowModeName,
           dispatchMode: effectiveDispatchMode,
           senderDeviceName: deviceName || "Polyglot Web",
@@ -2141,11 +2281,12 @@ export function useC2CRemote({
         setNodes((prev) => upsertNodeSessionHeader(prev, input.nodeId, header));
         selectRemoteSession(input.nodeId, created.sessionId);
         recordPendingSentImages(input.nodeId, created.sessionId, input.attachments);
+        const wireAttachments = input.attachments?.map(stripClientAttachmentFields);
         socket.sendPrompt({
           nodeId: input.nodeId,
           sessionId: created.sessionId,
           prompt: input.prompt,
-          attachments: input.attachments,
+          attachments: wireAttachments,
           workflowModeName: input.workflowModeName,
           senderDeviceName: deviceName || "Polyglot Web",
         });
@@ -2322,6 +2463,10 @@ export function useC2CRemote({
     openRemoteFile,
     refreshRemoteFile,
     closeRemoteFile,
+    uploadFileToNode,
+    abortNodeFileTransfer,
+    uploadRemoteFile,
+    abortRemoteFileTransfer,
     detachRemote,
     resetRemote,
   };

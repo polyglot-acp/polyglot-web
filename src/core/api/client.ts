@@ -11,6 +11,7 @@ import type {
   HubNodeInfo,
   MeResponse,
   ModePreference,
+  NodeFileTransferChunkResult,
   ProfileRecord,
   RoleRecord,
   TranscriptEntry,
@@ -21,11 +22,15 @@ import type {
 
 export class ApiError extends Error {
   readonly status: number;
+  readonly code?: string;
+  readonly retryable?: boolean;
 
-  constructor(status: number, message: string) {
+  constructor(status: number, message: string, opts?: { code?: string; retryable?: boolean }) {
     super(message);
     this.name = "ApiError";
     this.status = status;
+    this.code = opts?.code;
+    this.retryable = opts?.retryable;
   }
 }
 
@@ -156,6 +161,66 @@ export class PolyglotClient {
     return this.request<WSTicketResponse>("/v1/ws-ticket", {
       method: "POST",
     });
+  }
+
+  async uploadFileTransferChunk(input: {
+    nodeId: string;
+    transferId: string;
+    offset: number;
+    chunk: Blob | ArrayBuffer | Uint8Array;
+    isLast?: boolean;
+    signal?: AbortSignal;
+  }): Promise<NodeFileTransferChunkResult> {
+    const params = new URLSearchParams({ offset: String(input.offset) });
+    if (input.isLast) {
+      params.set("isLast", "true");
+    }
+    const path = `/v1/nodes/${encodeURIComponent(input.nodeId)}/transfers/${encodeURIComponent(
+      input.transferId,
+    )}/chunks?${params.toString()}`;
+    const headers = new Headers({
+      "Content-Type": "application/octet-stream",
+    });
+    if (this.token) {
+      headers.set("Authorization", `Bearer ${this.token}`);
+    }
+    const body: BodyInit =
+      input.chunk instanceof Uint8Array
+        ? new Uint8Array(input.chunk.buffer as ArrayBuffer, input.chunk.byteOffset, input.chunk.byteLength)
+        : input.chunk;
+    const resp = await fetch(`${this.baseUrl}${path}`, {
+      method: "PUT",
+      headers,
+      body,
+      signal: input.signal,
+    });
+    const text = await resp.text();
+    let parsed: Record<string, unknown> = {};
+    if (text.trim().length > 0) {
+      try {
+        parsed = JSON.parse(text) as Record<string, unknown>;
+      } catch {
+        parsed = { error: text.slice(0, 240) };
+      }
+    }
+    if (!resp.ok) {
+      const msg =
+        typeof parsed.error === "string" && parsed.error.length > 0
+          ? parsed.error
+          : `HTTP ${resp.status}`;
+      throw new ApiError(resp.status, msg, {
+        code: typeof parsed.code === "string" ? parsed.code : undefined,
+        retryable: typeof parsed.retryable === "boolean" ? parsed.retryable : undefined,
+      });
+    }
+    return {
+      ok: parsed.ok !== false,
+      transferId:
+        typeof parsed.transferId === "string" ? parsed.transferId : input.transferId,
+      receivedOffset:
+        typeof parsed.receivedOffset === "number" ? parsed.receivedOffset : input.offset,
+      byteSize: typeof parsed.byteSize === "number" ? parsed.byteSize : 0,
+    };
   }
 
   async listCloudSessions(opts?: {
