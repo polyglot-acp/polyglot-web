@@ -1,4 +1,7 @@
 import type {
+  BackgroundTaskKind,
+  BackgroundTaskRecord,
+  BackgroundTaskStatus,
   DeltaOp,
   HubNodeAgent,
   HubNodeInfo,
@@ -13,6 +16,7 @@ import type {
   RemoteSessionSnapshot,
   RemoteSessionState,
   SessionDeltaPayload,
+  SteerPhase,
   ToolCallContent,
   TranscriptEntry,
 } from "../api/types";
@@ -81,6 +85,7 @@ function mergeAgentDescriptors(
       availableCommands: hasIncomingCommands
         ? normalized.availableCommands
         : prev.availableCommands,
+      supportsNativeSteer: normalized.supportsNativeSteer ?? prev.supportsNativeSteer,
     };
   });
 }
@@ -813,6 +818,71 @@ function settleOpenStreamingEntries(entries: TranscriptEntry[]): TranscriptEntry
   return mutated ? next : entries;
 }
 
+function normalizeStringMap(raw: unknown): Record<string, string> | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const out: Record<string, string> = {};
+  let hasAny = false;
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    const key = k.trim();
+    if (key && typeof v === "string" && v.length > 0) {
+      out[key] = v;
+      hasAny = true;
+    }
+  }
+  return hasAny ? out : undefined;
+}
+
+function normalizeSteerPhase(raw: unknown): SteerPhase {
+  if (raw === "awaiting_tool_boundary" || raw === "cancelling") {
+    return raw;
+  }
+  return "idle";
+}
+
+function normalizeBackgroundTasks(raw: unknown): BackgroundTaskRecord[] {
+  if (!Array.isArray(raw)) return [];
+  const validKinds = new Set<BackgroundTaskKind>([
+    "timer",
+    "cron",
+    "daemon",
+    "monitor",
+    "subagent",
+    "terminal",
+    "other",
+  ]);
+  const validStatuses = new Set<BackgroundTaskStatus>([
+    "running",
+    "completed",
+    "failed",
+    "cancelled",
+  ]);
+  const out: BackgroundTaskRecord[] = [];
+  for (let i = 0; i < raw.length; i += 1) {
+    const item = raw[i];
+    if (!item || typeof item !== "object") continue;
+    const obj = item as Record<string, unknown>;
+    const id = typeof obj.id === "string" && obj.id.trim() ? obj.id.trim() : `bg_${i}`;
+    const rawKind = typeof obj.kind === "string" ? obj.kind.trim().toLowerCase() : "other";
+    const kind: BackgroundTaskKind = validKinds.has(rawKind as BackgroundTaskKind)
+      ? (rawKind as BackgroundTaskKind)
+      : "other";
+    const rawStatus = typeof obj.status === "string" ? obj.status.trim().toLowerCase() : "running";
+    const status: BackgroundTaskStatus = validStatuses.has(rawStatus as BackgroundTaskStatus)
+      ? (rawStatus as BackgroundTaskStatus)
+      : "running";
+    out.push({
+      id,
+      kind,
+      title: typeof obj.title === "string" && obj.title.trim() ? obj.title.trim() : id,
+      status,
+      ...(typeof obj.toolCallId === "string" ? { toolCallId: obj.toolCallId } : {}),
+      ...(typeof obj.startedAt === "string" ? { startedAt: obj.startedAt } : {}),
+      ...(typeof obj.endedAt === "string" ? { endedAt: obj.endedAt } : {}),
+    });
+  }
+  return out;
+}
+
 function normalizeQueuedPrompts(raw: unknown): QueuedPromptItem[] {
   if (!Array.isArray(raw)) return [];
   const out: QueuedPromptItem[] = [];
@@ -830,6 +900,8 @@ function normalizeQueuedPrompts(raw: unknown): QueuedPromptItem[] {
     if (!text.trim() && !Array.isArray(obj.attachments) && !obj.workflowModeName) {
       continue;
     }
+    const configOverrides = normalizeStringMap(obj.configOverrides);
+    const restoreConfigAfterTurn = normalizeStringMap(obj.restoreConfigAfterTurn);
     out.push({
       id,
       text,
@@ -842,6 +914,8 @@ function normalizeQueuedPrompts(raw: unknown): QueuedPromptItem[] {
       ...(typeof obj.senderDeviceName === "string"
         ? { senderDeviceName: obj.senderDeviceName }
         : {}),
+      ...(configOverrides ? { configOverrides } : {}),
+      ...(restoreConfigAfterTurn ? { restoreConfigAfterTurn } : {}),
       ...(typeof obj.createdAt === "string" ? { createdAt: obj.createdAt } : {}),
     });
   }
@@ -916,6 +990,9 @@ export function createInitialRemoteSessionState(
     queuedPrompts: [],
     isQueuePaused: false,
     queuePauseReason: null,
+    steerPhase: "idle",
+    steerBuffer: [],
+    backgroundTasks: [],
     plan: [],
     loading: true,
   };
@@ -1003,6 +1080,22 @@ export function applySessionSnapshot(
       : current?.loading
         ? current.queuePauseReason ?? null
         : null;
+  const steerPhase =
+    snapshot.steerPhase !== undefined
+      ? normalizeSteerPhase(snapshot.steerPhase)
+      : current?.loading
+        ? current.steerPhase
+        : "idle";
+  const steerBuffer = Array.isArray(snapshot.steerBuffer)
+    ? normalizeQueuedPrompts(snapshot.steerBuffer)
+    : current?.loading
+      ? current.steerBuffer
+      : [];
+  const backgroundTasks = Array.isArray(snapshot.backgroundTasks)
+    ? normalizeBackgroundTasks(snapshot.backgroundTasks)
+    : current?.loading
+      ? current.backgroundTasks
+      : [];
   mergedHeader.queuedPromptCount = queuedPrompts.length;
   if (
     !mergedHeader.customTitle &&
@@ -1044,6 +1137,9 @@ export function applySessionSnapshot(
     queuedPrompts,
     isQueuePaused,
     queuePauseReason,
+    steerPhase,
+    steerBuffer,
+    backgroundTasks,
     plan: Array.isArray(snapshot.plan) ? snapshot.plan : current?.plan ?? [],
     usage: snapshot.usage ?? current?.usage,
     error: snapshot.error ?? null,
@@ -1324,6 +1420,21 @@ function applySingleDeltaOp(state: RemoteSessionState, op: DeltaOp): RemoteSessi
           ...state.header,
           queuedPromptCount: nextQueue.length,
         },
+      };
+    }
+
+    case "steer_state_update": {
+      return {
+        ...state,
+        steerPhase: normalizeSteerPhase(op.phase),
+        steerBuffer: normalizeQueuedPrompts(op.bufferedPrompts),
+      };
+    }
+
+    case "background_tasks_replace": {
+      return {
+        ...state,
+        backgroundTasks: normalizeBackgroundTasks(op.tasks),
       };
     }
 

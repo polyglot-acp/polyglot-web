@@ -342,4 +342,64 @@ describe("remoteSessionState capability caching and pagination preservation", ()
     expect(hasDeltaSeqGap(0, 5)).toBe(false);
     expect(hasDeltaSeqGap(11, 14)).toBe(true);
   });
+
+  it("projects steer_state_update, background_tasks_replace, and queued configOverrides (ADR-0002)", () => {
+    const initial = createInitialRemoteSessionState("node-1", "sess-adr2");
+    const snapped = applySessionSnapshot(initial, "node-1", {
+      header: { id: "sess-adr2", title: "Steer & BG", status: "running" },
+      seq: 5,
+      entries: [],
+      queuedPrompts: [
+        {
+          id: "q-1",
+          text: "Next FIFO",
+          configOverrides: { model: "gpt-5.4" },
+          restoreConfigAfterTurn: { mode: "default" },
+        },
+      ],
+      steerPhase: "awaiting_tool_boundary",
+      steerBuffer: [{ id: "st-1", text: "Pivot now" }],
+      backgroundTasks: [
+        {
+          id: "bg-1",
+          kind: "cron",
+          title: "CronCreate",
+          status: "running",
+          toolCallId: "tc-bg-1",
+        },
+      ],
+    });
+
+    expect(snapped.queuedPrompts[0]?.configOverrides).toEqual({ model: "gpt-5.4" });
+    expect(snapped.queuedPrompts[0]?.restoreConfigAfterTurn).toEqual({ mode: "default" });
+    expect(snapped.steerPhase).toBe("awaiting_tool_boundary");
+    expect(snapped.steerBuffer[0]?.text).toBe("Pivot now");
+    expect(snapped.backgroundTasks).toHaveLength(1);
+
+    const updated = applySessionDelta(snapped, {
+      sessionId: "sess-adr2",
+      seq: 6,
+      ops: [
+        {
+          op: "steer_state_update",
+          phase: "cancelling",
+          bufferedPrompts: [{ id: "st-1", text: "Pivot now" }],
+        },
+        {
+          op: "background_tasks_replace",
+          tasks: [
+            {
+              id: "bg-1",
+              kind: "cron",
+              title: "CronCreate",
+              status: "completed",
+              toolCallId: "tc-bg-1",
+            },
+          ],
+        },
+      ],
+    });
+    expect(updated.steerPhase).toBe("cancelling");
+    expect(updated.backgroundTasks[0]?.status).toBe("completed");
+  });
 });

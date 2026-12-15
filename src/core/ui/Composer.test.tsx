@@ -284,10 +284,11 @@ describe("Composer ! / @ / / capabilities", () => {
     expect(screen.queryByRole("dialog", { name: "展开专注模式" })).toBeNull();
   });
 
-  it("supports enqueue (Enter), steer (Ctrl+Enter / button), stop, and queue controls while a remote turn is busy", () => {
+  it("supports strict-FIFO enqueue, steer buffer force-interrupt, background tasks, stop, and queue controls while busy", () => {
     const onSubmit = vi.fn<(payload?: ComposerSubmitPayload) => void>();
     const onStop = vi.fn();
     const onControlQueue = vi.fn();
+    const onForceInterruptSteer = vi.fn();
 
     const { container } = render(
       <ControlledComposer
@@ -309,10 +310,26 @@ describe("Composer ! / @ / / capabilities", () => {
           agentId: "agy",
           allowBusyDispatch: true,
           queuedPrompts: [
-            { id: "q_1", text: "重新请求一次审批" },
+            {
+              id: "q_1",
+              text: "重新请求一次审批",
+              configOverrides: { model: "gemini-4-carbon" },
+              attachments: [{ kind: "file", displayName: "hub.rs" }],
+            },
             { id: "q_2", text: "顺便看下日志" },
           ],
           isQueuePaused: false,
+          steerPhase: "awaiting_tool_boundary",
+          steerBuffer: [{ id: "st_1", text: "等工具完立刻改方案" }],
+          backgroundTasks: [
+            {
+              id: "bg_1",
+              kind: "timer",
+              title: "schedule",
+              status: "running",
+            },
+          ],
+          onForceInterruptSteer,
           onControlQueue,
         }}
       />,
@@ -321,15 +338,25 @@ describe("Composer ! / @ / / capabilities", () => {
     const textarea = container.querySelector("textarea")!;
     expect(textarea).not.toBeDisabled();
 
-    // Queue strip renders both queued items and forwards pause / promote / remove / clear
+    // Background tasks strip and steer buffer strip render with force-interrupt escalation
+    expect(screen.getByTestId("background-tasks-strip")).toBeInTheDocument();
+    expect(screen.getByTestId("steer-buffer-strip")).toBeInTheDocument();
+    expect(screen.getByText("当前步骤完成后发送")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "立即发送" }));
+    expect(onForceInterruptSteer).toHaveBeenCalledTimes(1);
+
+    // Empty draft + Ctrl+Enter while awaiting_tool_boundary escalates force interrupt
+    fireEvent.keyDown(textarea, { key: "Enter", ctrlKey: true });
+    expect(onForceInterruptSteer).toHaveBeenCalledTimes(2);
+
+    // Queue strip is strict FIFO (no promote button), shows model override pill, and forwards pause/remove/clear
     expect(screen.getByText("队列中 (2)")).toBeInTheDocument();
     expect(screen.getByText("重新请求一次审批")).toBeInTheDocument();
+    expect(screen.getByText("gemini-4-carbon")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "立即插队发送" })).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "暂停" }));
     expect(onControlQueue).toHaveBeenCalledWith("pause");
-
-    fireEvent.click(screen.getAllByRole("button", { name: "立即插队发送" })[0]);
-    expect(onControlQueue).toHaveBeenCalledWith("promote", { itemId: "q_1" });
 
     fireEvent.click(screen.getAllByRole("button", { name: "移出队列" })[1]);
     expect(onControlQueue).toHaveBeenCalledWith("remove", { itemId: "q_2" });
@@ -357,6 +384,7 @@ describe("Composer ! / @ / / capabilities", () => {
       expect.objectContaining({
         text: "先停一下改方向",
         dispatchMode: "steer",
+        forceInterrupt: true,
       }),
     );
 
@@ -366,6 +394,7 @@ describe("Composer ! / @ / / capabilities", () => {
       expect.objectContaining({
         text: "点按钮插话",
         dispatchMode: "steer",
+        forceInterrupt: true,
       }),
     );
   });

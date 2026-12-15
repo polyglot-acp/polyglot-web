@@ -447,6 +447,9 @@ export function buildDemoRemoteSessionState(
       queuedPrompts: [],
       isQueuePaused: false,
       queuePauseReason: null,
+      steerPhase: "idle",
+      steerBuffer: [],
+      backgroundTasks: [],
       plan: [],
       loading: false,
     };
@@ -545,6 +548,9 @@ export function buildDemoRemoteSessionState(
     queuedPrompts: [],
     isQueuePaused: false,
     queuePauseReason: null,
+    steerPhase: "idle",
+    steerBuffer: [],
+    backgroundTasks: [],
     plan: [
       { content: "Verify WS ticket auth tests", status: "completed" },
       { content: "Review working tree diff", status: "in_progress" },

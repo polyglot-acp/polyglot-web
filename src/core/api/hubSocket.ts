@@ -82,6 +82,9 @@ export interface SendRemotePromptInput {
   attachments?: ComposerAttachment[];
   workflowModeName?: string;
   dispatchMode?: PromptDispatchMode;
+  configOverrides?: Record<string, string>;
+  restoreConfigAfterTurn?: Record<string, string>;
+  forceInterrupt?: boolean;
   clientMessageId?: string;
   senderDeviceName?: string;
 }
@@ -92,8 +95,6 @@ export interface ControlPromptQueueInput {
   action: PromptQueueControlAction;
   itemId?: string;
   text?: string;
-  oldIndex?: number;
-  newIndex?: number;
   pauseReason?: string;
 }
 
@@ -474,6 +475,18 @@ export class HubSocket {
     if (input.dispatchMode && input.dispatchMode !== "normal") {
       payload.dispatchMode = input.dispatchMode;
     }
+    if (input.configOverrides && Object.keys(input.configOverrides).length > 0) {
+      payload.configOverrides = input.configOverrides;
+    }
+    if (
+      input.restoreConfigAfterTurn &&
+      Object.keys(input.restoreConfigAfterTurn).length > 0
+    ) {
+      payload.restoreConfigAfterTurn = input.restoreConfigAfterTurn;
+    }
+    if (input.forceInterrupt) {
+      payload.forceInterrupt = true;
+    }
     if (input.senderDeviceName) {
       payload.senderDeviceName = input.senderDeviceName;
     }
@@ -489,8 +502,6 @@ export class HubSocket {
     };
     if (input.itemId) payload.itemId = input.itemId;
     if (input.text !== undefined) payload.text = input.text;
-    if (typeof input.oldIndex === "number") payload.oldIndex = input.oldIndex;
-    if (typeof input.newIndex === "number") payload.newIndex = input.newIndex;
     if (input.pauseReason !== undefined) payload.pauseReason = input.pauseReason;
     await this.sendRpc("prompt.queue.control", payload, input.nodeId);
   }
