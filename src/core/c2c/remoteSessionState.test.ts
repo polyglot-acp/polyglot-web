@@ -8,11 +8,13 @@ import {
   applySessionSnapshot,
   backfillNodeAgentCapabilities,
   createInitialRemoteSessionState,
+  hasDeltaSeqGap,
   hydrateNodesWithAgentCache,
   mergeNodeInventoryIntoSessionState,
   projectAgentConfigOptions,
   resolveRemoteConfigSlots,
   saveCachedNodeAgents,
+  shouldResyncFromInventory,
 } from "./remoteSessionState";
 
 describe("remoteSessionState capability caching and pagination preservation", () => {
@@ -267,5 +269,77 @@ describe("remoteSessionState capability caching and pagination preservation", ()
     expect(afterQueueDelta.queuedPrompts.map((q) => q.id)).toEqual(["q1", "q2"]);
     expect(afterQueueDelta.isQueuePaused).toBe(false);
     expect(afterQueueDelta.header.queuedPromptCount).toBe(2);
+  });
+
+  it("detects stale inventory entry counts, settled-while-streaming turns, and delta seq gaps", () => {
+    const snapped = applySessionSnapshot(undefined, "node-1", {
+      header: { id: "sess-1", nodeId: "node-1", status: "running" },
+      seq: 10,
+      totalEntryCount: 140,
+      entries: [
+        {
+          type: "thought",
+          id: "th-140",
+          text: "Checking...",
+          startedAt: "2026-12-15T05:38:10Z",
+        },
+      ],
+    });
+
+    // Appending a new entry advances totalEntryCount alongside entries.
+    const appended = applySessionDelta(snapped, {
+      nodeId: "node-1",
+      sessionId: "sess-1",
+      seq: 11,
+      ops: [
+        {
+          op: "entry_append",
+          entry: {
+            type: "tool_call",
+            id: "tc-141",
+            toolCallId: "tc-141",
+            title: "Read file",
+            status: "completed",
+          },
+        },
+      ],
+    });
+    expect(appended.totalEntryCount).toBe(141);
+
+    // Same count + still running -> no resync needed.
+    expect(
+      shouldResyncFromInventory(appended, {
+        id: "sess-1",
+        nodeId: "node-1",
+        status: "running",
+        entryCount: 141,
+      }),
+    ).toBe(false);
+
+    // Remote entryCount jumped ahead -> resync required.
+    expect(
+      shouldResyncFromInventory(appended, {
+        id: "sess-1",
+        nodeId: "node-1",
+        status: "running",
+        entryCount: 147,
+      }),
+    ).toBe(true);
+
+    // Turn settled to idle while local thought is still open (missed turn-end deltas) -> resync required.
+    expect(
+      shouldResyncFromInventory(appended, {
+        id: "sess-1",
+        nodeId: "node-1",
+        status: "idle",
+        entryCount: 141,
+      }),
+    ).toBe(true);
+
+    // Delta seq gap detection.
+    expect(hasDeltaSeqGap(11, 12)).toBe(false);
+    expect(hasDeltaSeqGap(11, 11)).toBe(false);
+    expect(hasDeltaSeqGap(0, 5)).toBe(false);
+    expect(hasDeltaSeqGap(11, 14)).toBe(true);
   });
 });

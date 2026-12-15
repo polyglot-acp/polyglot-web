@@ -43,6 +43,7 @@ import {
   buildPreviewImageSrc,
   createInitialRemoteSessionState,
   extractHeaderConfigSummary,
+  hasDeltaSeqGap,
   hydrateNodesWithAgentCache,
   isPreviewableImageFile,
   mergeNodeInventoryIntoSessionState,
@@ -50,6 +51,7 @@ import {
   normalizeConfigOptions,
   prependRemoteEntriesPage,
   projectAgentConfigOptions,
+  shouldResyncFromInventory,
   remoteSessionKey,
   saveCachedNodeAgents,
   upsertNodeSessionHeader,
@@ -134,6 +136,7 @@ export function useC2CRemote({
   const assetInflightRef = useRef<Map<string, Promise<InlineImageResult | null>>>(new Map());
   const skillsCacheRef = useRef<Map<string, NodeSkillsListResult>>(new Map());
   const hubSocketRef = useRef<HubSocket | null>(null);
+  const resyncCooldownRef = useRef<Record<string, number>>({});
   const activeRemoteRefCurrent = useRef<RemoteSessionRef | null>(null);
   const remoteSessionsRef = useRef<Record<string, RemoteSessionState>>({});
   const nodesRef = useRef<HubNodeInfo[]>([]);
@@ -175,6 +178,15 @@ export function useC2CRemote({
       setWsStatus("disconnected");
       return;
     }
+
+    const requestSessionResync = (nodeId: string, sessionId: string) => {
+      const key = remoteSessionKey(nodeId, sessionId);
+      const now = Date.now();
+      const last = resyncCooldownRef.current[key] ?? 0;
+      if (now - last < 1500) return;
+      resyncCooldownRef.current[key] = now;
+      socket.subscribeSession(nodeId, sessionId, 0, DEFAULT_REMOTE_TAIL_LIMIT);
+    };
 
     const socket = new HubSocket(client, {
       onStatusChange: (status) => {
@@ -226,7 +238,17 @@ export function useC2CRemote({
         }
       },
       onNodePresence: (incomingNodes) => {
+        const active = activeRemoteRefCurrent.current;
+        const wasOffline = active
+          ? !(nodesRef.current.find((n) => n.nodeId === active.nodeId)?.online ?? false)
+          : false;
+        const isNowOnline = active
+          ? Boolean(incomingNodes.find((n) => n.nodeId === active.nodeId)?.online)
+          : false;
         setNodes((prev) => hydrateNodesWithAgentCache(mergeNodePresence(prev, incomingNodes)));
+        if (active && wasOffline && isNowOnline) {
+          requestSessionResync(active.nodeId, active.sessionId);
+        }
       },
       onNodeInventory: (inventory) => {
         if (inventory.nodeId && Array.isArray(inventory.agents) && inventory.agents.length > 0) {
@@ -240,6 +262,16 @@ export function useC2CRemote({
         }
         setNodes((prev) => applyNodeInventory(prev, inventory));
         if (inventory.nodeId && Array.isArray(inventory.sessions) && inventory.sessions.length > 0) {
+          const active = activeRemoteRefCurrent.current;
+          let shouldResyncActive = false;
+          if (active && active.nodeId === inventory.nodeId) {
+            const activeSess = inventory.sessions.find((s) => s.id === active.sessionId);
+            const activeCached =
+              remoteSessionsRef.current[remoteSessionKey(inventory.nodeId, active.sessionId)];
+            if (activeSess && activeCached && shouldResyncFromInventory(activeCached, activeSess)) {
+              shouldResyncActive = true;
+            }
+          }
           setRemoteSessionsByKey((prev) => {
             let mutated = false;
             const next: Record<string, RemoteSessionState> = { ...prev };
@@ -253,6 +285,9 @@ export function useC2CRemote({
             }
             return mutated ? next : prev;
           });
+          if (shouldResyncActive && active) {
+            requestSessionResync(active.nodeId, active.sessionId);
+          }
         }
       },
       onSessionSnapshot: (nodeId, snapshot) => {
@@ -311,6 +346,7 @@ export function useC2CRemote({
         const currentState =
           remoteSessionsRef.current[key] ??
           createInitialRemoteSessionState(nodeId, delta.sessionId);
+        const seqGap = hasDeltaSeqGap(currentState.seq, delta.seq);
         const nextState = applySessionDelta(currentState, delta);
 
         setRemoteSessionsByKey((prev) => {
@@ -321,6 +357,9 @@ export function useC2CRemote({
             [key]: applySessionDelta(base, delta),
           };
         });
+        if (seqGap) {
+          requestSessionResync(nodeId, delta.sessionId);
+        }
 
         // Sync every header-affecting change across the entire coalesced delta
         // batch (title_update, first user_prompt displayTitle, status_update,

@@ -799,7 +799,7 @@ export function Composer({
     for (const item of Array.from(items)) {
       if (item.kind === "file" && item.type.startsWith("image/")) {
         const file = item.getAsFile();
-        if (!file || file.size > 512 * 1024) continue;
+        if (!file || file.size > 4 * 1024 * 1024) continue;
         e.preventDefault();
         const reader = new FileReader();
         reader.onload = () => {

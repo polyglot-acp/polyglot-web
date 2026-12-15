@@ -754,6 +754,47 @@ function isSettledSessionStatus(status?: string | null): boolean {
   return status === "idle" || status === "error";
 }
 
+function hasOpenStreamingEntries(entries: TranscriptEntry[]): boolean {
+  return entries.some(
+    (entry) =>
+      (entry.type === "assistant_message" && Boolean(entry.isStreaming)) ||
+      (entry.type === "thought" && !entry.completedAt),
+  );
+}
+
+/**
+ * Detects when a `node.inventory` update indicates the cached remote transcript
+ * missed live deltas (either the remote entry count advanced ahead of what we
+ * have received, or the session settled to `idle`/`error` while local entries
+ * are still marked streaming).
+ */
+export function shouldResyncFromInventory(
+  state: RemoteSessionState,
+  incoming: RemoteSessionHeader,
+): boolean {
+  if (state.loading) return false;
+  const knownCount = Math.max(state.totalEntryCount ?? 0, state.entries.length);
+  if (typeof incoming.entryCount === "number" && incoming.entryCount > knownCount) {
+    return true;
+  }
+  if (
+    isSettledSessionStatus(incoming.status) &&
+    state.pendingApprovals.length === 0 &&
+    hasOpenStreamingEntries(state.entries)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Detects a non-contiguous jump in incoming `session.delta` sequence numbers
+ * (e.g. after Hub backpressure dropped an intermediate delta frame).
+ */
+export function hasDeltaSeqGap(currentSeq: number, deltaSeq?: number): boolean {
+  return currentSeq > 0 && typeof deltaSeq === "number" && deltaSeq > currentSeq + 1;
+}
+
 function settleOpenStreamingEntries(entries: TranscriptEntry[]): TranscriptEntry[] {
   let mutated = false;
   let nowIso: string | null = null;
@@ -1091,7 +1132,16 @@ function applySingleDeltaOp(state: RemoteSessionState, op: DeltaOp): RemoteSessi
           ...(op.entry.toModelLabel ? { currentModelLabel: op.entry.toModelLabel } : {}),
         };
       }
-      return { ...state, header: nextHeader, entries: nextEntries };
+      const prevTotal = state.totalEntryCount ?? state.entries.length;
+      return {
+        ...state,
+        header: nextHeader,
+        entries: nextEntries,
+        totalEntryCount:
+          idx < 0
+            ? Math.max(prevTotal + 1, nextEntries.length)
+            : Math.max(prevTotal, nextEntries.length),
+      };
     }
 
     case "entry_update": {
