@@ -124,6 +124,9 @@ export function groupTranscriptBlocks(entries: TranscriptEntry[]): TranscriptBlo
 
   for (let i = 0; i < entries.length; i += 1) {
     const entry = entries[i];
+    if (entry.detached || entry.branchId) {
+      continue;
+    }
     if (entry.type === "thought" || entry.type === "tool_call") {
       if (!currentTrace) {
         currentTrace = {

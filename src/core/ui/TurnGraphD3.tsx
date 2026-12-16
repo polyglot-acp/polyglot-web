@@ -581,20 +581,38 @@ export function TurnGraphD3({
               marginBottom: 6,
             }}
           >
-            {checkedOutEntries.map((e) => (
-              <div
-                key={e.id}
-                style={{
-                  fontSize: 11,
-                  padding: "4px 6px",
-                  borderRadius: 6,
-                  background: "rgba(255,255,255,0.04)",
-                }}
-              >
-                <strong>{e.type === "user_prompt" ? "You" : checkedOutBranch.agentProfileId}:</strong>{" "}
-                {"text" in e ? e.text : e.type}
-              </div>
-            ))}
+            {checkedOutEntries.map((e) =>
+              e.type === "thought" ? (
+                <details
+                  key={e.id}
+                  style={{
+                    fontSize: 11,
+                    padding: "3px 6px",
+                    borderRadius: 6,
+                    background: "rgba(255,255,255,0.03)",
+                    color: "var(--text-muted, #94a3b8)",
+                  }}
+                >
+                  <summary style={{ cursor: "pointer", userSelect: "none" }}>
+                    Thought
+                  </summary>
+                  <div style={{ marginTop: 4, whiteSpace: "pre-wrap" }}>{e.text}</div>
+                </details>
+              ) : (
+                <div
+                  key={e.id}
+                  style={{
+                    fontSize: 11,
+                    padding: "4px 6px",
+                    borderRadius: 6,
+                    background: "rgba(255,255,255,0.04)",
+                  }}
+                >
+                  <strong>{e.type === "user_prompt" ? "You" : checkedOutBranch.agentProfileId}:</strong>{" "}
+                  {"text" in e ? e.text : e.type}
+                </div>
+              ),
+            )}
           </div>
           {onSendBranchPrompt && checkedOutBranch.status !== "detached" && (
             <div style={{ display: "flex", gap: 4 }}>
