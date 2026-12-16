@@ -1,5 +1,7 @@
 import type { SideBranchRecord, TranscriptEntry } from "../api/types";
 
+export type TurnGraphFilter = "all" | "active" | "landed" | "pinned";
+
 export interface TurnGraphNode {
   id: string;
   row: number;
@@ -13,6 +15,9 @@ export interface TurnGraphNode {
   entryId?: string;
   anchorEntryId?: string;
   summaryEntryId?: string | null;
+  pinned?: boolean;
+  tags?: string[];
+  turnCount?: number;
   detached: boolean;
 }
 
@@ -46,6 +51,27 @@ function summarizeEntry(entry: TranscriptEntry): string {
   }
 }
 
+function matchesBranchFilter(
+  branch: SideBranchRecord,
+  preview: string,
+  filter: TurnGraphFilter,
+  queryLower: string,
+): boolean {
+  if (filter === "active" && branch.status !== "active") return false;
+  if (filter === "landed" && branch.status !== "landed") return false;
+  if (filter === "pinned" && !branch.pinned) return false;
+  if (!queryLower) return true;
+  const hay = [
+    branch.title ?? "",
+    branch.agentProfileId,
+    ...(branch.tags ?? []),
+    preview,
+  ]
+    .join(" ")
+    .toLowerCase();
+  return hay.includes(queryLower);
+}
+
 /**
  * Shared deterministic Git-rail layout for ADR 0007 Turn Graph (Web D3 & Flutter):
  * - Lane 0 is always the canonical linear `main` spine.
@@ -56,9 +82,15 @@ function summarizeEntry(entry: TranscriptEntry): string {
 export function computeTurnGraphLayout(
   entries: TranscriptEntry[],
   sideBranches: SideBranchRecord[],
-  options: { showDetached?: boolean } = {},
+  options: {
+    showDetached?: boolean;
+    filter?: TurnGraphFilter;
+    query?: string;
+  } = {},
 ): TurnGraphLayout {
   const showDetached = options.showDetached ?? false;
+  const filter = options.filter ?? "all";
+  const queryLower = (options.query ?? "").trim().toLowerCase();
   const nodes: TurnGraphNode[] = [];
   const edges: TurnGraphEdge[] = [];
 
@@ -69,29 +101,47 @@ export function computeTurnGraphLayout(
       (e.type === "user_prompt" || e.type === "assistant_message"),
   );
 
+  const branchPreviewById = new Map<string, string>();
+  const branchTurnCountById = new Map<string, number>();
+  for (const entry of entries) {
+    if (!entry.branchId) continue;
+    if (!showDetached && entry.detached) continue;
+    if (entry.type === "assistant_message") {
+      branchTurnCountById.set(
+        entry.branchId,
+        (branchTurnCountById.get(entry.branchId) ?? 0) + 1,
+      );
+      if (entry.text.trim()) {
+        branchPreviewById.set(entry.branchId, summarizeEntry(entry));
+      }
+    }
+  }
+
   const branchesByAnchor = new Map<string, SideBranchRecord[]>();
   for (const branch of sideBranches) {
     if (!showDetached && branch.status === "detached") continue;
+    const preview = branchPreviewById.get(branch.branchId) ?? "";
+    if (!matchesBranchFilter(branch, preview, filter, queryLower)) continue;
     const list = branchesByAnchor.get(branch.anchorEntryId) ?? [];
     list.push(branch);
     branchesByAnchor.set(branch.anchorEntryId, list);
   }
 
-  const branchPreviewById = new Map<string, string>();
-  for (const entry of entries) {
-    if (!entry.branchId) continue;
-    if (!showDetached && entry.detached) continue;
-    if (entry.type === "assistant_message" && entry.text.trim()) {
-      branchPreviewById.set(entry.branchId, summarizeEntry(entry));
-    }
-  }
-
-  const entryRowById = new Map<string, number>();
   const branchNodeById = new Map<string, TurnGraphNode>();
   let maxLane = 0;
   let prevMainRow: number | null = null;
 
   for (const entry of mainlineEntries) {
+    const attached = branchesByAnchor.get(entry.id) ?? [];
+    const entryPreview = summarizeEntry(entry);
+    if (
+      queryLower &&
+      attached.length === 0 &&
+      !entryPreview.toLowerCase().includes(queryLower)
+    ) {
+      continue;
+    }
+
     const row = nodes.length;
     const isLanded =
       entry.type === "assistant_message" && Boolean(entry.summaryOfBranchId);
@@ -113,7 +163,7 @@ export function computeTurnGraphLayout(
               ? `Landed · ${entry.agentId ?? "agent"}`
               : entry.agentId ?? "Assistant"
             : "Assistant",
-      preview: summarizeEntry(entry),
+      preview: entryPreview,
       agentId: entry.type === "assistant_message" ? entry.agentId : undefined,
       branchId:
         entry.type === "assistant_message" ? entry.summaryOfBranchId : undefined,
@@ -121,7 +171,6 @@ export function computeTurnGraphLayout(
       detached: Boolean(entry.detached),
     };
     nodes.push(node);
-    entryRowById.set(entry.id, row);
 
     if (prevMainRow !== null) {
       edges.push({
@@ -135,7 +184,6 @@ export function computeTurnGraphLayout(
     }
     prevMainRow = row;
 
-    // Emit squash-return edge if this mainline node landed a previously rendered side branch.
     if (isLanded && entry.type === "assistant_message" && entry.summaryOfBranchId) {
       const src = branchNodeById.get(entry.summaryOfBranchId);
       if (src) {
@@ -150,7 +198,6 @@ export function computeTurnGraphLayout(
       }
     }
 
-    const attached = branchesByAnchor.get(entry.id) ?? [];
     attached.forEach((branch, idx) => {
       const lane = idx + 1;
       if (lane > maxLane) maxLane = lane;
@@ -169,6 +216,9 @@ export function computeTurnGraphLayout(
         status: branch.status,
         anchorEntryId: branch.anchorEntryId,
         summaryEntryId: branch.summaryEntryId,
+        pinned: Boolean(branch.pinned),
+        tags: branch.tags ?? [],
+        turnCount: branchTurnCountById.get(branch.branchId) ?? 0,
         detached: branch.status === "detached",
       };
       nodes.push(bNode);
