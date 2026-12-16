@@ -6,6 +6,7 @@ import "./styles/tokens.css";
 import "./styles/tailwind.css";
 import "./styles/app.css";
 import "./styles/transcript.css";
+import "./styles/turn-graph.css";
 import { App } from "./App";
 import { ErrorBoundary } from "./core/ui/ErrorBoundary";
 

@@ -3,9 +3,28 @@ import { remoteSessionKey } from "../c2c/remoteSessionState";
 import type {
   ApprovalOutcome,
   ApprovalResolvedPayload,
+  BranchBroadcastRequest,
+  BranchBroadcastResult,
+  BranchCancelRequest,
+  BranchDisposeRequest,
+  BranchDisposedPayload,
+  BranchForkRequest,
+  BranchLandBatchRequest,
+  BranchLandBatchResult,
+  BranchLandRequest,
+  BranchLandResult,
+  BranchPeekRequest,
+  BranchPeekResult,
+  BranchPruneRequest,
+  BranchRestoreRequest,
+  BranchSendRequest,
+  BranchUpdateRequest,
   ComposerAttachment,
   HubEnvelope,
   HubNodeInfo,
+  MainlineResetRequest,
+  MainlineResetResult,
+  MainlineUndoResetRequest,
   NodeFileTransferCommitResult,
   NodeFileTransferInitResult,
   NodeFileTransferResultFile,
@@ -48,6 +67,7 @@ export interface HubSocketCallbacks {
   onSessionDelta?: (nodeId: string, delta: SessionDeltaPayload) => void;
   onApprovalRequested?: (approval: RemoteApprovalRequest) => void;
   onApprovalResolved?: (resolved: ApprovalResolvedPayload) => void;
+  onBranchDisposed?: (nodeId: string, disposed: BranchDisposedPayload) => void;
   onError?: (code: string, message: string) => void;
   onAuthError?: (message: string) => void;
 }
@@ -304,6 +324,7 @@ export class HubSocket {
     type: string,
     payload: Record<string, unknown>,
     nodeId?: string,
+    timeoutMs?: number,
   ): Promise<T> {
     let correlationId: string;
     try {
@@ -316,7 +337,7 @@ export class HubSocket {
       const timer = setTimeout(() => {
         this.pendingRpcs.delete(correlationId);
         reject(new Error(`Timed out waiting for ${type} response`));
-      }, this.rpcTimeoutMs);
+      }, timeoutMs ?? this.rpcTimeoutMs);
 
       this.pendingRpcs.set(correlationId, {
         resolve: (res) => resolve(res as T),
@@ -755,6 +776,308 @@ export class HubSocket {
     await this.sendRpc("node.file.transfer.abort", payload, input.nodeId);
   }
 
+  // ============================================================================
+  // ADR 0007 — Side Branches & Mainline Epoch RPCs
+  // ============================================================================
+
+  async broadcastBranches(
+    input: BranchBroadcastRequest & { nodeId: string },
+  ): Promise<BranchBroadcastResult> {
+    const payload: Record<string, unknown> = {
+      nodeId: input.nodeId,
+      sessionId: input.sessionId,
+      prompt: input.prompt,
+      targets: input.targets,
+    };
+    if (input.anchorEntryId) payload.anchorEntryId = input.anchorEntryId;
+    if (typeof input.autoLand === "boolean") payload.autoLand = input.autoLand;
+    if (input.returnPolicy) payload.returnPolicy = input.returnPolicy;
+    if (typeof input.maxRounds === "number") payload.maxRounds = input.maxRounds;
+    if (typeof input.fanoutDepth === "number") payload.fanoutDepth = input.fanoutDepth;
+    if (input.blocks?.length) payload.blocks = input.blocks;
+    if (input.attachments?.length) payload.attachments = input.attachments;
+
+    const res = await this.sendRpc<Partial<BranchBroadcastResult>>(
+      "session.branch.broadcast",
+      payload,
+      input.nodeId,
+      30_000,
+    );
+    return {
+      sessionId: res.sessionId ?? input.sessionId,
+      anchorEntryId: res.anchorEntryId ?? input.anchorEntryId ?? "",
+      mainlineEpoch: typeof res.mainlineEpoch === "number" ? res.mainlineEpoch : 0,
+      branches: Array.isArray(res.branches) ? res.branches : [],
+    };
+  }
+
+  async forkBranch(
+    input: BranchForkRequest & { nodeId: string },
+  ): Promise<BranchBroadcastResult | Record<string, unknown>> {
+    const payload: Record<string, unknown> = {
+      nodeId: input.nodeId,
+      sessionId: input.sessionId,
+      anchorEntryId: input.anchorEntryId,
+      agentProfileId: input.agentProfileId,
+    };
+    if (input.prompt !== undefined && input.prompt !== null) payload.prompt = input.prompt;
+    if (input.title !== undefined && input.title !== null) payload.title = input.title;
+    if (input.worktreePath !== undefined && input.worktreePath !== null) {
+      payload.worktreePath = input.worktreePath;
+    }
+    if (typeof input.bypassPermissions === "boolean") {
+      payload.bypassPermissions = input.bypassPermissions;
+    }
+    if (typeof input.autoLand === "boolean") payload.autoLand = input.autoLand;
+    if (input.returnPolicy) payload.returnPolicy = input.returnPolicy;
+    if (input.configOverrides && Object.keys(input.configOverrides).length > 0) {
+      payload.configOverrides = input.configOverrides;
+    }
+    if (input.systemPrompt) payload.systemPrompt = input.systemPrompt;
+
+    return this.sendRpc<Record<string, unknown>>(
+      "session.branch.fork",
+      payload,
+      input.nodeId,
+      20_000,
+    ) as Promise<BranchBroadcastResult | Record<string, unknown>>;
+  }
+
+  async sendBranchPrompt(input: BranchSendRequest & { nodeId: string }): Promise<void> {
+    const payload: Record<string, unknown> = {
+      nodeId: input.nodeId,
+      sessionId: input.sessionId,
+      branchId: input.branchId,
+      prompt: input.prompt,
+    };
+    if (input.blocks?.length) payload.blocks = input.blocks;
+    if (input.attachments?.length) payload.attachments = input.attachments;
+    await this.sendRpc("session.branch.send", payload, input.nodeId, 20_000);
+  }
+
+  async landBranch(
+    input: BranchLandRequest & { nodeId: string },
+  ): Promise<BranchLandResult> {
+    const payload: Record<string, unknown> = {
+      nodeId: input.nodeId,
+      sessionId: input.sessionId,
+      branchId: input.branchId,
+      switchAdopted: Boolean(input.switchAdopted),
+    };
+    if (input.summaryText !== undefined && input.summaryText !== null) {
+      payload.summaryText = input.summaryText;
+    }
+    if (typeof input.directInsertMaxChars === "number") {
+      payload.directInsertMaxChars = input.directInsertMaxChars;
+    }
+    if (typeof input.disposeUpstream === "boolean") {
+      payload.disposeUpstream = input.disposeUpstream;
+    }
+    if (input.landedBy) payload.landedBy = input.landedBy;
+
+    const res = await this.sendRpc<Partial<BranchLandResult>>(
+      "session.branch.land",
+      payload,
+      input.nodeId,
+      30_000,
+    );
+    return {
+      sessionId: res.sessionId ?? input.sessionId,
+      branchId: res.branchId ?? input.branchId,
+      summaryEntryId: res.summaryEntryId ?? "",
+      directInserted: Boolean(res.directInserted),
+      disposedUpstream: Boolean(res.disposedUpstream),
+      ...(typeof res.disposalDeferred === "boolean"
+        ? { disposalDeferred: res.disposalDeferred }
+        : {}),
+      ...(typeof res.mainlineEpoch === "number"
+        ? { mainlineEpoch: res.mainlineEpoch }
+        : {}),
+      ...(typeof res.replacedExisting === "boolean"
+        ? { replacedExisting: res.replacedExisting }
+        : {}),
+    };
+  }
+
+  async landBranchesBatch(
+    input: BranchLandBatchRequest & { nodeId: string },
+  ): Promise<BranchLandBatchResult> {
+    const payload: Record<string, unknown> = {
+      nodeId: input.nodeId,
+      sessionId: input.sessionId,
+      branchIds: input.branchIds,
+      switchAdopted: Boolean(input.switchAdopted),
+    };
+    if (input.summaryTexts && Object.keys(input.summaryTexts).length > 0) {
+      payload.summaryTexts = input.summaryTexts;
+    }
+    if (typeof input.directInsertMaxChars === "number") {
+      payload.directInsertMaxChars = input.directInsertMaxChars;
+    }
+    if (typeof input.disposeUpstream === "boolean") {
+      payload.disposeUpstream = input.disposeUpstream;
+    }
+    if (input.landedBy) payload.landedBy = input.landedBy;
+
+    const res = await this.sendRpc<Partial<BranchLandBatchResult>>(
+      "session.branch.land_batch",
+      payload,
+      input.nodeId,
+      30_000,
+    );
+    return {
+      sessionId: res.sessionId ?? input.sessionId,
+      ...(typeof res.mainlineEpoch === "number"
+        ? { mainlineEpoch: res.mainlineEpoch }
+        : {}),
+      items: Array.isArray(res.items) ? res.items : [],
+    };
+  }
+
+  async cancelBranch(input: BranchCancelRequest & { nodeId: string }): Promise<void> {
+    await this.sendRpc(
+      "session.branch.cancel",
+      {
+        nodeId: input.nodeId,
+        sessionId: input.sessionId,
+        branchId: input.branchId,
+      },
+      input.nodeId,
+    );
+  }
+
+  async pruneBranch(input: BranchPruneRequest & { nodeId: string }): Promise<void> {
+    const payload: Record<string, unknown> = {
+      nodeId: input.nodeId,
+      sessionId: input.sessionId,
+      branchId: input.branchId,
+    };
+    if (input.reason) payload.reason = input.reason;
+    await this.sendRpc("session.branch.prune", payload, input.nodeId);
+  }
+
+  async restoreBranch(input: BranchRestoreRequest & { nodeId: string }): Promise<void> {
+    await this.sendRpc(
+      "session.branch.restore",
+      {
+        nodeId: input.nodeId,
+        sessionId: input.sessionId,
+        branchId: input.branchId,
+      },
+      input.nodeId,
+    );
+  }
+
+  async updateBranch(input: BranchUpdateRequest & { nodeId: string }): Promise<void> {
+    const payload: Record<string, unknown> = {
+      nodeId: input.nodeId,
+      sessionId: input.sessionId,
+      branchId: input.branchId,
+    };
+    if (input.title !== undefined) payload.title = input.title;
+    if (input.pinned !== undefined) payload.pinned = input.pinned;
+    if (input.tags !== undefined) payload.tags = input.tags;
+    await this.sendRpc("session.branch.update", payload, input.nodeId);
+  }
+
+  async peekBranch(
+    input: BranchPeekRequest & { nodeId: string },
+  ): Promise<BranchPeekResult> {
+    const payload: Record<string, unknown> = {
+      nodeId: input.nodeId,
+      sessionId: input.sessionId,
+    };
+    if (input.branchId) payload.branchId = input.branchId;
+    if (typeof input.includeSiblingSummaries === "boolean") {
+      payload.includeSiblingSummaries = input.includeSiblingSummaries;
+    }
+    if (input.sinceEntryId) payload.sinceEntryId = input.sinceEntryId;
+    if (typeof input.maxEntries === "number") payload.maxEntries = input.maxEntries;
+
+    const res = await this.sendRpc<Partial<BranchPeekResult>>(
+      "session.branch.peek",
+      payload,
+      input.nodeId,
+    );
+    return {
+      sessionId: res.sessionId ?? input.sessionId,
+      mainlineEpoch: typeof res.mainlineEpoch === "number" ? res.mainlineEpoch : 0,
+      mainlineDelta: Array.isArray(res.mainlineDelta) ? res.mainlineDelta : [],
+      siblingSummaries: Array.isArray(res.siblingSummaries) ? res.siblingSummaries : [],
+    };
+  }
+
+  async disposeBranch(
+    input: BranchDisposeRequest & { nodeId: string },
+  ): Promise<BranchDisposedPayload> {
+    const payload: Record<string, unknown> = {
+      nodeId: input.nodeId,
+      sessionId: input.sessionId,
+      branchId: input.branchId,
+    };
+    if (input.agentProfileId) payload.agentProfileId = input.agentProfileId;
+    if (input.reason) payload.reason = input.reason;
+
+    const res = await this.sendRpc<Partial<BranchDisposedPayload>>(
+      "session.branch.dispose",
+      payload,
+      input.nodeId,
+    );
+    return {
+      nodeId: input.nodeId,
+      sessionId: res.sessionId ?? input.sessionId,
+      branchId: res.branchId ?? input.branchId,
+      agentProfileId: res.agentProfileId ?? input.agentProfileId,
+      acpSessionId: res.acpSessionId ?? null,
+      reason: res.reason ?? input.reason,
+      closedUpstream: res.closedUpstream,
+      deleteOutcome: res.deleteOutcome ?? null,
+    };
+  }
+
+  async resetMainline(
+    input: MainlineResetRequest & { nodeId: string },
+  ): Promise<MainlineResetResult> {
+    const payload: Record<string, unknown> = {
+      nodeId: input.nodeId,
+      sessionId: input.sessionId,
+      anchorEntryId: input.anchorEntryId,
+    };
+    if (input.reason) payload.reason = input.reason;
+
+    const res = await this.sendRpc<Partial<MainlineResetResult>>(
+      "session.mainline.reset",
+      payload,
+      input.nodeId,
+      20_000,
+    );
+    return {
+      sessionId: res.sessionId ?? input.sessionId,
+      anchorEntryId: res.anchorEntryId ?? input.anchorEntryId,
+      previousEpoch: typeof res.previousEpoch === "number" ? res.previousEpoch : 0,
+      mainlineEpoch: typeof res.mainlineEpoch === "number" ? res.mainlineEpoch : 0,
+      detachedEntryIds: Array.isArray(res.detachedEntryIds) ? res.detachedEntryIds : [],
+      detachedBranchIds: Array.isArray(res.detachedBranchIds) ? res.detachedBranchIds : [],
+      invalidatedHandleKeys: Array.isArray(res.invalidatedHandleKeys)
+        ? res.invalidatedHandleKeys
+        : [],
+    };
+  }
+
+  async undoMainlineReset(
+    input: MainlineUndoResetRequest & { nodeId: string },
+  ): Promise<void> {
+    await this.sendRpc(
+      "session.mainline.undo_reset",
+      {
+        nodeId: input.nodeId,
+        sessionId: input.sessionId,
+      },
+      input.nodeId,
+      20_000,
+    );
+  }
+
   private sendSubscribeFrame(
     nodeId: string,
     sessionId: string,
@@ -907,6 +1230,31 @@ export class HubSocket {
       return;
     }
 
+    if (
+      env.correlationId &&
+      (env.type === "session.mainline.reset.result" ||
+        env.type === "session.branch.broadcast.result" ||
+        env.type === "session.branch.land.result" ||
+        env.type === "session.branch.land_batch.result" ||
+        env.type === "session.branch.peek.result" ||
+        env.type === "session.branch.disposed")
+    ) {
+      const pending = this.pendingRpcs.get(env.correlationId);
+      if (pending) {
+        clearTimeout(pending.timer);
+        this.pendingRpcs.delete(env.correlationId);
+        pending.resolve(payload);
+      }
+      if (env.type === "session.branch.disposed") {
+        const disposed = payload as unknown as BranchDisposedPayload;
+        const nodeId = disposed.nodeId || env.nodeId || "";
+        if (disposed.sessionId && disposed.branchId) {
+          this.callbacks.onBranchDisposed?.(nodeId, { ...disposed, nodeId });
+        }
+      }
+      return;
+    }
+
     if (env.type === "error") {
       const code = typeof payload.code === "string" ? payload.code : "error";
       const message =
@@ -1004,6 +1352,15 @@ export class HubSocket {
             ...resolved,
             nodeId: resolved.nodeId || env.nodeId,
           });
+        }
+        break;
+      }
+
+      case "session.branch.disposed": {
+        const disposed = payload as unknown as BranchDisposedPayload;
+        const nodeId = disposed.nodeId || env.nodeId || "";
+        if (disposed.sessionId && disposed.branchId) {
+          this.callbacks.onBranchDisposed?.(nodeId, { ...disposed, nodeId });
         }
         break;
       }

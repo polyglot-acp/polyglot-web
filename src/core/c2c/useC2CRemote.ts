@@ -5,11 +5,20 @@ import type { PolyglotClient } from "../api/client";
 import { HubSocket, type HubSocketStatus } from "../api/hubSocket";
 import type {
   ApprovalOutcome,
+  BranchBroadcastResult,
+  BranchLandBatchResult,
+  BranchLandResult,
+  BranchLandedBy,
+  BranchPeekResult,
+  BranchReturnPolicy,
+  BranchTargetSpec,
   ComposerAttachment,
   ConnectionConfig,
   HubNodeInfo,
+  MainlineResetResult,
   NodeFileTransferResultFile,
   NodeSkillsListResult,
+  PromptAttachmentSummary,
   PromptDispatchMode,
   PromptQueueControlAction,
   QueuedPromptItem,
@@ -21,6 +30,8 @@ import type {
   ShellCompletionItem,
   ShellCompletionResult,
   ShellHighlightResult,
+  SideBranchRecord,
+  SideBranchSummaryIndex,
 } from "../api/types";
 import {
   buildDemoConfigOptions,
@@ -37,15 +48,19 @@ import {
   BYPASS_PERMISSIONS_MODE_ID,
   applyApprovalRequested,
   applyApprovalResolved,
+  applyBranchDisposed,
   applyNodeInventory,
   applySessionDelta,
   applySessionSnapshot,
   backfillNodeAgentCapabilities,
   buildPreviewImageSrc,
+  countActiveBranches,
   createInitialRemoteSessionState,
   extractHeaderConfigSummary,
+  getStreamingBranchIds,
   hasDeltaSeqGap,
   hydrateNodesWithAgentCache,
+  isActiveMainlineEntry,
   isPlaceholderTitle,
   isPreviewableImageFile,
   mergeNodeInventoryIntoSessionState,
@@ -184,9 +199,20 @@ export function useC2CRemote({
     const st = activeRemoteSession.header.status;
     if (st === "running" || st === "connecting") return true;
     return activeRemoteSession.entries.some(
-      (e) => e.type === "assistant_message" && e.isStreaming,
+      (e) =>
+        isActiveMainlineEntry(e) && e.type === "assistant_message" && Boolean(e.isStreaming),
     );
   }, [activeRemoteSession]);
+
+  const streamingBranchIds = useMemo(() => {
+    if (!activeRemoteSession) return new Set<string>();
+    return getStreamingBranchIds(
+      activeRemoteSession.entries,
+      activeRemoteSession.sideBranches,
+    );
+  }, [activeRemoteSession]);
+
+  const [landingBranchIds, setLandingBranchIds] = useState<Set<string>>(() => new Set());
 
   // Realtime Hub WebSocket lifecycle (presence, inventory, snapshots, deltas, approvals)
   useEffect(() => {
@@ -428,7 +454,9 @@ export function useC2CRemote({
           prevH.currentModelId !== nextH.currentModelId ||
           prevH.currentModelLabel !== nextH.currentModelLabel ||
           prevH.currentThoughtLevelLabel !== nextH.currentThoughtLevelLabel ||
-          prevH.currentModeId !== nextH.currentModeId;
+          prevH.currentModeId !== nextH.currentModeId ||
+          prevH.activeBranchCount !== nextH.activeBranchCount ||
+          prevH.mainlineEpoch !== nextH.mainlineEpoch;
 
         if (headerChanged) {
           setNodes((prev) =>
@@ -450,6 +478,12 @@ export function useC2CRemote({
                 ? { currentThoughtLevelLabel: nextH.currentThoughtLevelLabel }
                 : {}),
               ...(nextH.currentModeId !== undefined ? { currentModeId: nextH.currentModeId } : {}),
+              ...(nextH.activeBranchCount !== undefined
+                ? { activeBranchCount: nextH.activeBranchCount }
+                : {}),
+              ...(nextH.mainlineEpoch !== undefined
+                ? { mainlineEpoch: nextH.mainlineEpoch }
+                : {}),
             }),
           );
         }
@@ -545,6 +579,18 @@ export function useC2CRemote({
             return updatedNodes;
           });
         }
+      },
+      onBranchDisposed: (nodeId, disposed) => {
+        const resolvedNodeId = nodeId || activeRemoteRefCurrent.current?.nodeId || "";
+        if (!resolvedNodeId || !disposed.sessionId) return;
+        const key = remoteSessionKey(resolvedNodeId, disposed.sessionId);
+        setRemoteSessionsByKey((prev) => {
+          const base = prev[key];
+          if (!base) return prev;
+          const next = applyBranchDisposed(base, disposed);
+          if (next === base) return prev;
+          return { ...prev, [key]: next };
+        });
       },
     });
 
@@ -1587,6 +1633,7 @@ export function useC2CRemote({
 
       if (session) {
         for (const entry of session.entries) {
+          if (entry.detached) continue;
           if (entry.type === "tool_call") {
             for (const loc of entry.locations ?? []) {
               const p = loc.path.trim();
@@ -2441,12 +2488,1270 @@ export function useC2CRemote({
     [connection, selectRemoteSession, setNodes],
   );
 
+  // ============================================================================
+  // ADR 0007 — Side Branches & Mainline Epoch C2C Actions (+ Demo Simulation)
+  // ============================================================================
+
+  const updateActiveSessionDemo = useCallback(
+    (
+      updater: (session: RemoteSessionState) => RemoteSessionState,
+    ): RemoteSessionState | null => {
+      const ref = activeRemoteRefCurrent.current;
+      if (!ref) return null;
+      const key = remoteSessionKey(ref.nodeId, ref.sessionId);
+      let updatedSnapshot: RemoteSessionState | null = null;
+      setRemoteSessionsByKey((prev) => {
+        const base = prev[key];
+        if (!base) return prev;
+        const next = updater(base);
+        updatedSnapshot = next;
+        return { ...prev, [key]: next };
+      });
+      if (updatedSnapshot) {
+        const snap = updatedSnapshot as RemoteSessionState;
+        setNodes((prev) =>
+          upsertNodeSessionHeader(prev, ref.nodeId, {
+            id: ref.sessionId,
+            nodeId: ref.nodeId,
+            activeBranchCount: countActiveBranches(snap.sideBranches),
+            mainlineEpoch: snap.mainlineEpoch ?? snap.header.mainlineEpoch ?? 0,
+          }),
+        );
+      }
+      return updatedSnapshot;
+    },
+    [setNodes],
+  );
+
+  const broadcastBranches = useCallback(
+    async (input: {
+      prompt: string;
+      targets: BranchTargetSpec[];
+      anchorEntryId?: string | null;
+      autoLand?: boolean;
+      returnPolicy?: BranchReturnPolicy;
+      maxRounds?: number;
+      attachments?: PromptAttachmentSummary[];
+    }): Promise<BranchBroadcastResult | null> => {
+      const ref = activeRemoteRefCurrent.current;
+      const trimmed = input.prompt.trim();
+      if (!ref || !trimmed || input.targets.length === 0) return null;
+      const cappedTargets = input.targets.slice(0, 4);
+      const returnPolicy: BranchReturnPolicy =
+        input.returnPolicy ?? (input.autoLand ? "direct" : "manual");
+      const autoLand =
+        typeof input.autoLand === "boolean" ? input.autoLand : returnPolicy === "direct";
+
+      if (connection?.demoMode) {
+        const nowIso = new Date().toISOString();
+        const key = remoteSessionKey(ref.nodeId, ref.sessionId);
+        const cur = remoteSessionsRef.current[key];
+        if (!cur) return null;
+        const epoch = cur.mainlineEpoch ?? cur.header.mainlineEpoch ?? 0;
+        const anchorId = input.anchorEntryId || `demo-anchor-${Date.now()}`;
+        const createdBranches: SideBranchRecord[] = [];
+        const newEntries: RemoteSessionState["entries"] = [];
+
+        if (!input.anchorEntryId) {
+          newEntries.push({
+            type: "user_prompt",
+            id: anchorId,
+            timestamp: nowIso,
+            text: trimmed,
+            ...(input.attachments?.length ? { attachments: input.attachments } : {}),
+          });
+        }
+
+        cappedTargets.forEach((target, idx) => {
+          const branchId = `demo-br-${Date.now()}-${idx}`;
+          const replyId = `demo-br-msg-${Date.now()}-${idx}`;
+          const summaryId = `demo-land-${Date.now()}-${idx}`;
+          const replyText =
+            `### ${target.title || target.agentProfileId} perspective\n\n` +
+            `Evaluated **"${trimmed.slice(0, 80)}"** on isolated side branch \`${branchId}\`.\n\n` +
+            `- **Policy**: \`${returnPolicy}\`\n` +
+            `- **Recommendation**: Keep mainline linear and adopt selectively or combine findings across peers.`;
+
+          newEntries.push(
+            {
+              type: "thought",
+              id: `demo-br-th-${Date.now()}-${idx}`,
+              timestamp: nowIso,
+              startedAt: nowIso,
+              completedAt: nowIso,
+              agentId: target.agentProfileId,
+              branchId,
+              text: `Inspecting workspace state for ${target.agentProfileId} before drafting side-branch recommendation.`,
+            },
+            {
+              type: "assistant_message",
+              id: replyId,
+              timestamp: nowIso,
+              agentId: target.agentProfileId,
+              branchId,
+              isStreaming: false,
+              text: replyText,
+            },
+          );
+
+          const branch: SideBranchRecord = {
+            branchId,
+            anchorEntryId: anchorId,
+            agentProfileId: target.agentProfileId,
+            status: autoLand ? "landed" : "active",
+            mainlineEpoch: epoch,
+            title: target.title ?? null,
+            worktreePath: target.worktreePath ?? null,
+            summaryEntryId: autoLand ? summaryId : null,
+            returnPolicy,
+            ...(autoLand ? { landedBy: "auto" as const } : {}),
+            turnStatus: "idle",
+            createdAt: nowIso,
+            updatedAt: nowIso,
+          };
+          createdBranches.push(branch);
+
+          if (autoLand) {
+            newEntries.push({
+              type: "assistant_message",
+              id: summaryId,
+              timestamp: nowIso,
+              agentId: target.agentProfileId,
+              summaryOfBranchId: branchId,
+              landedBy: "auto",
+              isStreaming: false,
+              text: replyText,
+            });
+          }
+        });
+
+        updateActiveSessionDemo((session) => {
+          const nextBranches = [...(session.sideBranches ?? []), ...createdBranches];
+          return {
+            ...session,
+            seq: session.seq + 1,
+            entries: [...session.entries, ...newEntries],
+            sideBranches: nextBranches,
+            header: {
+              ...session.header,
+              activeBranchCount: countActiveBranches(nextBranches),
+            },
+          };
+        });
+
+        return {
+          sessionId: ref.sessionId,
+          anchorEntryId: anchorId,
+          mainlineEpoch: epoch,
+          branches: createdBranches,
+        };
+      }
+
+      const socket = hubSocketRef.current;
+      if (!socket) {
+        onErrorRef.current("Hub WebSocket is not connected.");
+        return null;
+      }
+      try {
+        return await socket.broadcastBranches({
+          nodeId: ref.nodeId,
+          sessionId: ref.sessionId,
+          prompt: trimmed,
+          targets: cappedTargets,
+          anchorEntryId: input.anchorEntryId ?? undefined,
+          autoLand,
+          returnPolicy,
+          maxRounds: input.maxRounds,
+          attachments: input.attachments,
+        });
+      } catch (err) {
+        onErrorRef.current(
+          err instanceof Error ? err.message : "Failed to broadcast prompt to side branches",
+        );
+        return null;
+      }
+    },
+    [connection?.demoMode, updateActiveSessionDemo],
+  );
+
+  const createAndBroadcastRemotePrompt = useCallback(
+    async (input: {
+      nodeId: string;
+      projectId?: string;
+      workspacePath?: string;
+      agentId?: string;
+      modelId?: string;
+      thoughtLevel?: string;
+      modeId?: string;
+      prompt: string;
+      targets: BranchTargetSpec[];
+      autoLand?: boolean;
+      returnPolicy?: BranchReturnPolicy;
+      maxRounds?: number;
+      attachments?: PromptAttachmentSummary[];
+    }): Promise<boolean> => {
+      if (!connection) return false;
+      const trimmed = input.prompt.trim();
+      if (!trimmed || input.targets.length === 0) return false;
+      onErrorRef.current(null);
+      setCreatingRemoteNodeId(input.nodeId);
+      try {
+        const title = trimmed.length > 48 ? `${trimmed.slice(0, 48)}…` : trimmed;
+        const primaryAgent = input.agentId ?? input.targets[0]?.agentProfileId ?? "codex";
+        let sessionId: string;
+        if (connection.demoMode) {
+          sessionId = `sess_demo_${Date.now()}`;
+          const demoNode = nodesRef.current.find((n) => n.nodeId === input.nodeId);
+          const demoAgent = demoNode?.agents?.find((a) => a.id === primaryAgent);
+          const projectedOpts = demoAgent?.configOptions?.length
+            ? projectAgentConfigOptions(demoAgent, {
+                modelId: input.modelId,
+                thoughtLevel: input.thoughtLevel,
+                modeId: input.modeId,
+              })
+            : buildDemoConfigOptions(primaryAgent);
+          const summary = extractHeaderConfigSummary(projectedOpts);
+          const createdHeader: RemoteSessionHeader = {
+            id: sessionId,
+            nodeId: input.nodeId,
+            title,
+            projectId: input.projectId,
+            workspacePath: input.workspacePath || "/workspace/polyglot-server",
+            worktreeBranch: "main",
+            agentId: primaryAgent,
+            status: "idle",
+            entryCount: 0,
+            ...summary,
+          };
+          const initialState: RemoteSessionState = {
+            ...createInitialRemoteSessionState(input.nodeId, sessionId, createdHeader),
+            loading: false,
+            configOptions: projectedOpts,
+          };
+          const key = remoteSessionKey(input.nodeId, sessionId);
+          remoteSessionsRef.current = { ...remoteSessionsRef.current, [key]: initialState };
+          setNodes((prev) => upsertNodeSessionHeader(prev, input.nodeId, createdHeader));
+          setRemoteSessionsByKey((prev) => ({ ...prev, [key]: initialState }));
+          selectRemoteSession(input.nodeId, sessionId);
+        } else {
+          const socket = hubSocketRef.current;
+          if (!socket) throw new Error("Hub WebSocket is not connected.");
+          const created = await socket.createSession({
+            nodeId: input.nodeId,
+            projectId: input.projectId,
+            workspacePath: input.workspacePath,
+            agentId: primaryAgent,
+            modelId: input.modelId,
+            thoughtLevel: input.thoughtLevel,
+            modeId: input.modeId,
+            title,
+            select: false,
+          });
+          sessionId = created.sessionId;
+          const baseHeader: RemoteSessionHeader = created.session ?? {
+            id: sessionId,
+            nodeId: input.nodeId,
+            title,
+            projectId: input.projectId,
+            workspacePath: input.workspacePath,
+            agentId: primaryAgent,
+            status: "idle",
+          };
+          setNodes((prev) => upsertNodeSessionHeader(prev, input.nodeId, baseHeader));
+          selectRemoteSession(input.nodeId, sessionId);
+        }
+        activeRemoteRefCurrent.current = { nodeId: input.nodeId, sessionId };
+        const res = await broadcastBranches({
+          prompt: trimmed,
+          targets: input.targets,
+          autoLand: input.autoLand,
+          returnPolicy: input.returnPolicy,
+          maxRounds: input.maxRounds,
+          attachments: input.attachments,
+        });
+        return res !== null;
+      } catch (err) {
+        onErrorRef.current(
+          err instanceof Error ? err.message : "Failed to create session and broadcast prompt",
+        );
+        return false;
+      } finally {
+        setCreatingRemoteNodeId(null);
+      }
+    },
+    [broadcastBranches, connection, selectRemoteSession, setNodes],
+  );
+
+  const forkBranch = useCallback(
+    async (
+      anchorEntryId: string,
+      options?: {
+        agentProfileId?: string;
+        prompt?: string;
+        title?: string;
+        worktreePath?: string;
+        bypassPermissions?: boolean;
+        autoLand?: boolean;
+        returnPolicy?: BranchReturnPolicy;
+        configOverrides?: Record<string, string>;
+      },
+    ): Promise<void> => {
+      const ref = activeRemoteRefCurrent.current;
+      if (!ref || !anchorEntryId) return;
+      const key = remoteSessionKey(ref.nodeId, ref.sessionId);
+      const cur = remoteSessionsRef.current[key];
+      const node = nodesRef.current.find((n) => n.nodeId === ref.nodeId);
+      const agentProfileId =
+        options?.agentProfileId ||
+        cur?.header.agentId ||
+        node?.agents?.find((a) => a.installed !== false)?.id ||
+        "codex";
+
+      if (connection?.demoMode) {
+        const nowIso = new Date().toISOString();
+        const branchId = `demo-fork-${Date.now()}`;
+        const epoch = cur?.mainlineEpoch ?? cur?.header.mainlineEpoch ?? 0;
+        const newBranch: SideBranchRecord = {
+          branchId,
+          anchorEntryId,
+          agentProfileId,
+          status: "active",
+          mainlineEpoch: epoch,
+          title: options?.title ?? null,
+          worktreePath: options?.worktreePath ?? null,
+          returnPolicy: options?.returnPolicy ?? (options?.autoLand ? "direct" : "manual"),
+          turnStatus: "idle",
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        };
+        updateActiveSessionDemo((session) => {
+          const nextBranches = [...(session.sideBranches ?? []), newBranch];
+          const extraEntries: RemoteSessionState["entries"] = options?.prompt?.trim()
+            ? [
+                {
+                  type: "user_prompt",
+                  id: `demo-fork-u-${Date.now()}`,
+                  timestamp: nowIso,
+                  branchId,
+                  text: options.prompt.trim(),
+                },
+                {
+                  type: "assistant_message",
+                  id: `demo-fork-a-${Date.now()}`,
+                  timestamp: nowIso,
+                  agentId: agentProfileId,
+                  branchId,
+                  isStreaming: false,
+                  text: `Forked branch \`${branchId}\` from anchor \`${anchorEntryId}\` and processed: _${options.prompt.trim()}_`,
+                },
+              ]
+            : [];
+          return {
+            ...session,
+            seq: session.seq + 1,
+            entries: [...session.entries, ...extraEntries],
+            sideBranches: nextBranches,
+            header: {
+              ...session.header,
+              activeBranchCount: countActiveBranches(nextBranches),
+            },
+          };
+        });
+        return;
+      }
+
+      const socket = hubSocketRef.current;
+      if (!socket) {
+        onErrorRef.current("Hub WebSocket is not connected.");
+        return;
+      }
+      try {
+        await socket.forkBranch({
+          nodeId: ref.nodeId,
+          sessionId: ref.sessionId,
+          anchorEntryId,
+          agentProfileId,
+          prompt: options?.prompt,
+          title: options?.title,
+          worktreePath: options?.worktreePath,
+          bypassPermissions: options?.bypassPermissions,
+          autoLand: options?.autoLand,
+          returnPolicy: options?.returnPolicy,
+          configOverrides: options?.configOverrides,
+        });
+      } catch (err) {
+        onErrorRef.current(
+          err instanceof Error ? err.message : "Failed to fork side branch",
+        );
+      }
+    },
+    [connection?.demoMode, updateActiveSessionDemo],
+  );
+
+  const sendBranchPrompt = useCallback(
+    async (branchId: string, prompt: string): Promise<void> => {
+      const ref = activeRemoteRefCurrent.current;
+      const trimmed = prompt.trim();
+      if (!ref || !branchId || !trimmed) return;
+
+      if (connection?.demoMode) {
+        const nowIso = new Date().toISOString();
+        updateActiveSessionDemo((session) => {
+          const branch = (session.sideBranches ?? []).find((b) => b.branchId === branchId);
+          if (!branch) return session;
+          const nextEntries: RemoteSessionState["entries"] = [
+            ...session.entries,
+            {
+              type: "user_prompt",
+              id: `demo-br-u-${Date.now()}`,
+              timestamp: nowIso,
+              branchId,
+              text: trimmed,
+            },
+            {
+              type: "thought",
+              id: `demo-br-t-${Date.now()}`,
+              timestamp: nowIso,
+              startedAt: nowIso,
+              completedAt: nowIso,
+              agentId: branch.agentProfileId,
+              branchId,
+              text: "Cross-checking branch context against mainline anchor before answering follow-up.",
+            },
+            {
+              type: "assistant_message",
+              id: `demo-br-a-${Date.now()}`,
+              timestamp: nowIso,
+              agentId: branch.agentProfileId,
+              branchId,
+              isStreaming: false,
+              text: `Follow-up in **${branch.title || branch.agentProfileId}**:\n\nConfirmed \`${trimmed}\`. Ready to land or re-land onto mainline whenever you choose.`,
+            },
+          ];
+          const nextBranches = (session.sideBranches ?? []).map((b) =>
+            b.branchId === branchId
+              ? {
+                  ...b,
+                  updatedAt: nowIso,
+                  hasUnlandedUpdates: b.status === "landed" ? true : b.hasUnlandedUpdates,
+                }
+              : b,
+          );
+          return {
+            ...session,
+            seq: session.seq + 1,
+            entries: nextEntries,
+            sideBranches: nextBranches,
+          };
+        });
+        return;
+      }
+
+      const socket = hubSocketRef.current;
+      if (!socket) {
+        onErrorRef.current("Hub WebSocket is not connected.");
+        return;
+      }
+      try {
+        await socket.sendBranchPrompt({
+          nodeId: ref.nodeId,
+          sessionId: ref.sessionId,
+          branchId,
+          prompt: trimmed,
+        });
+      } catch (err) {
+        onErrorRef.current(
+          err instanceof Error ? err.message : "Failed to send follow-up to side branch",
+        );
+      }
+    },
+    [connection?.demoMode, updateActiveSessionDemo],
+  );
+
+  const landBranchDemo = useCallback(
+    (
+      session: RemoteSessionState,
+      branchId: string,
+      options?: {
+        switchAdopted?: boolean;
+        summaryText?: string;
+        landedBy?: BranchLandedBy;
+      },
+    ): { next: RemoteSessionState; result: BranchLandResult } | null => {
+      const branch = (session.sideBranches ?? []).find((b) => b.branchId === branchId);
+      if (!branch) return null;
+      const nowIso = new Date().toISOString();
+      const latestAssistant = [...session.entries]
+        .reverse()
+        .find(
+          (e) =>
+            e.branchId === branchId &&
+            !e.detached &&
+            e.type === "assistant_message" &&
+            e.text.trim().length > 0,
+        );
+      const summaryText =
+        options?.summaryText?.trim() ||
+        (latestAssistant && latestAssistant.type === "assistant_message"
+          ? latestAssistant.text
+          : `Landed findings from ${branch.title || branch.agentProfileId}.`);
+      const summaryEntryId = `demo-land-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      let nextEpoch = session.mainlineEpoch ?? session.header.mainlineEpoch ?? 0;
+      let replacedExisting = false;
+
+      const detachedSummaryIds = new Set<string>();
+      const supersededBranchIds = new Set<string>();
+      if (options?.switchAdopted) {
+        for (const sibling of session.sideBranches ?? []) {
+          if (
+            sibling.branchId !== branchId &&
+            sibling.anchorEntryId === branch.anchorEntryId &&
+            sibling.status === "landed"
+          ) {
+            replacedExisting = true;
+            supersededBranchIds.add(sibling.branchId);
+            if (sibling.summaryEntryId) detachedSummaryIds.add(sibling.summaryEntryId);
+          }
+        }
+        if (replacedExisting) nextEpoch += 1;
+      }
+      // If re-landing the same already-landed branch, supersede its old summary entry cleanly.
+      if (branch.status === "landed" && branch.summaryEntryId) {
+        detachedSummaryIds.add(branch.summaryEntryId);
+        replacedExisting = true;
+      }
+
+      const nextEntries = [
+        ...session.entries.map((e) =>
+          detachedSummaryIds.has(e.id)
+            ? { ...e, detached: true, detachedAtEpoch: nextEpoch }
+            : e,
+        ),
+        {
+          type: "assistant_message" as const,
+          id: summaryEntryId,
+          timestamp: nowIso,
+          agentId: branch.agentProfileId,
+          summaryOfBranchId: branchId,
+          landedBy: options?.landedBy ?? "user",
+          isStreaming: false,
+          text: summaryText,
+        },
+      ];
+
+      const nextBranches = (session.sideBranches ?? []).map((b) => {
+        if (b.branchId === branchId) {
+          return {
+            ...b,
+            status: "landed" as const,
+            summaryEntryId,
+            landedBy: options?.landedBy ?? "user",
+            hasUnlandedUpdates: false,
+            updatedAt: nowIso,
+          };
+        }
+        if (supersededBranchIds.has(b.branchId)) {
+          return {
+            ...b,
+            status: "active" as const,
+            summaryEntryId: null,
+            updatedAt: nowIso,
+          };
+        }
+        return b;
+      });
+
+      const next: RemoteSessionState = {
+        ...session,
+        seq: session.seq + 1,
+        mainlineEpoch: nextEpoch,
+        entries: nextEntries,
+        sideBranches: nextBranches,
+        header: {
+          ...session.header,
+          mainlineEpoch: nextEpoch,
+          activeBranchCount: countActiveBranches(nextBranches),
+        },
+      };
+      return {
+        next,
+        result: {
+          sessionId: session.sessionId,
+          branchId,
+          summaryEntryId,
+          directInserted: true,
+          disposedUpstream: true,
+          disposalDeferred: false,
+          mainlineEpoch: nextEpoch,
+          replacedExisting,
+        },
+      };
+    },
+    [],
+  );
+
+  const landBranch = useCallback(
+    async (
+      branchId: string,
+      options?: {
+        switchAdopted?: boolean;
+        summaryText?: string;
+        disposeUpstream?: boolean;
+        landedBy?: BranchLandedBy;
+      },
+    ): Promise<BranchLandResult | null> => {
+      const ref = activeRemoteRefCurrent.current;
+      if (!ref || !branchId) return null;
+
+      if (connection?.demoMode) {
+        let out: BranchLandResult | null = null;
+        updateActiveSessionDemo((session) => {
+          const applied = landBranchDemo(session, branchId, options);
+          if (!applied) return session;
+          out = applied.result;
+          return applied.next;
+        });
+        return out;
+      }
+
+      const socket = hubSocketRef.current;
+      if (!socket) {
+        onErrorRef.current("Hub WebSocket is not connected.");
+        return null;
+      }
+      setLandingBranchIds((prev) => new Set(prev).add(branchId));
+      try {
+        return await socket.landBranch({
+          nodeId: ref.nodeId,
+          sessionId: ref.sessionId,
+          branchId,
+          switchAdopted: Boolean(options?.switchAdopted),
+          summaryText: options?.summaryText,
+          disposeUpstream: options?.disposeUpstream ?? true,
+          landedBy: options?.landedBy ?? "user",
+        });
+      } catch (err) {
+        onErrorRef.current(
+          err instanceof Error ? err.message : "Failed to land side branch",
+        );
+        return null;
+      } finally {
+        setLandingBranchIds((prev) => {
+          const next = new Set(prev);
+          next.delete(branchId);
+          return next;
+        });
+      }
+    },
+    [connection?.demoMode, landBranchDemo, updateActiveSessionDemo],
+  );
+
+  const landBranchesBatch = useCallback(
+    async (
+      branchIds: string[],
+      options?: {
+        switchAdopted?: boolean;
+        summaryTexts?: Record<string, string>;
+        disposeUpstream?: boolean;
+        landedBy?: BranchLandedBy;
+      },
+    ): Promise<BranchLandBatchResult | null> => {
+      const ref = activeRemoteRefCurrent.current;
+      const deduped = Array.from(new Set(branchIds.filter(Boolean)));
+      if (!ref || deduped.length === 0) return null;
+      if (deduped.length === 1) {
+        const single = await landBranch(deduped[0], {
+          switchAdopted: Boolean(options?.switchAdopted),
+          summaryText: options?.summaryTexts?.[deduped[0]],
+          disposeUpstream: options?.disposeUpstream,
+          landedBy: options?.landedBy,
+        });
+        if (!single) return null;
+        return {
+          sessionId: single.sessionId,
+          mainlineEpoch: single.mainlineEpoch,
+          items: [
+            {
+              branchId: single.branchId,
+              summaryEntryId: single.summaryEntryId,
+              directInserted: single.directInserted,
+              disposedUpstream: single.disposedUpstream,
+              disposalDeferred: single.disposalDeferred,
+              replacedExisting: single.replacedExisting,
+            },
+          ],
+        };
+      }
+
+      if (connection?.demoMode) {
+        const items: BranchLandBatchResult["items"] = [];
+        let finalEpoch = 0;
+        updateActiveSessionDemo((session) => {
+          let cur = session;
+          deduped.forEach((id, idx) => {
+            const applied = landBranchDemo(cur, id, {
+              switchAdopted: idx === 0 ? Boolean(options?.switchAdopted) : false,
+              summaryText: options?.summaryTexts?.[id],
+              landedBy: options?.landedBy,
+            });
+            if (applied) {
+              cur = applied.next;
+              finalEpoch = applied.result.mainlineEpoch ?? cur.mainlineEpoch ?? 0;
+              items.push({
+                branchId: applied.result.branchId,
+                summaryEntryId: applied.result.summaryEntryId,
+                directInserted: applied.result.directInserted,
+                disposedUpstream: applied.result.disposedUpstream,
+                disposalDeferred: applied.result.disposalDeferred,
+                replacedExisting: applied.result.replacedExisting,
+              });
+            }
+          });
+          return cur;
+        });
+        return { sessionId: ref.sessionId, mainlineEpoch: finalEpoch, items };
+      }
+
+      const socket = hubSocketRef.current;
+      if (!socket) {
+        onErrorRef.current("Hub WebSocket is not connected.");
+        return null;
+      }
+      setLandingBranchIds((prev) => {
+        const next = new Set(prev);
+        for (const id of deduped) next.add(id);
+        return next;
+      });
+      try {
+        try {
+          return await socket.landBranchesBatch({
+            nodeId: ref.nodeId,
+            sessionId: ref.sessionId,
+            branchIds: deduped,
+            switchAdopted: Boolean(options?.switchAdopted),
+            summaryTexts: options?.summaryTexts,
+            disposeUpstream: options?.disposeUpstream ?? true,
+            landedBy: options?.landedBy ?? "user",
+          });
+        } catch (batchErr) {
+          // Graceful sequential fallback for older hubs/nodes without `session.branch.land_batch`.
+          const msg = batchErr instanceof Error ? batchErr.message.toLowerCase() : "";
+          const unsupported =
+            msg.includes("unsupported") ||
+            msg.includes("unknown") ||
+            msg.includes("not found") ||
+            msg.includes("invalid message");
+          if (!unsupported) throw batchErr;
+
+          const items: BranchLandBatchResult["items"] = [];
+          let lastEpoch: number | undefined;
+          for (let i = 0; i < deduped.length; i += 1) {
+            const id = deduped[i];
+            const res = await socket.landBranch({
+              nodeId: ref.nodeId,
+              sessionId: ref.sessionId,
+              branchId: id,
+              switchAdopted: i === 0 ? Boolean(options?.switchAdopted) : false,
+              summaryText: options?.summaryTexts?.[id],
+              disposeUpstream: options?.disposeUpstream ?? true,
+              landedBy: options?.landedBy ?? "user",
+            });
+            lastEpoch = res.mainlineEpoch ?? lastEpoch;
+            items.push({
+              branchId: res.branchId,
+              summaryEntryId: res.summaryEntryId,
+              directInserted: res.directInserted,
+              disposedUpstream: res.disposedUpstream,
+              disposalDeferred: res.disposalDeferred,
+              replacedExisting: res.replacedExisting,
+            });
+          }
+          return {
+            sessionId: ref.sessionId,
+            ...(lastEpoch !== undefined ? { mainlineEpoch: lastEpoch } : {}),
+            items,
+          };
+        }
+      } catch (err) {
+        onErrorRef.current(
+          err instanceof Error ? err.message : "Failed to land selected side branches",
+        );
+        return null;
+      } finally {
+        setLandingBranchIds((prev) => {
+          const next = new Set(prev);
+          for (const id of deduped) next.delete(id);
+          return next;
+        });
+      }
+    },
+    [connection?.demoMode, landBranch, landBranchDemo, updateActiveSessionDemo],
+  );
+
+  const cancelBranch = useCallback(
+    async (branchId: string): Promise<void> => {
+      const ref = activeRemoteRefCurrent.current;
+      if (!ref || !branchId) return;
+      if (connection?.demoMode) {
+        const nowIso = new Date().toISOString();
+        updateActiveSessionDemo((session) => ({
+          ...session,
+          entries: session.entries.map((e) => {
+            if (e.branchId !== branchId) return e;
+            if (e.type === "assistant_message" && e.isStreaming) {
+              return { ...e, isStreaming: false };
+            }
+            if (e.type === "thought" && !e.completedAt) {
+              return { ...e, completedAt: nowIso };
+            }
+            return e;
+          }),
+          sideBranches: (session.sideBranches ?? []).map((b) =>
+            b.branchId === branchId ? { ...b, turnStatus: "idle" as const } : b,
+          ),
+        }));
+        return;
+      }
+      const socket = hubSocketRef.current;
+      if (!socket) {
+        onErrorRef.current("Hub WebSocket is not connected.");
+        return;
+      }
+      try {
+        await socket.cancelBranch({
+          nodeId: ref.nodeId,
+          sessionId: ref.sessionId,
+          branchId,
+        });
+      } catch (err) {
+        onErrorRef.current(
+          err instanceof Error ? err.message : "Failed to cancel side branch turn",
+        );
+      }
+    },
+    [connection?.demoMode, updateActiveSessionDemo],
+  );
+
+  const pruneBranch = useCallback(
+    async (branchId: string, reason = "pruned"): Promise<void> => {
+      const ref = activeRemoteRefCurrent.current;
+      if (!ref || !branchId) return;
+      if (connection?.demoMode) {
+        updateActiveSessionDemo((session) => {
+          const epoch = session.mainlineEpoch ?? session.header.mainlineEpoch ?? 0;
+          const nextBranches = (session.sideBranches ?? []).map((b) =>
+            b.branchId === branchId
+              ? { ...b, status: "detached" as const, detachedAtEpoch: epoch }
+              : b,
+          );
+          return {
+            ...session,
+            seq: session.seq + 1,
+            entries: session.entries.map((e) =>
+              e.branchId === branchId
+                ? { ...e, detached: true, detachedAtEpoch: epoch }
+                : e,
+            ),
+            sideBranches: nextBranches,
+            header: {
+              ...session.header,
+              activeBranchCount: countActiveBranches(nextBranches),
+            },
+          };
+        });
+        return;
+      }
+      const socket = hubSocketRef.current;
+      if (!socket) {
+        onErrorRef.current("Hub WebSocket is not connected.");
+        return;
+      }
+      try {
+        await socket.pruneBranch({
+          nodeId: ref.nodeId,
+          sessionId: ref.sessionId,
+          branchId,
+          reason,
+        });
+      } catch (err) {
+        onErrorRef.current(
+          err instanceof Error ? err.message : "Failed to prune side branch",
+        );
+      }
+    },
+    [connection?.demoMode, updateActiveSessionDemo],
+  );
+
+  const restoreBranch = useCallback(
+    async (branchId: string): Promise<void> => {
+      const ref = activeRemoteRefCurrent.current;
+      if (!ref || !branchId) return;
+      if (connection?.demoMode) {
+        updateActiveSessionDemo((session) => {
+          const nextBranches = (session.sideBranches ?? []).map((b) =>
+            b.branchId === branchId
+              ? {
+                  ...b,
+                  status: b.summaryEntryId ? ("landed" as const) : ("active" as const),
+                  detachedAtEpoch: null,
+                }
+              : b,
+          );
+          return {
+            ...session,
+            seq: session.seq + 1,
+            entries: session.entries.map((e) =>
+              e.branchId === branchId
+                ? { ...e, detached: false, detachedAtEpoch: null }
+                : e,
+            ),
+            sideBranches: nextBranches,
+            header: {
+              ...session.header,
+              activeBranchCount: countActiveBranches(nextBranches),
+            },
+          };
+        });
+        return;
+      }
+      const socket = hubSocketRef.current;
+      if (!socket) {
+        onErrorRef.current("Hub WebSocket is not connected.");
+        return;
+      }
+      try {
+        await socket.restoreBranch({
+          nodeId: ref.nodeId,
+          sessionId: ref.sessionId,
+          branchId,
+        });
+      } catch (err) {
+        onErrorRef.current(
+          err instanceof Error ? err.message : "Failed to restore side branch",
+        );
+      }
+    },
+    [connection?.demoMode, updateActiveSessionDemo],
+  );
+
+  const updateBranch = useCallback(
+    async (
+      branchId: string,
+      update: { title?: string; pinned?: boolean; tags?: string[] },
+    ): Promise<void> => {
+      const ref = activeRemoteRefCurrent.current;
+      if (!ref || !branchId) return;
+      if (connection?.demoMode) {
+        const nowIso = new Date().toISOString();
+        updateActiveSessionDemo((session) => ({
+          ...session,
+          seq: session.seq + 1,
+          sideBranches: (session.sideBranches ?? []).map((b) =>
+            b.branchId === branchId
+              ? {
+                  ...b,
+                  ...(update.title !== undefined ? { title: update.title || null } : {}),
+                  ...(update.pinned !== undefined ? { pinned: update.pinned } : {}),
+                  ...(update.tags !== undefined ? { tags: update.tags } : {}),
+                  updatedAt: nowIso,
+                }
+              : b,
+          ),
+        }));
+        return;
+      }
+      const socket = hubSocketRef.current;
+      if (!socket) {
+        onErrorRef.current("Hub WebSocket is not connected.");
+        return;
+      }
+      try {
+        await socket.updateBranch({
+          nodeId: ref.nodeId,
+          sessionId: ref.sessionId,
+          branchId,
+          ...update,
+        });
+      } catch (err) {
+        onErrorRef.current(
+          err instanceof Error ? err.message : "Failed to update branch metadata",
+        );
+      }
+    },
+    [connection?.demoMode, updateActiveSessionDemo],
+  );
+
+  const peekBranch = useCallback(
+    async (
+      branchId?: string,
+      options?: {
+        includeSiblingSummaries?: boolean;
+        sinceEntryId?: string;
+        maxEntries?: number;
+      },
+    ): Promise<BranchPeekResult | null> => {
+      const ref = activeRemoteRefCurrent.current;
+      if (!ref) return null;
+      if (connection?.demoMode) {
+        const key = remoteSessionKey(ref.nodeId, ref.sessionId);
+        const session = remoteSessionsRef.current[key];
+        if (!session) return null;
+        const target = branchId
+          ? (session.sideBranches ?? []).find((b) => b.branchId === branchId)
+          : null;
+        const mainline = session.entries.filter(isActiveMainlineEntry);
+        const anchorIdx = target
+          ? mainline.findIndex((e) => e.id === target.anchorEntryId)
+          : -1;
+        const mainlineDelta =
+          anchorIdx >= 0 ? mainline.slice(anchorIdx + 1) : mainline.slice(-6);
+        const siblingSummaries: SideBranchSummaryIndex[] = (session.sideBranches ?? [])
+          .filter(
+            (b) =>
+              b.status !== "detached" &&
+              (!target || b.anchorEntryId === target.anchorEntryId),
+          )
+          .map((b) => {
+            const branchEntries = session.entries.filter(
+              (e) => e.branchId === b.branchId && !e.detached,
+            );
+            const latestAssistant = [...branchEntries]
+              .reverse()
+              .find((e) => e.type === "assistant_message" && e.text.trim().length > 0);
+            return {
+              branchId: b.branchId,
+              agentProfileId: b.agentProfileId,
+              status: b.status,
+              anchorEntryId: b.anchorEntryId,
+              summaryEntryId: b.summaryEntryId ?? null,
+              title: b.title ?? null,
+              turnStatus: b.turnStatus ?? "idle",
+              messageCount: branchEntries.filter(
+                (e) => e.type === "user_prompt" || e.type === "assistant_message",
+              ).length,
+              summaryPreview:
+                latestAssistant && latestAssistant.type === "assistant_message"
+                  ? latestAssistant.text.trim().slice(0, 240)
+                  : null,
+            };
+          });
+        return {
+          sessionId: ref.sessionId,
+          mainlineEpoch: session.mainlineEpoch ?? session.header.mainlineEpoch ?? 0,
+          mainlineDelta,
+          siblingSummaries,
+        };
+      }
+      const socket = hubSocketRef.current;
+      if (!socket) {
+        onErrorRef.current("Hub WebSocket is not connected.");
+        return null;
+      }
+      try {
+        return await socket.peekBranch({
+          nodeId: ref.nodeId,
+          sessionId: ref.sessionId,
+          branchId: branchId ?? undefined,
+          includeSiblingSummaries: options?.includeSiblingSummaries ?? true,
+          sinceEntryId: options?.sinceEntryId,
+          maxEntries: options?.maxEntries,
+        });
+      } catch (err) {
+        onErrorRef.current(
+          err instanceof Error ? err.message : "Failed to peek peer branches",
+        );
+        return null;
+      }
+    },
+    [connection?.demoMode],
+  );
+
+  const disposeBranch = useCallback(
+    async (branchId: string, reason = "user_disposed"): Promise<void> => {
+      const ref = activeRemoteRefCurrent.current;
+      if (!ref || !branchId) return;
+      if (connection?.demoMode) {
+        updateActiveSessionDemo((session) =>
+          applyBranchDisposed(session, {
+            nodeId: ref.nodeId,
+            sessionId: ref.sessionId,
+            branchId,
+            reason,
+            closedUpstream: true,
+          }),
+        );
+        return;
+      }
+      const socket = hubSocketRef.current;
+      if (!socket) {
+        onErrorRef.current("Hub WebSocket is not connected.");
+        return;
+      }
+      try {
+        await socket.disposeBranch({
+          nodeId: ref.nodeId,
+          sessionId: ref.sessionId,
+          branchId,
+          reason,
+        });
+      } catch (err) {
+        onErrorRef.current(
+          err instanceof Error ? err.message : "Failed to dispose branch handle",
+        );
+      }
+    },
+    [connection?.demoMode, updateActiveSessionDemo],
+  );
+
+  const resetMainline = useCallback(
+    async (
+      anchorEntryId: string,
+      reason = "user_reset",
+    ): Promise<MainlineResetResult | null> => {
+      const ref = activeRemoteRefCurrent.current;
+      if (!ref || !anchorEntryId) return null;
+      if (connection?.demoMode) {
+        let out: MainlineResetResult | null = null;
+        updateActiveSessionDemo((session) => {
+          const prevEpoch = session.mainlineEpoch ?? session.header.mainlineEpoch ?? 0;
+          const nextEpoch = prevEpoch + 1;
+          const anchorIdx = session.entries.findIndex((e) => e.id === anchorEntryId);
+          if (anchorIdx < 0) return session;
+          const detachedEntryIds: string[] = [];
+          const detachedBranchIds: string[] = [];
+          const detachedEntrySet = new Set<string>();
+          for (let i = anchorIdx + 1; i < session.entries.length; i += 1) {
+            const e = session.entries[i];
+            if (!e.detached && !e.branchId) {
+              detachedEntryIds.push(e.id);
+              detachedEntrySet.add(e.id);
+            }
+          }
+          const detachedBranchSet = new Set<string>();
+          for (const b of session.sideBranches ?? []) {
+            if (b.status !== "detached" && detachedEntrySet.has(b.anchorEntryId)) {
+              detachedBranchIds.push(b.branchId);
+              detachedBranchSet.add(b.branchId);
+            }
+          }
+          const nextEntries = session.entries.map((e) =>
+            detachedEntrySet.has(e.id) || (e.branchId && detachedBranchSet.has(e.branchId))
+              ? { ...e, detached: true, detachedAtEpoch: nextEpoch }
+              : e,
+          );
+          const nextBranches = (session.sideBranches ?? []).map((b) =>
+            detachedBranchSet.has(b.branchId)
+              ? { ...b, status: "detached" as const, detachedAtEpoch: nextEpoch }
+              : b,
+          );
+          out = {
+            sessionId: session.sessionId,
+            anchorEntryId,
+            previousEpoch: prevEpoch,
+            mainlineEpoch: nextEpoch,
+            detachedEntryIds,
+            detachedBranchIds,
+            invalidatedHandleKeys: [],
+          };
+          return {
+            ...session,
+            seq: session.seq + 1,
+            mainlineEpoch: nextEpoch,
+            entries: nextEntries,
+            sideBranches: nextBranches,
+            header: {
+              ...session.header,
+              mainlineEpoch: nextEpoch,
+              activeBranchCount: countActiveBranches(nextBranches),
+            },
+          };
+        });
+        return out;
+      }
+      const socket = hubSocketRef.current;
+      if (!socket) {
+        onErrorRef.current("Hub WebSocket is not connected.");
+        return null;
+      }
+      try {
+        return await socket.resetMainline({
+          nodeId: ref.nodeId,
+          sessionId: ref.sessionId,
+          anchorEntryId,
+          reason,
+        });
+      } catch (err) {
+        onErrorRef.current(
+          err instanceof Error ? err.message : "Failed to reset mainline to anchor",
+        );
+        return null;
+      }
+    },
+    [connection?.demoMode, updateActiveSessionDemo],
+  );
+
+  const undoMainlineReset = useCallback(async (): Promise<void> => {
+    const ref = activeRemoteRefCurrent.current;
+    if (!ref) return;
+    if (connection?.demoMode) {
+      updateActiveSessionDemo((session) => {
+        const curEpoch = session.mainlineEpoch ?? session.header.mainlineEpoch ?? 0;
+        if (curEpoch <= 0) return session;
+        const restoredEntries = session.entries.map((e) =>
+          e.detached && e.detachedAtEpoch === curEpoch
+            ? { ...e, detached: false, detachedAtEpoch: null }
+            : e,
+        );
+        const nextBranches = (session.sideBranches ?? []).map((b) =>
+          b.status === "detached" && b.detachedAtEpoch === curEpoch
+            ? {
+                ...b,
+                status: b.summaryEntryId ? ("landed" as const) : ("active" as const),
+                detachedAtEpoch: null,
+              }
+            : b,
+        );
+        const nextEpoch = Math.max(0, curEpoch - 1);
+        return {
+          ...session,
+          seq: session.seq + 1,
+          mainlineEpoch: nextEpoch,
+          entries: restoredEntries,
+          sideBranches: nextBranches,
+          header: {
+            ...session.header,
+            mainlineEpoch: nextEpoch,
+            activeBranchCount: countActiveBranches(nextBranches),
+          },
+        };
+      });
+      return;
+    }
+    const socket = hubSocketRef.current;
+    if (!socket) {
+      onErrorRef.current("Hub WebSocket is not connected.");
+      return;
+    }
+    try {
+      await socket.undoMainlineReset({
+        nodeId: ref.nodeId,
+        sessionId: ref.sessionId,
+      });
+    } catch (err) {
+      onErrorRef.current(
+        err instanceof Error ? err.message : "Failed to undo mainline reset",
+      );
+    }
+  }, [connection?.demoMode, updateActiveSessionDemo]);
+
   return {
     wsStatus,
     activeRemoteRef,
     activeRemoteSession,
     activeRemoteNode,
     isRemoteBusy,
+    streamingBranchIds,
+    landingBranchIds,
     creatingRemoteNodeId,
     decidingApprovalIds,
     updatingConfigId,
@@ -2468,8 +3773,22 @@ export function useC2CRemote({
     loadMoreNodeSessions,
     createRemoteSession,
     createAndSendRemotePrompt,
+    createAndBroadcastRemotePrompt,
     createAndRunRemoteShell,
     sendRemotePrompt,
+    broadcastBranches,
+    forkBranch,
+    sendBranchPrompt,
+    landBranch,
+    landBranchesBatch,
+    cancelBranch,
+    pruneBranch,
+    restoreBranch,
+    updateBranch,
+    peekBranch,
+    disposeBranch,
+    resetMainline,
+    undoMainlineReset,
     forceInterruptSteer,
     controlRemoteQueue,
     runRemoteShell,

@@ -3190,15 +3190,23 @@ body.col-resizing .panel-resizer:active::after {
   display: flex;
   border-bottom: 1px solid var(--border-subtle);
   padding: 6px 8px 0;
-  gap: 4px;
+  gap: 2px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.tab-strip::-webkit-scrollbar {
+  display: none;
 }
 
 .tab-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 5px;
-  padding: 6px 10px 8px;
+  flex-shrink: 0;
+  white-space: nowrap;
+  gap: 4px;
+  padding: 6px 9px 8px;
   font-size: 12px;
   font-weight: 500;
   color: var(--text-secondary);

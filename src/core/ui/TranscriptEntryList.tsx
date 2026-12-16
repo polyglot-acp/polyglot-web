@@ -7,6 +7,8 @@ import {
   ChevronRight,
   Copy,
   FileCode2,
+  GitBranch,
+  GitMerge,
   History,
   Image as ImageIcon,
   Loader2,
@@ -18,14 +20,22 @@ import {
 
 import type {
   ComposerAttachment,
+  HubNodeAgent,
   LocalShellEntry,
   PromptAttachmentSummary,
+  SideBranchRecord,
   ThoughtEntry,
   ToolCallContent,
   ToolCallEntry,
   TranscriptEntry,
 } from "../api/types";
 import type { Messages } from "../i18n/messages";
+import { AnchorSideBranchesStrip } from "./AnchorSideBranchesStrip";
+import {
+  buildAgentNameMap,
+  describeBranchMcpTool,
+  resolveBranchDisplayLabel,
+} from "./branchHelpers";
 import {
   MarkdownView,
   type InlineImageResult,
@@ -79,6 +89,21 @@ export interface TranscriptEntryListProps {
   loadingMoreBefore?: boolean;
   loadMoreError?: string | null;
   onLoadEarlier?: () => void;
+  /** Optional ADR 0007 side-branch metadata & inline handlers */
+  sideBranches?: SideBranchRecord[];
+  agents?: HubNodeAgent[];
+  streamingBranchIds?: ReadonlySet<string>;
+  landingBranchIds?: ReadonlySet<string>;
+  onForkBranch?: (anchorEntryId: string) => void;
+  onLandBranch?: (branchId: string, options?: { switchAdopted?: boolean }) => void;
+  onLandBranches?: (
+    branchIds: string[],
+    options?: { switchAdopted?: boolean },
+  ) => void;
+  onPruneBranch?: (branchId: string) => void;
+  onTogglePinBranch?: (branchId: string, nextPinned: boolean) => void;
+  onCancelBranch?: (branchId: string) => void;
+  onInspectBranch?: (branchId: string) => void;
   /** Test-only escape hatch to exercise virtualization inside jsdom. */
   forceVirtualize?: boolean;
 }
@@ -413,6 +438,7 @@ function CompactToolCallRow({
   sessionSettled = false,
   messages,
   onOpenFile,
+  onInspectBranch,
 }: {
   entry: ToolCallEntry;
   turnIndex: number;
@@ -422,6 +448,7 @@ function CompactToolCallRow({
   sessionSettled?: boolean;
   messages: Messages;
   onOpenFile?: (path: string, line?: number) => void;
+  onInspectBranch?: (branchId: string) => void;
 }) {
   const rawStatus = entry.status || "pending";
   const status =
@@ -439,7 +466,13 @@ function CompactToolCallRow({
 
   const kindLabel = formatToolKindLabel(entry.kind);
   const kindTone = toolKindTone(entry.kind);
-  const displayTitle = formatToolTitle(entry, workspacePath);
+  const branchMcp = useMemo(
+    () => describeBranchMcpTool(entry, messages),
+    [entry, messages],
+  );
+  const displayTitle = branchMcp
+    ? branchMcp.summary
+    : formatToolTitle(entry, workspacePath);
   const diffStats = useMemo(() => computeToolDiffStats(entry), [entry]);
 
   const primaryLocation = entry.locations?.[0] ?? null;
@@ -530,11 +563,31 @@ function CompactToolCallRow({
             <span className={`tool-row-dot is-${statusClass}`} />
           </span>
 
-          {kindLabel && (
-            <span className={`tool-kind-tag tone-${kindTone}`}>{kindLabel}</span>
+          {branchMcp ? (
+            <span className="branch-mcp-badge">
+              <GitBranch size={10} />
+              <span>{branchMcp.kind}</span>
+            </span>
+          ) : (
+            kindLabel && (
+              <span className={`tool-kind-tag tone-${kindTone}`}>{kindLabel}</span>
+            )
           )}
 
           <span className="tool-row-title">{displayTitle}</span>
+
+          {branchMcp?.branchId && onInspectBranch && (
+            <span
+              className="branch-provenance-link"
+              style={{ fontSize: 11 }}
+              onClick={(e) => {
+                e.stopPropagation();
+                onInspectBranch(branchMcp.branchId!);
+              }}
+            >
+              {messages.branchProvenanceInspect}
+            </span>
+          )}
 
           {(diffStats.added > 0 || diffStats.removed > 0) && (
             <span className="tool-diff-delta">
@@ -673,6 +726,7 @@ function ToolRunGroup({
   sessionSettled = false,
   messages,
   onOpenFile,
+  onInspectBranch,
 }: {
   entries: ToolCallEntry[];
   turnByEntryId: ReadonlyMap<string, number>;
@@ -682,6 +736,7 @@ function ToolRunGroup({
   sessionSettled?: boolean;
   messages: Messages;
   onOpenFile?: (path: string, line?: number) => void;
+  onInspectBranch?: (branchId: string) => void;
 }) {
   const normalizedEntries = useMemo(
     () =>
@@ -723,6 +778,7 @@ function ToolRunGroup({
             sessionSettled={sessionSettled}
             messages={messages}
             onOpenFile={onOpenFile}
+            onInspectBranch={onInspectBranch}
           />
         ))}
       </div>
@@ -790,6 +846,7 @@ function ToolRunGroup({
               sessionSettled={sessionSettled}
               messages={messages}
               onOpenFile={onOpenFile}
+              onInspectBranch={onInspectBranch}
             />
           ))}
         </div>
@@ -807,6 +864,7 @@ function TraceCluster({
   sessionSettled = false,
   messages,
   onOpenFile,
+  onInspectBranch,
 }: {
   items: TraceItem[];
   turnByEntryId: ReadonlyMap<string, number>;
@@ -816,6 +874,7 @@ function TraceCluster({
   sessionSettled?: boolean;
   messages: Messages;
   onOpenFile?: (path: string, line?: number) => void;
+  onInspectBranch?: (branchId: string) => void;
 }) {
   return (
     <div className="trace-cluster">
@@ -840,6 +899,7 @@ function TraceCluster({
             sessionSettled={sessionSettled}
             messages={messages}
             onOpenFile={onOpenFile}
+            onInspectBranch={onInspectBranch}
           />
         ),
       )}
@@ -939,11 +999,28 @@ interface RenderBlockOptions {
   messages: Messages;
   turnByEntryId: ReadonlyMap<string, number>;
   highlightedEntryId: string | null;
+  allEntries: TranscriptEntry[];
+  branchesByAnchor: ReadonlyMap<string, SideBranchRecord[]>;
+  branchById: ReadonlyMap<string, SideBranchRecord>;
+  branchTurnCountById: ReadonlyMap<string, number>;
+  agentNameById: ReadonlyMap<string, string>;
+  streamingBranchIds?: ReadonlySet<string>;
+  landingBranchIds?: ReadonlySet<string>;
   onJumpToEntry: (entryId: string) => void;
   onOpenFile?: (path: string, line?: number) => void;
   imageResolver?: RemoteImageResolver;
   onOpenLightbox?: (src: string, alt: string, resolvedPath?: string) => void;
   onQuote?: (attachment: ComposerAttachment) => void;
+  onForkBranch?: (anchorEntryId: string) => void;
+  onLandBranch?: (branchId: string, options?: { switchAdopted?: boolean }) => void;
+  onLandBranches?: (
+    branchIds: string[],
+    options?: { switchAdopted?: boolean },
+  ) => void;
+  onPruneBranch?: (branchId: string) => void;
+  onTogglePinBranch?: (branchId: string, nextPinned: boolean) => void;
+  onCancelBranch?: (branchId: string) => void;
+  onInspectBranch?: (branchId: string) => void;
 }
 
 function UserPromptQuoteCards({
@@ -1134,11 +1211,25 @@ function renderTranscriptBlock(block: TranscriptBlock, opts: RenderBlockOptions)
     messages,
     turnByEntryId,
     highlightedEntryId,
+    allEntries,
+    branchesByAnchor,
+    branchById,
+    branchTurnCountById,
+    agentNameById,
+    streamingBranchIds,
+    landingBranchIds,
     onJumpToEntry,
     onOpenFile,
     imageResolver,
     onOpenLightbox,
     onQuote,
+    onForkBranch,
+    onLandBranch,
+    onLandBranches,
+    onPruneBranch,
+    onTogglePinBranch,
+    onCancelBranch,
+    onInspectBranch,
   } = opts;
 
   if (block.kind === "trace") {
@@ -1152,6 +1243,7 @@ function renderTranscriptBlock(block: TranscriptBlock, opts: RenderBlockOptions)
         sessionSettled={sessionSettled}
         messages={messages}
         onOpenFile={onOpenFile}
+        onInspectBranch={onInspectBranch}
       />
     );
   }
@@ -1159,67 +1251,107 @@ function renderTranscriptBlock(block: TranscriptBlock, opts: RenderBlockOptions)
   const { entry } = block;
   const turnIndex = turnByEntryId.get(entry.id) ?? 1;
   const isHighlighted = highlightedEntryId === entry.id;
+  const attachedBranches = branchesByAnchor.get(entry.id);
+  const inlineStrip =
+    attachedBranches && attachedBranches.length > 0 && onInspectBranch ? (
+      <AnchorSideBranchesStrip
+        anchorEntryId={entry.id}
+        branches={attachedBranches}
+        entries={allEntries}
+        agentNameById={agentNameById}
+        streamingBranchIds={streamingBranchIds}
+        landingBranchIds={landingBranchIds}
+        messages={messages}
+        onInspectBranch={onInspectBranch}
+        onLandBranch={onLandBranch}
+        onLandBranches={onLandBranches}
+        onPruneBranch={onPruneBranch}
+        onTogglePinBranch={onTogglePinBranch}
+        onCancelBranch={onCancelBranch}
+        onPeekBranch={onInspectBranch}
+        onSelectEntry={onJumpToEntry}
+        onOpenFile={onOpenFile}
+        imageResolver={imageResolver}
+        onOpenLightbox={onOpenLightbox}
+      />
+    ) : null;
+
   switch (entry.type) {
     case "user_prompt": {
       const quoteAttachments = (entry.attachments ?? []).filter((a) => a.kind === "quote");
       const otherAttachments = (entry.attachments ?? []).filter((a) => a.kind !== "quote");
       return (
-        <div
-          className={`turn-user${isHighlighted ? " is-quote-highlighted" : ""}`}
-          data-quote-entry-id={entry.id}
-          data-quote-turn={turnIndex}
-          data-quote-agent="user"
-        >
-          {(entry.invokedSkillLabel ||
-            entry.isSteered ||
-            otherAttachments.length > 0 ||
-            (onQuote && entry.text.trim())) && (
-            <div className="turn-meta" style={{ marginBottom: 6 }}>
-              {entry.invokedSkillLabel && (
-                <span className="pill accent mono">/{entry.invokedSkillLabel}</span>
-              )}
-              {entry.isSteered && <span className="pill mono">steered</span>}
-              {otherAttachments.map((att, idx) => (
-                <UserPromptAttachmentChip
-                  key={`${att.displayName}-${att.path ?? idx}-${idx}`}
-                  att={att}
-                  imageResolver={imageResolver}
-                  onOpenFile={onOpenFile}
-                  onOpenLightbox={onOpenLightbox}
-                  inspectLabel={messages.inspectImage}
-                />
-              ))}
-              {onQuote && entry.text.trim() && (
-                <button
-                  type="button"
-                  className="turn-quote-btn"
-                  title={messages.quoteMessage}
-                  aria-label={messages.quoteMessage}
-                  onClick={() =>
-                    onQuote(
-                      buildQuoteAttachment({
-                        sessionId,
-                        sourceEntryId: entry.id,
-                        turnIndex,
-                        agentId: "user",
-                        quotedText: entry.text,
-                        messages,
-                      }),
-                    )
-                  }
-                >
-                  <Quote size={11.5} />
-                </button>
-              )}
-            </div>
-          )}
-          <UserPromptQuoteCards
-            quotes={quoteAttachments}
-            messages={messages}
-            onJumpToEntry={onJumpToEntry}
-          />
-          {entry.text.trim().length > 0 && <div>{entry.text}</div>}
-        </div>
+        <>
+          <div
+            className={`turn-user${isHighlighted ? " is-quote-highlighted" : ""}`}
+            data-quote-entry-id={entry.id}
+            data-quote-turn={turnIndex}
+            data-quote-agent="user"
+          >
+            {(entry.invokedSkillLabel ||
+              entry.isSteered ||
+              otherAttachments.length > 0 ||
+              onForkBranch ||
+              (onQuote && entry.text.trim())) && (
+              <div className="turn-meta" style={{ marginBottom: 6 }}>
+                {entry.invokedSkillLabel && (
+                  <span className="pill accent mono">/{entry.invokedSkillLabel}</span>
+                )}
+                {entry.isSteered && <span className="pill mono">steered</span>}
+                {otherAttachments.map((att, idx) => (
+                  <UserPromptAttachmentChip
+                    key={`${att.displayName}-${att.path ?? idx}-${idx}`}
+                    att={att}
+                    imageResolver={imageResolver}
+                    onOpenFile={onOpenFile}
+                    onOpenLightbox={onOpenLightbox}
+                    inspectLabel={messages.inspectImage}
+                  />
+                ))}
+                {onQuote && entry.text.trim() && (
+                  <button
+                    type="button"
+                    className="turn-quote-btn"
+                    title={messages.quoteMessage}
+                    aria-label={messages.quoteMessage}
+                    onClick={() =>
+                      onQuote(
+                        buildQuoteAttachment({
+                          sessionId,
+                          sourceEntryId: entry.id,
+                          turnIndex,
+                          agentId: "user",
+                          quotedText: entry.text,
+                          messages,
+                        }),
+                      )
+                    }
+                  >
+                    <Quote size={11.5} />
+                  </button>
+                )}
+                {onForkBranch && (
+                  <button
+                    type="button"
+                    className="turn-quote-btn"
+                    title={messages.turnGraphForkTooltip}
+                    aria-label={messages.turnGraphForkTooltip}
+                    onClick={() => onForkBranch(entry.id)}
+                  >
+                    <GitBranch size={11.5} />
+                  </button>
+                )}
+              </div>
+            )}
+            <UserPromptQuoteCards
+              quotes={quoteAttachments}
+              messages={messages}
+              onJumpToEntry={onJumpToEntry}
+            />
+            {entry.text.trim().length > 0 && <div>{entry.text}</div>}
+          </div>
+          {inlineStrip}
+        </>
       );
     }
 
@@ -1242,83 +1374,146 @@ function renderTranscriptBlock(block: TranscriptBlock, opts: RenderBlockOptions)
       const tokens = entry.turnUsage?.totalTokens;
       const agentDisplay = entry.agentId || fallbackAgentId || "agent";
       const modelDisplay = entry.modelLabel || entry.modelId || fallbackModel;
+      const sourceBranch = entry.summaryOfBranchId
+        ? branchById.get(entry.summaryOfBranchId)
+        : undefined;
+      const landedBy = entry.landedBy ?? sourceBranch?.landedBy;
+      const provenanceLabel = sourceBranch
+        ? resolveBranchDisplayLabel(sourceBranch, agentNameById, messages)
+        : entry.summaryOfBranchId
+          ? agentNameById.get(agentDisplay) || agentDisplay
+          : null;
+      const provenanceTurns = entry.summaryOfBranchId
+        ? branchTurnCountById.get(entry.summaryOfBranchId) ?? 0
+        : 0;
+
       return (
-        <div
-          className={`turn-assistant${isHighlighted ? " is-quote-highlighted" : ""}`}
-          data-quote-entry-id={entry.id}
-          data-quote-turn={turnIndex}
-          data-quote-agent={agentDisplay}
-        >
-          <div className="turn-meta">
-            <ProviderGlyph agentId={agentDisplay} size={11.5} branded />
-            <span>{agentDisplay}</span>
-            {modelDisplay && (
-              <>
-                <span>·</span>
-                <span>{modelDisplay}</span>
-              </>
-            )}
-            <span>·</span>
-            <span>{entry.isStreaming ? "streaming" : trackLabel}</span>
-            {dur && (
-              <>
-                <span>·</span>
-                <span>{dur}</span>
-              </>
-            )}
-            {typeof tokens === "number" && tokens > 0 && (
-              <>
-                <span>·</span>
-                <span>{tokens} tok</span>
-              </>
-            )}
-            {!entry.isStreaming && entry.text?.trim() && (
-              <span className="turn-action-group">
-                {onQuote && (
-                  <button
-                    type="button"
-                    className="turn-quote-btn"
-                    title={messages.quoteMessage}
-                    aria-label={messages.quoteMessage}
-                    onClick={() =>
-                      onQuote(
-                        buildQuoteAttachment({
-                          sessionId,
-                          sourceEntryId: entry.id,
-                          turnIndex,
-                          agentId: agentDisplay,
-                          quotedText: entry.text,
-                          messages,
-                        }),
-                      )
-                    }
-                  >
-                    <Quote size={11.5} />
-                  </button>
-                )}
-                <CopyMessageButton
-                  text={entry.text}
-                  copyLabel={messages.copyMessage}
-                  copiedLabel={messages.copied}
+        <>
+          <div
+            className={`turn-assistant${isHighlighted ? " is-quote-highlighted" : ""}`}
+            data-quote-entry-id={entry.id}
+            data-quote-turn={turnIndex}
+            data-quote-agent={agentDisplay}
+          >
+            <div className="turn-meta">
+              <ProviderGlyph agentId={agentDisplay} size={11.5} branded />
+              <span>{agentNameById.get(agentDisplay) || agentDisplay}</span>
+              {modelDisplay && (
+                <>
+                  <span>·</span>
+                  <span>{modelDisplay}</span>
+                </>
+              )}
+              <span>·</span>
+              <span>{entry.isStreaming ? "streaming" : trackLabel}</span>
+              {dur && (
+                <>
+                  <span>·</span>
+                  <span>{dur}</span>
+                </>
+              )}
+              {typeof tokens === "number" && tokens > 0 && (
+                <>
+                  <span>·</span>
+                  <span>{tokens} tok</span>
+                </>
+              )}
+              {!entry.isStreaming && entry.text?.trim() && (
+                <span className="turn-action-group">
+                  {onForkBranch && (
+                    <button
+                      type="button"
+                      className="turn-quote-btn"
+                      title={messages.turnGraphForkTooltip}
+                      aria-label={messages.turnGraphForkTooltip}
+                      onClick={() => onForkBranch(entry.id)}
+                    >
+                      <GitBranch size={11.5} />
+                    </button>
+                  )}
+                  {onQuote && (
+                    <button
+                      type="button"
+                      className="turn-quote-btn"
+                      title={messages.quoteMessage}
+                      aria-label={messages.quoteMessage}
+                      onClick={() =>
+                        onQuote(
+                          buildQuoteAttachment({
+                            sessionId,
+                            sourceEntryId: entry.id,
+                            turnIndex,
+                            agentId: agentDisplay,
+                            quotedText: entry.text,
+                            messages,
+                          }),
+                        )
+                      }
+                    >
+                      <Quote size={11.5} />
+                    </button>
+                  )}
+                  <CopyMessageButton
+                    text={entry.text}
+                    copyLabel={messages.copyMessage}
+                    copiedLabel={messages.copied}
+                  />
+                </span>
+              )}
+            </div>
+            <MarkdownView
+              content={entry.text || " "}
+              streaming={Boolean(entry.isStreaming)}
+              copyLabel={messages.copyCode}
+              copiedLabel={messages.copied}
+              imageLabels={{
+                inspect: messages.inspectImage,
+                notFound: messages.imageNotFound,
+                loading: messages.loadingImage,
+              }}
+              onOpenFile={onOpenFile}
+              imageResolver={imageResolver}
+              onOpenLightbox={onOpenLightbox}
+            />
+            {entry.summaryOfBranchId && provenanceLabel && (
+              <button
+                type="button"
+                className="branch-provenance-chip"
+                data-testid={`branch-provenance-${entry.summaryOfBranchId}`}
+                onClick={() => onInspectBranch?.(entry.summaryOfBranchId!)}
+              >
+                <GitMerge size={11} />
+                <ProviderGlyph
+                  agentId={sourceBranch?.agentProfileId || agentDisplay}
+                  size={11.5}
+                  branded
                 />
-              </span>
+                <span>{messages.branchProvenanceLandedFrom(provenanceLabel)}</span>
+                {provenanceTurns > 0 && (
+                  <span className="mono" style={{ opacity: 0.78 }}>
+                    · {messages.branchProvenanceTurns(provenanceTurns)}
+                  </span>
+                )}
+                {landedBy === "agent" && (
+                  <span className="branch-provenance-origin">
+                    {messages.branchCardReturnedByAgent}
+                  </span>
+                )}
+                {landedBy === "auto" && (
+                  <span className="branch-provenance-origin">
+                    {messages.branchCardAutoLanded}
+                  </span>
+                )}
+                {onInspectBranch && (
+                  <span className="branch-provenance-link">
+                    {messages.branchProvenanceInspect}
+                  </span>
+                )}
+              </button>
             )}
           </div>
-          <MarkdownView
-            content={entry.text || " "}
-            streaming={Boolean(entry.isStreaming)}
-            copyLabel={messages.copyCode}
-            copiedLabel={messages.copied}
-            imageLabels={{
-              inspect: messages.inspectImage,
-              notFound: messages.imageNotFound,
-              loading: messages.loadingImage,
-            }}
-            onOpenFile={onOpenFile}
-            imageResolver={imageResolver}
-            onOpenLightbox={onOpenLightbox}
-          />
-        </div>
+          {inlineStrip}
+        </>
       );
     }
   }
@@ -1399,7 +1594,16 @@ const MemoTranscriptBlock = memo(
     prev.opts.onOpenFile === next.opts.onOpenFile &&
     prev.opts.imageResolver === next.opts.imageResolver &&
     prev.opts.onOpenLightbox === next.opts.onOpenLightbox &&
-    prev.opts.onQuote === next.opts.onQuote,
+    prev.opts.onQuote === next.opts.onQuote &&
+    prev.opts.onForkBranch === next.opts.onForkBranch &&
+    prev.opts.onInspectBranch === next.opts.onInspectBranch &&
+    prev.opts.branchesByAnchor === next.opts.branchesByAnchor &&
+    prev.opts.branchById === next.opts.branchById &&
+    prev.opts.streamingBranchIds === next.opts.streamingBranchIds &&
+    prev.opts.landingBranchIds === next.opts.landingBranchIds &&
+    (prev.block.kind !== "entry" ||
+      !prev.opts.branchesByAnchor.has(prev.block.entry.id) ||
+      prev.opts.allEntries === next.opts.allEntries),
 );
 
 const VIRTUAL_BLOCK_GAP_PX = 18;
@@ -1583,6 +1787,17 @@ export function TranscriptEntryList({
   loadingMoreBefore = false,
   loadMoreError = null,
   onLoadEarlier,
+  sideBranches,
+  agents,
+  streamingBranchIds,
+  landingBranchIds,
+  onForkBranch,
+  onLandBranch,
+  onLandBranches,
+  onPruneBranch,
+  onTogglePinBranch,
+  onCancelBranch,
+  onInspectBranch,
   forceVirtualize = false,
 }: TranscriptEntryListProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -1671,10 +1886,45 @@ export function TranscriptEntryList({
     const map = new Map<string, number>();
     let turn = 0;
     for (const entry of entries) {
+      if (entry.branchId || entry.detached) continue;
       if (entry.type === "user_prompt") {
         turn += 1;
       }
       map.set(entry.id, Math.max(1, turn));
+    }
+    return map;
+  }, [entries]);
+
+  const agentNameById = useMemo(() => buildAgentNameMap(agents), [agents]);
+
+  const branchesByAnchor = useMemo(() => {
+    const map = new Map<string, SideBranchRecord[]>();
+    if (!sideBranches?.length) return map;
+    for (const branch of sideBranches) {
+      if (branch.status === "detached") continue;
+      const list = map.get(branch.anchorEntryId) ?? [];
+      list.push(branch);
+      map.set(branch.anchorEntryId, list);
+    }
+    return map;
+  }, [sideBranches]);
+
+  const branchById = useMemo(() => {
+    const map = new Map<string, SideBranchRecord>();
+    if (!sideBranches?.length) return map;
+    for (const branch of sideBranches) {
+      map.set(branch.branchId, branch);
+    }
+    return map;
+  }, [sideBranches]);
+
+  const branchTurnCountById = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const entry of entries) {
+      if (!entry.branchId || entry.detached) continue;
+      if (entry.type === "assistant_message") {
+        map.set(entry.branchId, (map.get(entry.branchId) ?? 0) + 1);
+      }
     }
     return map;
   }, [entries]);
@@ -1909,11 +2159,25 @@ export function TranscriptEntryList({
       messages,
       turnByEntryId,
       highlightedEntryId,
+      allEntries: entries,
+      branchesByAnchor,
+      branchById,
+      branchTurnCountById,
+      agentNameById,
+      streamingBranchIds,
+      landingBranchIds,
       onJumpToEntry: handleJumpToEntry,
       onOpenFile,
       imageResolver,
       onOpenLightbox,
       onQuote,
+      onForkBranch,
+      onLandBranch,
+      onLandBranches,
+      onPruneBranch,
+      onTogglePinBranch,
+      onCancelBranch,
+      onInspectBranch,
     }),
     [
       sessionId,
@@ -1925,17 +2189,35 @@ export function TranscriptEntryList({
       messages,
       turnByEntryId,
       highlightedEntryId,
+      entries,
+      branchesByAnchor,
+      branchById,
+      branchTurnCountById,
+      agentNameById,
+      streamingBranchIds,
+      landingBranchIds,
       handleJumpToEntry,
       onOpenFile,
       imageResolver,
       onOpenLightbox,
       onQuote,
+      onForkBranch,
+      onLandBranch,
+      onLandBranches,
+      onPruneBranch,
+      onTogglePinBranch,
+      onCancelBranch,
+      onInspectBranch,
     ],
   );
 
+  const activeMainlineCount = useMemo(
+    () => entries.filter((e) => !e.branchId && !e.detached).length,
+    [entries],
+  );
   const remainingOlder =
-    typeof totalEntryCount === "number" && totalEntryCount > entries.length
-      ? totalEntryCount - entries.length
+    typeof totalEntryCount === "number" && totalEntryCount > activeMainlineCount
+      ? totalEntryCount - activeMainlineCount
       : null;
 
   const isJsdom =

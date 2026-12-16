@@ -489,4 +489,167 @@ describe("HubSocket", () => {
     expect(listRes.sessions[0].nodeId).toBe("node-a");
     sock.close();
   });
+
+  it("correlates ADR 0007 *.result frames (broadcast, land, land_batch, peek, reset, dispose) and emits unsolicited session.branch.disposed", async () => {
+    const mockClient = {
+      baseUrl: "http://localhost:8787",
+      issueWSTicket: vi.fn(async () => ({
+        ok: true,
+        ticket: "pgtkt_adr7",
+        expiresAt: new Date(Date.now() + 30_000).toISOString(),
+        ttlSeconds: 30,
+      })),
+    };
+    const disposedEvents: Array<{ nodeId: string; branchId: string }> = [];
+
+    const sock = new HubSocket(
+      mockClient,
+      {
+        onBranchDisposed: (nodeId, payload) =>
+          disposedEvents.push({ nodeId, branchId: payload.branchId }),
+      },
+      { WebSocketImpl: FakeWebSocket as unknown as typeof WebSocket },
+    );
+    sock.connect();
+    await Promise.resolve();
+    const ws = FakeWebSocket.instances[0];
+    ws.simulateOpen();
+
+    // 1. session.branch.broadcast -> session.branch.broadcast.result
+    const bcPromise = sock.broadcastBranches({
+      nodeId: "node-a",
+      sessionId: "sess-1",
+      prompt: "Compare plans",
+      targets: [{ agentProfileId: "codex" }, { agentProfileId: "agy" }],
+      autoLand: false,
+      returnPolicy: "manual",
+    });
+    const bcEnv = ws.parsedSent()[0];
+    expect(bcEnv.type).toBe("session.branch.broadcast");
+    ws.simulateMessage({
+      type: "session.branch.broadcast.result",
+      nodeId: "node-a",
+      correlationId: bcEnv.id,
+      payload: {
+        sessionId: "sess-1",
+        anchorEntryId: "u1",
+        mainlineEpoch: 1,
+        branches: [
+          {
+            branchId: "br-1",
+            anchorEntryId: "u1",
+            agentProfileId: "codex",
+            status: "active",
+            mainlineEpoch: 1,
+            createdAt: "2026-12-16T12:00:00Z",
+          },
+        ],
+      },
+    });
+    const bcRes = await bcPromise;
+    expect(bcRes.anchorEntryId).toBe("u1");
+    expect(bcRes.branches).toHaveLength(1);
+
+    // 2. session.branch.land_batch -> session.branch.land_batch.result
+    const batchPromise = sock.landBranchesBatch({
+      nodeId: "node-a",
+      sessionId: "sess-1",
+      branchIds: ["br-1", "br-2"],
+      switchAdopted: false,
+      landedBy: "user",
+    });
+    const batchEnv = ws.parsedSent()[1];
+    expect(batchEnv.type).toBe("session.branch.land_batch");
+    expect(batchEnv.payload).toMatchObject({
+      sessionId: "sess-1",
+      branchIds: ["br-1", "br-2"],
+      switchAdopted: false,
+    });
+    ws.simulateMessage({
+      type: "session.branch.land_batch.result",
+      nodeId: "node-a",
+      correlationId: batchEnv.id,
+      payload: {
+        sessionId: "sess-1",
+        mainlineEpoch: 1,
+        items: [
+          { branchId: "br-1", summaryEntryId: "land-1", directInserted: true, disposedUpstream: true },
+          { branchId: "br-2", summaryEntryId: "land-2", directInserted: true, disposedUpstream: true },
+        ],
+      },
+    });
+    const batchRes = await batchPromise;
+    expect(batchRes.items).toHaveLength(2);
+
+    // 3. session.branch.peek -> session.branch.peek.result
+    const peekPromise = sock.peekBranch({
+      nodeId: "node-a",
+      sessionId: "sess-1",
+      branchId: "br-1",
+      includeSiblingSummaries: true,
+    });
+    const peekEnv = ws.parsedSent()[2];
+    expect(peekEnv.type).toBe("session.branch.peek");
+    ws.simulateMessage({
+      type: "session.branch.peek.result",
+      nodeId: "node-a",
+      correlationId: peekEnv.id,
+      payload: {
+        sessionId: "sess-1",
+        mainlineEpoch: 1,
+        mainlineDelta: [],
+        siblingSummaries: [
+          {
+            branchId: "br-2",
+            agentProfileId: "agy",
+            status: "active",
+            anchorEntryId: "u1",
+            summaryPreview: "Hybrid approach",
+          },
+        ],
+      },
+    });
+    const peekRes = await peekPromise;
+    expect(peekRes.siblingSummaries[0]?.branchId).toBe("br-2");
+
+    // 4. session.mainline.reset -> session.mainline.reset.result
+    const resetPromise = sock.resetMainline({
+      nodeId: "node-a",
+      sessionId: "sess-1",
+      anchorEntryId: "u1",
+    });
+    const resetEnv = ws.parsedSent()[3];
+    expect(resetEnv.type).toBe("session.mainline.reset");
+    ws.simulateMessage({
+      type: "session.mainline.reset.result",
+      nodeId: "node-a",
+      correlationId: resetEnv.id,
+      payload: {
+        sessionId: "sess-1",
+        anchorEntryId: "u1",
+        previousEpoch: 1,
+        mainlineEpoch: 2,
+        detachedEntryIds: ["e-2"],
+        detachedBranchIds: ["br-1"],
+        invalidatedHandleKeys: [],
+      },
+    });
+    const resetRes = await resetPromise;
+    expect(resetRes.mainlineEpoch).toBe(2);
+
+    // 5. Unsolicited session.branch.disposed fan-out fires onBranchDisposed
+    ws.simulateMessage({
+      type: "session.branch.disposed",
+      nodeId: "node-a",
+      payload: {
+        sessionId: "sess-1",
+        branchId: "br-agent-auto",
+        agentProfileId: "codex",
+        reason: "landed",
+        closedUpstream: true,
+      },
+    });
+    expect(disposedEvents).toEqual([{ nodeId: "node-a", branchId: "br-agent-auto" }]);
+    sock.close();
+  });
 });

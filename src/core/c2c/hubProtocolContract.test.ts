@@ -156,4 +156,83 @@ describe("Hub Protocol v1 golden contract fixtures", () => {
     expect(cases.node_file_transfer_abort?.type).toBe("node.file.transfer.abort");
     expect(cases.node_file_transfer_abort?.payload.reason).toBe("user_removed_attachment");
   });
+
+  it("validates all 16 ADR 0007 golden branch & mainline epoch envelopes", () => {
+    expect(cases.session_mainline_reset?.type).toBe("session.mainline.reset");
+    expect(cases.session_mainline_reset?.payload.anchorEntryId).toBe("entry-2");
+
+    expect(cases.session_mainline_reset_result?.type).toBe("session.mainline.reset.result");
+    expect(cases.session_mainline_reset_result?.correlationId).toBe("golden-reset-1");
+    expect(cases.session_mainline_reset_result?.payload.mainlineEpoch).toBe(1);
+
+    expect(cases.session_mainline_undo_reset?.type).toBe("session.mainline.undo_reset");
+    expect(cases.session_mainline_undo_reset?.payload.sessionId).toBe("sess-golden-1");
+
+    expect(cases.session_branch_dispose?.type).toBe("session.branch.dispose");
+    expect(cases.session_branch_dispose?.payload.branchId).toBe("br-1");
+
+    expect(cases.session_branch_disposed?.type).toBe("session.branch.disposed");
+    expect(cases.session_branch_disposed?.payload.closedUpstream).toBe(true);
+
+    expect(cases.session_branch_broadcast?.type).toBe("session.branch.broadcast");
+    expect(Array.isArray(cases.session_branch_broadcast?.payload.targets)).toBe(true);
+
+    expect(cases.session_branch_broadcast_result?.type).toBe("session.branch.broadcast.result");
+    expect(cases.session_branch_broadcast_result?.correlationId).toBe("golden-branch-broadcast-1");
+
+    expect(cases.session_branch_fork?.type).toBe("session.branch.fork");
+    expect(cases.session_branch_fork?.payload.anchorEntryId).toBe("entry-10");
+
+    expect(cases.session_branch_land?.type).toBe("session.branch.land");
+    expect(cases.session_branch_land?.payload.disposeUpstream).toBe(true);
+
+    expect(cases.session_branch_land_result?.type).toBe("session.branch.land.result");
+    expect(cases.session_branch_land_result?.correlationId).toBe("golden-branch-land-1");
+
+    expect(cases.session_branch_prune?.type).toBe("session.branch.prune");
+    expect(cases.session_branch_prune?.payload.branchId).toBe("br-agy-1");
+
+    expect(cases.session_branch_peek?.type).toBe("session.branch.peek");
+    expect(cases.session_branch_peek?.payload.includeSiblingSummaries).toBe(true);
+
+    expect(cases.session_branch_peek_result?.type).toBe("session.branch.peek.result");
+    expect(cases.session_branch_peek_result?.correlationId).toBe("golden-branch-peek-1");
+
+    expect(cases.session_branch_send?.type).toBe("session.branch.send");
+    expect(cases.session_branch_send?.payload.branchId).toBe("br-codex-1");
+
+    expect(cases.session_branch_update?.type).toBe("session.branch.update");
+    expect(cases.session_branch_update?.payload.pinned).toBe(true);
+
+    expect(cases.session_branch_restore?.type).toBe("session.branch.restore");
+    expect(cases.session_branch_restore?.payload.branchId).toBe("br-agy-1");
+
+    expect(cases.session_branch_broadcast_rich?.type).toBe("session.branch.broadcast");
+    expect(cases.session_branch_broadcast_rich?.payload.returnPolicy).toBe("agent_decided");
+    expect(cases.session_branch_broadcast_rich?.payload.maxRounds).toBe(2);
+
+    expect(cases.session_branch_land_batch?.type).toBe("session.branch.land_batch");
+    expect(cases.session_branch_land_batch?.payload.branchIds).toEqual([
+      "br-agy-1",
+      "br-deepseek-1",
+    ]);
+    expect(cases.session_branch_land_batch?.payload.switchAdopted).toBe(false);
+
+    expect(cases.session_branch_land_batch_result?.type).toBe(
+      "session.branch.land_batch.result",
+    );
+    expect(cases.session_branch_land_batch_result?.correlationId).toBe(
+      "golden-branch-land-batch-1",
+    );
+    expect(
+      Array.isArray(cases.session_branch_land_batch_result?.payload.items),
+    ).toBe(true);
+
+    expect(cases.session_branch_cancel?.type).toBe("session.branch.cancel");
+    expect(cases.session_branch_cancel?.payload.branchId).toBe("br-deepseek-1");
+
+    expect(cases.session_search_branch_scope?.type).toBe("session.search");
+    expect(cases.session_search_branch_scope?.payload.scope).toBe("branch");
+    expect(cases.session_search_branch_scope?.payload.branchId).toBe("br-agy-1");
+  });
 });

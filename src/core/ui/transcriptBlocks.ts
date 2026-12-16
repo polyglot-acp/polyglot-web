@@ -104,10 +104,21 @@ function makeUniqueKey(base: string, seen: Set<string>): string {
  * into unified borderless `trace` blocks while collapsing consecutive
  * `tool_call` runs inside each trace.
  */
-export function groupTranscriptBlocks(entries: TranscriptEntry[]): TranscriptBlock[] {
+export interface GroupTranscriptBlocksOptions {
+  /** When set, selects entries belonging strictly to this side branch instead of mainline. */
+  branchId?: string | null;
+  includeDetached?: boolean;
+}
+
+export function groupTranscriptBlocks(
+  entries: TranscriptEntry[],
+  options?: GroupTranscriptBlocksOptions,
+): TranscriptBlock[] {
   const blocks: TranscriptBlock[] = [];
   const seenBlockKeys = new Set<string>();
   const seenTraceItemKeys = new Set<string>();
+  const targetBranchId = options?.branchId ?? null;
+  const includeDetached = options?.includeDetached ?? false;
 
   let currentTrace: { key: string; items: TraceItem[] } | null = null;
 
@@ -124,7 +135,12 @@ export function groupTranscriptBlocks(entries: TranscriptEntry[]): TranscriptBlo
 
   for (let i = 0; i < entries.length; i += 1) {
     const entry = entries[i];
-    if (entry.detached || entry.branchId) {
+    if (!includeDetached && entry.detached) {
+      continue;
+    }
+    if (targetBranchId) {
+      if (entry.branchId !== targetBranchId) continue;
+    } else if (entry.branchId) {
       continue;
     }
     if (entry.type === "thought" || entry.type === "tool_call") {

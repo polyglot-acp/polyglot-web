@@ -1,6 +1,11 @@
-import { LogOut, Monitor, Moon, Sun } from "lucide-react";
+import { GitBranch, LogOut, Monitor, Moon, Sun } from "lucide-react";
 
-import type { ConnectionConfig, HealthResponse, MeResponse } from "../../core/api/types";
+import type {
+  BranchReturnPolicy,
+  ConnectionConfig,
+  HealthResponse,
+  MeResponse,
+} from "../../core/api/types";
 import type { Locale, Messages } from "../../core/i18n/messages";
 import {
   ACCENT_PRESETS,
@@ -17,6 +22,9 @@ export interface SettingsViewProps {
   atmosphereId: string;
   atmosphereOptions: Readonly<Record<string, string>>;
   locale: Locale;
+  defaultSingleRoundDispatch: boolean;
+  defaultBranchReturnPolicy: BranchReturnPolicy;
+  agentAutonomousBranchingEnabled: boolean;
   connection: ConnectionConfig;
   health: HealthResponse | null;
   me: MeResponse | null;
@@ -26,6 +34,9 @@ export interface SettingsViewProps {
   onChangeAtmosphere: (pluginId: string) => void;
   onChangeAtmosphereOption: (key: string, value: string) => void;
   onChangeLocale: (locale: Locale) => void;
+  onChangeDefaultSingleRoundDispatch: (enabled: boolean) => void;
+  onChangeDefaultBranchReturnPolicy: (policy: BranchReturnPolicy) => void;
+  onChangeAgentAutonomousBranchingEnabled: (enabled: boolean) => void;
   onDisconnect: () => void;
 }
 
@@ -36,6 +47,9 @@ export function SettingsView({
   atmosphereId,
   atmosphereOptions,
   locale,
+  defaultSingleRoundDispatch,
+  defaultBranchReturnPolicy,
+  agentAutonomousBranchingEnabled,
   connection,
   health,
   me,
@@ -45,6 +59,9 @@ export function SettingsView({
   onChangeAtmosphere,
   onChangeAtmosphereOption,
   onChangeLocale,
+  onChangeDefaultSingleRoundDispatch,
+  onChangeDefaultBranchReturnPolicy,
+  onChangeAgentAutonomousBranchingEnabled,
   onDisconnect,
 }: SettingsViewProps) {
   const atmospherePlugins = atmosphereRegistry.list();
@@ -219,6 +236,84 @@ export function SettingsView({
                 English
               </button>
             </div>
+          </div>
+        </div>
+
+        <div className="tonal-card" data-testid="settings-branching-card">
+          <div className="tonal-card-title" style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+            <GitBranch size={12} />
+            <span>{messages.settingsBranchingTitle}</span>
+          </div>
+
+          <div className="field">
+            <label>{messages.settingsSingleRoundLabel}</label>
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+              <button
+                type="button"
+                className={`quiet-toggle ${defaultSingleRoundDispatch ? "active" : ""}`}
+                onClick={() => onChangeDefaultSingleRoundDispatch(true)}
+              >
+                {messages.settingsSingleRoundOn}
+              </button>
+              <button
+                type="button"
+                className={`quiet-toggle ${!defaultSingleRoundDispatch ? "active" : ""}`}
+                onClick={() => onChangeDefaultSingleRoundDispatch(false)}
+              >
+                {messages.settingsSingleRoundOff}
+              </button>
+            </div>
+            <span style={{ fontSize: 11.5, color: "var(--text-muted)", lineHeight: 1.45 }}>
+              {messages.settingsSingleRoundHint}
+            </span>
+          </div>
+
+          <div className="field">
+            <label>{messages.settingsDefaultReturnPolicyLabel}</label>
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+              {(
+                [
+                  { id: "direct", label: messages.composerBroadcastPolicyDirect },
+                  { id: "manual", label: messages.composerBroadcastPolicyManual },
+                  { id: "agent_decided", label: messages.composerBroadcastPolicyAgent },
+                ] as const
+              ).map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  className={`quiet-toggle ${defaultBranchReturnPolicy === item.id ? "active" : ""}`}
+                  onClick={() => onChangeDefaultBranchReturnPolicy(item.id)}
+                >
+                  {item.label}
+                </button>
+              ))}
+            </div>
+            <span style={{ fontSize: 11.5, color: "var(--text-muted)", lineHeight: 1.45 }}>
+              {messages.settingsDefaultReturnPolicyHint}
+            </span>
+          </div>
+
+          <div className="field">
+            <label>{messages.settingsAutonomousBranchingLabel}</label>
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+              <button
+                type="button"
+                className={`quiet-toggle ${agentAutonomousBranchingEnabled ? "active" : ""}`}
+                onClick={() => onChangeAgentAutonomousBranchingEnabled(true)}
+              >
+                {messages.settingsEnabled}
+              </button>
+              <button
+                type="button"
+                className={`quiet-toggle ${!agentAutonomousBranchingEnabled ? "active" : ""}`}
+                onClick={() => onChangeAgentAutonomousBranchingEnabled(false)}
+              >
+                {messages.settingsDisabled}
+              </button>
+            </div>
+            <span style={{ fontSize: 11.5, color: "var(--text-muted)", lineHeight: 1.45 }}>
+              {messages.settingsAutonomousBranchingHint}
+            </span>
           </div>
         </div>
 

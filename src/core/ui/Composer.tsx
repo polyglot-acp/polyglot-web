@@ -7,6 +7,7 @@ import {
   CornerDownLeft,
   EyeOff,
   Flag,
+  GitBranch,
   Globe,
   ListChecks,
   Maximize2,
@@ -27,6 +28,8 @@ import {
 
 import type {
   BackgroundTaskRecord,
+  BranchReturnPolicy,
+  BranchTargetSpec,
   ComposerAttachment,
   ComposerShellMode,
   ComposerWorkflowModeId,
@@ -74,12 +77,20 @@ import { ComposerFocusModal } from "./ComposerFocusModal";
 import { LunarPhaseGlyph, lunarPhaseForChoice } from "./LunarPhaseGlyph";
 import { ProviderGlyph } from "./ProviderGlyph";
 
+export interface ComposerBroadcastSpec {
+  targets: BranchTargetSpec[];
+  autoLand: boolean;
+  returnPolicy: BranchReturnPolicy;
+  maxRounds?: number;
+}
+
 export interface ComposerSubmitPayload {
   text: string;
   attachments: ComposerAttachment[];
   workflowModeName?: ComposerWorkflowModeId;
   dispatchMode?: PromptDispatchMode;
   forceInterrupt?: boolean;
+  broadcast?: ComposerBroadcastSpec;
 }
 
 export interface ComposerRemoteContext {
@@ -102,6 +113,11 @@ export interface ComposerRemoteContext {
   steerPhase?: SteerPhase;
   steerBuffer?: QueuedPromptItem[];
   backgroundTasks?: BackgroundTaskRecord[];
+  broadcastSupported?: boolean;
+  broadcastToggleSeq?: number;
+  defaultSingleRoundDispatch?: boolean;
+  defaultBranchReturnPolicy?: BranchReturnPolicy;
+  agentAutonomousBranchingEnabled?: boolean;
   onForceInterruptSteer?: () => void;
   onSetConfig?: (configId: string, value: string) => void;
   onSwitchProvider?: (targetAgentId: string) => void;
@@ -328,6 +344,119 @@ export function Composer({
   // Focused Prompt Editor modal state (mirrors Desktop ComposerFocusDialog)
   const [focusModalOpen, setFocusModalOpen] = useState(false);
 
+  // ADR 0007 Multi-Agent Broadcast state (synced with Settings defaults)
+  const availableBroadcastAgents = useMemo(() => {
+    const raw = remoteContext?.agents ?? [];
+    return raw.filter((a) => a.installed !== false);
+  }, [remoteContext?.agents]);
+  const canBroadcast = Boolean(
+    remoteContext &&
+      remoteContext.broadcastSupported !== false &&
+      availableBroadcastAgents.length > 0 &&
+      shellMode === null,
+  );
+  const defaultSingleRound = remoteContext?.defaultSingleRoundDispatch ?? true;
+  const defaultReturnPolicy: BranchReturnPolicy =
+    remoteContext?.defaultBranchReturnPolicy ?? "direct";
+  const autonomousEnabled = remoteContext?.agentAutonomousBranchingEnabled ?? true;
+
+  const [broadcastEnabled, setBroadcastEnabled] = useState(false);
+  const [broadcastTargetIds, setBroadcastTargetIds] = useState<string[]>([]);
+  const [broadcastReturnPolicy, setBroadcastReturnPolicy] =
+    useState<BranchReturnPolicy>(defaultReturnPolicy);
+  const [broadcastOneRound, setBroadcastOneRound] = useState<boolean>(defaultSingleRound);
+  const broadcastPolicyTouchedRef = useRef(false);
+  const broadcastRoundTouchedRef = useRef(false);
+  const lastBroadcastToggleSeqRef = useRef(remoteContext?.broadcastToggleSeq ?? 0);
+
+  useEffect(() => {
+    if (!broadcastPolicyTouchedRef.current) {
+      setBroadcastReturnPolicy(defaultReturnPolicy);
+    }
+  }, [defaultReturnPolicy]);
+
+  useEffect(() => {
+    if (!broadcastRoundTouchedRef.current) {
+      setBroadcastOneRound(defaultSingleRound);
+    }
+  }, [defaultSingleRound]);
+
+  useEffect(() => {
+    if (!autonomousEnabled && broadcastReturnPolicy === "agent_decided") {
+      setBroadcastReturnPolicy("manual");
+    }
+  }, [autonomousEnabled, broadcastReturnPolicy]);
+
+  useEffect(() => {
+    if (!canBroadcast && broadcastEnabled) {
+      setBroadcastEnabled(false);
+    }
+  }, [broadcastEnabled, canBroadcast]);
+
+  const ensureDefaultBroadcastTargets = useCallback(() => {
+    setBroadcastTargetIds((prev) => {
+      const validPrev = prev.filter((id) =>
+        availableBroadcastAgents.some((a) => a.id === id),
+      );
+      if (validPrev.length > 0) return validPrev;
+      const ordered: string[] = [];
+      if (
+        remoteContext?.agentId &&
+        availableBroadcastAgents.some((a) => a.id === remoteContext.agentId)
+      ) {
+        ordered.push(remoteContext.agentId);
+      }
+      for (const ag of availableBroadcastAgents) {
+        if (!ordered.includes(ag.id)) ordered.push(ag.id);
+        if (ordered.length >= 2) break;
+      }
+      return ordered;
+    });
+  }, [availableBroadcastAgents, remoteContext?.agentId]);
+
+  const toggleBroadcastMode = useCallback(() => {
+    if (!canBroadcast) return;
+    setBroadcastEnabled((prev) => {
+      const next = !prev;
+      if (next) {
+        ensureDefaultBroadcastTargets();
+        broadcastPolicyTouchedRef.current = false;
+        broadcastRoundTouchedRef.current = false;
+        setBroadcastReturnPolicy(
+          !autonomousEnabled && defaultReturnPolicy === "agent_decided"
+            ? "manual"
+            : defaultReturnPolicy,
+        );
+        setBroadcastOneRound(defaultSingleRound);
+      }
+      return next;
+    });
+  }, [
+    autonomousEnabled,
+    canBroadcast,
+    defaultReturnPolicy,
+    defaultSingleRound,
+    ensureDefaultBroadcastTargets,
+  ]);
+
+  useEffect(() => {
+    const seq = remoteContext?.broadcastToggleSeq ?? 0;
+    if (seq > lastBroadcastToggleSeqRef.current) {
+      lastBroadcastToggleSeqRef.current = seq;
+      toggleBroadcastMode();
+    }
+  }, [remoteContext?.broadcastToggleSeq, toggleBroadcastMode]);
+
+  const toggleBroadcastTarget = useCallback((agentId: string) => {
+    setBroadcastTargetIds((prev) => {
+      if (prev.includes(agentId)) {
+        return prev.length > 1 ? prev.filter((id) => id !== agentId) : prev;
+      }
+      if (prev.length >= 4) return prev;
+      return [...prev, agentId];
+    });
+  }, []);
+
   const canUseShell = Boolean(remoteContext?.onRunShellCommand);
   const canUploadFiles = Boolean(
     remoteContext?.onUploadFile && !remoteContext.offline && shellMode === null,
@@ -502,13 +631,15 @@ export function Composer({
       ? messages.shellPrivatePlaceholder
       : shellMode === "agentAware"
         ? messages.shellSharedPlaceholder
-        : workflowMode
-          ? workflowMode.hintText
-          : canDispatchWhileBusy
-            ? messages.remoteBusyPlaceholder
-            : remoteContext
-              ? messages.remoteComposerPlaceholder(remoteContext.nodeName)
-              : messages.composerPlaceholder;
+        : broadcastEnabled && canBroadcast && broadcastTargetIds.length > 0
+          ? messages.composerBroadcastPlaceholder(broadcastTargetIds.length)
+          : workflowMode
+            ? workflowMode.hintText
+            : canDispatchWhileBusy
+              ? messages.remoteBusyPlaceholder
+              : remoteContext
+                ? messages.remoteComposerPlaceholder(remoteContext.nodeName)
+                : messages.composerPlaceholder;
 
   const isDisabledSend =
     shellMode !== null
@@ -1047,21 +1178,49 @@ export function Composer({
         const { comment: _unused, ...rest } = a;
         return rest;
       });
+      const effectiveBroadcastTargets =
+        broadcastEnabled && canBroadcast
+          ? broadcastTargetIds.filter((id) =>
+              availableBroadcastAgents.some((a) => a.id === id),
+            )
+          : [];
+      const activeBroadcast: ComposerBroadcastSpec | undefined =
+        effectiveBroadcastTargets.length > 0
+          ? {
+              targets: effectiveBroadcastTargets.slice(0, 4).map((agentProfileId) => ({
+                agentProfileId,
+              })),
+              autoLand: broadcastReturnPolicy === "direct",
+              returnPolicy: broadcastReturnPolicy,
+              ...(broadcastOneRound ? { maxRounds: 1 } : {}),
+            }
+          : undefined;
+
       const payload: ComposerSubmitPayload = {
         text: value,
         attachments: normalizedAttachments,
         workflowModeName: workflowMode?.slashName,
         ...(dispatchMode ? { dispatchMode } : {}),
         ...(forceInterrupt ? { forceInterrupt: true } : {}),
+        ...(activeBroadcast ? { broadcast: activeBroadcast } : {}),
       };
       setAttachments([]);
       setLatestAddedQuoteId(null);
       setWorkflowMode(null);
+      if (activeBroadcast && broadcastOneRound) {
+        setBroadcastEnabled(false);
+      }
       onSubmit(payload);
     },
     [
       attachments,
+      availableBroadcastAgents,
+      broadcastEnabled,
+      broadcastOneRound,
+      broadcastReturnPolicy,
+      broadcastTargetIds,
       busy,
+      canBroadcast,
       canDispatchWhileBusy,
       isDisabledSend,
       onChange,
@@ -1364,8 +1523,16 @@ export function Composer({
         className="composer-action-btn send"
         disabled={isDisabledSend}
         onClick={() => handleDispatchSubmit()}
-        title={messages.send}
-        aria-label={messages.send}
+        title={
+          broadcastEnabled && canBroadcast && broadcastTargetIds.length > 0
+            ? messages.composerBroadcastSendAction(broadcastTargetIds.length)
+            : messages.send
+        }
+        aria-label={
+          broadcastEnabled && canBroadcast && broadcastTargetIds.length > 0
+            ? messages.composerBroadcastSendAction(broadcastTargetIds.length)
+            : messages.send
+        }
       >
         <ArrowUp size={15} strokeWidth={2.25} />
       </button>
@@ -1574,6 +1741,27 @@ export function Composer({
               onSetConfig={remoteContext.onSetConfig}
             />
           )}
+
+          {canBroadcast && (
+            <>
+              <span className="composer-micro-dot" aria-hidden="true" />
+              <button
+                type="button"
+                data-testid="composer-broadcast-toggle"
+                className={`composer-ghost-toggle ${broadcastEnabled ? "active" : ""}`}
+                disabled={Boolean(remoteContext.offline)}
+                title={messages.composerBroadcastTooltip}
+                onClick={toggleBroadcastMode}
+              >
+                <GitBranch size={12} />
+                <span>
+                  {broadcastEnabled && broadcastTargetIds.length > 0
+                    ? `${messages.composerBroadcastToggle} (${broadcastTargetIds.length})`
+                    : messages.composerBroadcastToggle}
+                </span>
+              </button>
+            </>
+          )}
         </>
       ) : (
         <>
@@ -1702,6 +1890,99 @@ export function Composer({
             >
               <X size={11.5} />
             </button>
+          </div>
+        </div>
+      )}
+
+      {shellMode === null && broadcastEnabled && canBroadcast && (
+        <div className="composer-broadcast-strip" data-testid="composer-broadcast-strip">
+          <div className="composer-broadcast-row">
+            <span className="composer-broadcast-label">
+              <GitBranch size={11.5} />
+              <span>{messages.composerBroadcastTargetsLabel}</span>
+              <span className="composer-broadcast-meta mono">
+                {messages.composerBroadcastTargetsCount(broadcastTargetIds.length)} ·{" "}
+                {messages.composerBroadcastMaxTargetsHint}
+              </span>
+            </span>
+            <div className="composer-broadcast-chips">
+              {availableBroadcastAgents.map((ag) => {
+                const selected = broadcastTargetIds.includes(ag.id);
+                const maxed = !selected && broadcastTargetIds.length >= 4;
+                return (
+                  <button
+                    key={ag.id}
+                    type="button"
+                    className={`composer-broadcast-chip ${selected ? "selected" : ""}`}
+                    disabled={maxed}
+                    aria-pressed={selected}
+                    onClick={() => toggleBroadcastTarget(ag.id)}
+                  >
+                    <ProviderGlyph agentId={ag.id} size={12} branded />
+                    <span>{ag.name || ag.id}</span>
+                  </button>
+                );
+              })}
+            </div>
+            <button
+              type="button"
+              className="composer-mode-exit-btn"
+              aria-label={messages.cancel}
+              onClick={() => setBroadcastEnabled(false)}
+            >
+              <X size={12} />
+            </button>
+          </div>
+          <div className="composer-broadcast-row composer-broadcast-policy-row">
+            <span className="composer-broadcast-label">
+              {messages.composerBroadcastPolicyLabel}
+            </span>
+            <div className="composer-broadcast-segmented" role="group" aria-label={messages.composerBroadcastPolicyLabel}>
+              {(
+                [
+                  { id: "direct", label: messages.composerBroadcastPolicyDirect },
+                  { id: "manual", label: messages.composerBroadcastPolicyManual },
+                  ...(autonomousEnabled
+                    ? [{ id: "agent_decided" as const, label: messages.composerBroadcastPolicyAgent }]
+                    : []),
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  className={`composer-broadcast-seg-btn ${broadcastReturnPolicy === opt.id ? "active" : ""}`}
+                  aria-pressed={broadcastReturnPolicy === opt.id}
+                  onClick={() => {
+                    broadcastPolicyTouchedRef.current = true;
+                    setBroadcastReturnPolicy(opt.id);
+                  }}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+            <button
+              type="button"
+              data-testid="composer-broadcast-oneround"
+              className={`composer-broadcast-chip mono ${broadcastOneRound ? "selected" : ""}`}
+              aria-pressed={broadcastOneRound}
+              onClick={() => {
+                broadcastRoundTouchedRef.current = true;
+                setBroadcastOneRound((v) => !v);
+              }}
+              title={messages.settingsSingleRoundHint}
+            >
+              {broadcastOneRound
+                ? messages.composerBroadcastOneRound
+                : messages.composerBroadcastStayInBroadcast}
+            </button>
+          </div>
+          <div className="composer-broadcast-hint">
+            {broadcastReturnPolicy === "direct"
+              ? messages.composerBroadcastHintDirect
+              : broadcastReturnPolicy === "agent_decided"
+                ? messages.composerBroadcastHintAgent
+                : messages.composerBroadcastHintManual}
           </div>
         </div>
       )}

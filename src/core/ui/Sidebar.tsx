@@ -5,6 +5,7 @@ import {
   ChevronRight,
   Folder,
   FolderOpen,
+  GitBranch,
   Loader2,
   MessageSquare,
   Monitor,
@@ -290,6 +291,15 @@ export function Sidebar({
             <span>{sess.agentId ?? "acp"}</span>
             {sess.worktreeBranch && sess.worktreeBranch !== "main" && (
               <span className="session-branch-chip">{sess.worktreeBranch}</span>
+            )}
+            {(sess.activeBranchCount ?? 0) > 0 && (
+              <span
+                className="sidebar-branch-badge"
+                title={messages.topbarActiveBranches(sess.activeBranchCount ?? 0)}
+              >
+                <GitBranch size={9.5} />
+                <span>{messages.sidebarActiveBranches(sess.activeBranchCount ?? 0)}</span>
+              </span>
             )}
           </span>
           {rightMeta && (

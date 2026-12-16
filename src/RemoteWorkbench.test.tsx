@@ -1229,4 +1229,67 @@ describe("C2C Desktop WebSocket Remote Workbench", () => {
       modeId: "bypass-permissions",
     });
   });
+
+  it("wires ADR 0007 inline side branches, provenance chip, Turn Graph, Composer 1-round broadcast, and Settings persistence in Demo Mode", async () => {
+    render(<App />);
+    fireEvent.click(screen.getByRole("button", { name: /本地预览模式/ }));
+
+    fireEvent.click(screen.getByRole("button", { name: /^Home Desktop \(C2C\)/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Verify Hub WS ticket auth/ }));
+
+    // 1. Inline AnchorSideBranchesStrip & Landed Provenance Chip render automatically
+    expect(await screen.findByTestId("anchor-branches-strip-demo_u1")).toBeInTheDocument();
+    expect(screen.getByTestId("branch-card-demo-br-agy")).toBeInTheDocument();
+    expect(screen.getByTestId("branch-card-demo-br-codex")).toBeInTheDocument();
+    expect(screen.getByTestId("branch-provenance-demo-br-codex")).toBeInTheDocument();
+
+    // 2. Clicking the Topbar active branches pill opens ContextPanel straight onto Turn Graph
+    fireEvent.click(screen.getByTestId("topbar-active-branches-pill"));
+    expect(await screen.findByTestId("turn-graph-d3")).toBeInTheDocument();
+    expect(screen.getByTestId("tg-row-branch:demo-br-agy")).toBeInTheDocument();
+
+    // 3. Clicking the provenance chip opens the unified Branch Inspector Drawer
+    fireEvent.click(screen.getByTestId("branch-provenance-demo-br-codex"));
+    expect(await screen.findByTestId("tg-branch-checkout")).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => {
+      expect(screen.queryByTestId("tg-branch-checkout")).not.toBeInTheDocument();
+    });
+
+    // 4. Composer Multi-Agent Broadcast toggles on, defaults to 1-round auto-exit, and dispatches new branches
+    fireEvent.click(screen.getByTestId("composer-broadcast-toggle"));
+    expect(screen.getByTestId("composer-broadcast-strip")).toBeInTheDocument();
+    expect(screen.getByTestId("composer-broadcast-oneround")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+
+    const textarea = screen.getByPlaceholderText(/并行派发指令/);
+    fireEvent.change(textarea, { target: { value: "Compare retry backoff policies" } });
+    fireEvent.keyDown(textarea, { key: "Enter", code: "Enter" });
+
+    // Auto-exits broadcast mode after 1 round, and both Transcript & Turn Graph render the broadcast turn!
+    await waitFor(() => {
+      expect(screen.queryByTestId("composer-broadcast-strip")).not.toBeInTheDocument();
+    });
+    expect(
+      (await screen.findAllByText("Compare retry backoff policies")).length,
+    ).toBeGreaterThanOrEqual(2);
+
+    // 5. Settings -> Branching & Dispatch persists single-round + returnPolicy preferences
+    fireEvent.click(screen.getByRole("button", { name: /偏好设置/ }));
+    expect(await screen.findByTestId("settings-branching-card")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "保持多 Agent 派发态" }));
+    fireEvent.click(screen.getByRole("button", { name: "Agent 自主合入" }));
+    fireEvent.click(screen.getByRole("button", { name: "关闭" }));
+
+    const saved = JSON.parse(localStorage.getItem("polyglot_web_prefs_v1") || "{}") as Record<
+      string,
+      unknown
+    >;
+    expect(saved.defaultSingleRoundDispatch).toBe(false);
+    expect(saved.defaultBranchReturnPolicy).toBe("agent_decided");
+    expect(saved.agentAutonomousBranchingEnabled).toBe(false);
+  });
 });
