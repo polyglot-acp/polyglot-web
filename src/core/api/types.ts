@@ -151,6 +151,8 @@ export interface RemoteSessionHeader {
   hasPendingPermission?: boolean;
   hasPendingQuestion?: boolean;
   currentModelId?: string | null;
+  mainlineEpoch?: number;
+  activeBranchCount?: number;
   currentModelLabel?: string | null;
   currentModeId?: string | null;
   currentThoughtLevelLabel?: string | null;
@@ -232,6 +234,37 @@ export type ToolCallContent =
       exitCode?: number | null;
     };
 
+export interface SideBranchRecord {
+  branchId: string;
+  anchorEntryId: string;
+  agentProfileId: string;
+  status: "active" | "landed" | "detached";
+  mainlineEpoch: number;
+  title?: string | null;
+  worktreePath?: string | null;
+  summaryEntryId?: string | null;
+  detachedAtEpoch?: number | null;
+  createdAt: string;
+  updatedAt?: string | null;
+}
+
+export interface BranchHandleRecord {
+  branchId: string;
+  agentProfileId: string;
+  mainlineEpoch: number;
+  acpSessionId: string;
+  syncedEntryCount: number;
+  syncedUpToEntryId?: string | null;
+  status: "active" | "invalidated" | "disposed";
+}
+
+export interface BranchTargetSpec {
+  agentProfileId: string;
+  title?: string | null;
+  worktreePath?: string | null;
+  bypassPermissions?: boolean;
+}
+
 export interface UserPromptEntry {
   type: "user_prompt";
   id: string;
@@ -244,6 +277,9 @@ export interface UserPromptEntry {
   sourceSessionId?: string | null;
   sourceSessionTitle?: string | null;
   delegationDepth?: number | null;
+  branchId?: string | null;
+  detached?: boolean;
+  detachedAtEpoch?: number | null;
 }
 
 export interface AssistantMessageEntry {
@@ -258,6 +294,10 @@ export interface AssistantMessageEntry {
   modelLabel?: string | null;
   turnUsage?: TurnUsage | null;
   turnDurationMs?: number | null;
+  branchId?: string | null;
+  detached?: boolean;
+  detachedAtEpoch?: number | null;
+  summaryOfBranchId?: string | null;
 }
 
 export interface ThoughtEntry {
@@ -270,6 +310,9 @@ export interface ThoughtEntry {
   agentId?: string | null;
   modelId?: string | null;
   modelLabel?: string | null;
+  branchId?: string | null;
+  detached?: boolean;
+  detachedAtEpoch?: number | null;
 }
 
 export interface ToolCallEntry {
@@ -287,6 +330,9 @@ export interface ToolCallEntry {
   output?: string;
   diffFiles?: string[];
   agentId?: string | null;
+  branchId?: string | null;
+  detached?: boolean;
+  detachedAtEpoch?: number | null;
 }
 
 export interface LocalShellEntry {
@@ -301,6 +347,9 @@ export interface LocalShellEntry {
   isRunning?: boolean;
   sharedWithAgent?: boolean;
   durationMs?: number | null;
+  branchId?: string | null;
+  detached?: boolean;
+  detachedAtEpoch?: number | null;
 }
 
 export interface ProviderHandoffEntry {
@@ -312,6 +361,9 @@ export interface ProviderHandoffEntry {
   toAgentName: string;
   toModelLabel?: string | null;
   summaryNote?: string | null;
+  branchId?: string | null;
+  detached?: boolean;
+  detachedAtEpoch?: number | null;
 }
 
 export type TranscriptEntry =
@@ -514,6 +566,8 @@ export interface RemoteSessionSnapshot {
   steerPhase?: SteerPhase;
   steerBuffer?: QueuedPromptItem[];
   backgroundTasks?: BackgroundTaskRecord[];
+  sideBranches?: SideBranchRecord[];
+  branchHandles?: BranchHandleRecord[];
   plan?: RemotePlanEntry[];
   usage?: RemoteSessionUsage;
   error?: RemoteSessionError | null;
@@ -577,6 +631,13 @@ export interface DeltaOp {
   agentId?: string;
   customTitle?: string | null;
   updatedAt?: string;
+  mainlineEpoch?: number;
+  detachedEntryIds?: string[];
+  detachedBranchIds?: string[];
+  restoredEntryIds?: string[];
+  restoredBranchIds?: string[];
+  sideBranches?: SideBranchRecord[];
+  branchHandles?: BranchHandleRecord[];
 }
 
 export interface SessionDeltaPayload {
@@ -626,6 +687,9 @@ export interface RemoteSessionState {
   steerPhase: SteerPhase;
   steerBuffer: QueuedPromptItem[];
   backgroundTasks: BackgroundTaskRecord[];
+  mainlineEpoch?: number;
+  sideBranches?: SideBranchRecord[];
+  branchHandles?: BranchHandleRecord[];
   plan: RemotePlanEntry[];
   usage?: RemoteSessionUsage;
   error?: RemoteSessionError | null;
