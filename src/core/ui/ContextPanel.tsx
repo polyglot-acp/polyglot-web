@@ -9,7 +9,7 @@ import type {
   SessionTelemetry,
 } from "../api/types";
 import type { Messages } from "../i18n/messages";
-import { TurnGraphD3 } from "./TurnGraphD3";
+import { TurnGraphD3, type BranchMetadataUpdate } from "./TurnGraphD3";
 
 export interface ContextPanelProps {
   open: boolean;
@@ -27,8 +27,11 @@ export interface ContextPanelProps {
   onResetWidth?: () => void;
   onSwitchTrack: (target: ExecutionTrack, nodeId?: string) => void;
   onForkBranch?: (anchorEntryId: string) => void;
-  onLandBranch?: (branchId: string) => void;
+  onLandBranch?: (branchId: string, options?: { switchAdopted?: boolean }) => void;
   onPruneBranch?: (branchId: string) => void;
+  onRestoreBranch?: (branchId: string) => void;
+  onUpdateBranch?: (branchId: string, update: BranchMetadataUpdate) => void;
+  onSendBranchPrompt?: (branchId: string, prompt: string) => void;
   onResetMainline?: (anchorEntryId: string) => void;
   onUndoMainlineReset?: () => void;
 }
@@ -51,6 +54,9 @@ export function ContextPanel({
   onForkBranch,
   onLandBranch,
   onPruneBranch,
+  onRestoreBranch,
+  onUpdateBranch,
+  onSendBranchPrompt,
   onResetMainline,
   onUndoMainlineReset,
 }: ContextPanelProps) {
@@ -120,6 +126,9 @@ export function ContextPanel({
               onFork={onForkBranch}
               onLand={onLandBranch}
               onPrune={onPruneBranch}
+              onRestoreBranch={onRestoreBranch}
+              onUpdateBranch={onUpdateBranch}
+              onSendBranchPrompt={onSendBranchPrompt}
               onResetMainline={onResetMainline}
               onUndoReset={onUndoMainlineReset}
             />
