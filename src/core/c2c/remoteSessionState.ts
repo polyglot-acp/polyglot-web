@@ -284,12 +284,25 @@ export function applyNodeInventory(
     let nextSessions: RemoteSessionHeader[];
     if (stampedSessions) {
       const prevSessions = node.sessions ?? [];
-      if (inventory.hasMoreSessions === true && prevSessions.length > stampedSessions.length) {
-        const incomingIds = new Set(stampedSessions.map((s) => s.id));
+      const prevById = new Map(prevSessions.map((s) => [s.id, s]));
+      const mergedIncoming = stampedSessions.map((incoming) => {
+        const prev = prevById.get(incoming.id);
+        if (
+          prev &&
+          prev.title &&
+          !isPlaceholderTitle(prev.title, incoming.id) &&
+          isPlaceholderTitle(incoming.title, incoming.id)
+        ) {
+          return { ...incoming, title: prev.title };
+        }
+        return incoming;
+      });
+      if (inventory.hasMoreSessions === true && prevSessions.length > mergedIncoming.length) {
+        const incomingIds = new Set(mergedIncoming.map((s) => s.id));
         const olderTail = prevSessions.filter((s) => !incomingIds.has(s.id));
-        nextSessions = [...stampedSessions, ...olderTail];
+        nextSessions = [...mergedIncoming, ...olderTail];
       } else {
-        nextSessions = stampedSessions;
+        nextSessions = mergedIncoming;
       }
     } else {
       nextSessions = node.sessions ?? [];
@@ -383,12 +396,20 @@ export function upsertNodeSessionHeader(
   });
 }
 
-function isPlaceholderTitle(title: string | null | undefined, sessionId: string): boolean {
+export function isPlaceholderTitle(title: string | null | undefined, sessionId: string): boolean {
   const trimmed = (title ?? "").trim();
   if (!trimmed) return true;
   if (trimmed === sessionId) return true;
   const lower = trimmed.toLowerCase();
-  return lower === "new session" || lower === "new desktop session" || lower === "新建会话";
+  return (
+    lower === "new session" ||
+    lower === "new desktop session" ||
+    lower === "new conversation" ||
+    lower === "untitled" ||
+    lower === "untitled session" ||
+    lower === "session" ||
+    lower === "新建会话"
+  );
 }
 
 /**
