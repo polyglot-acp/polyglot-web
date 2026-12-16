@@ -45,6 +45,11 @@ import type { Locale } from "../i18n/messages";
 import type { CreateRemoteSessionFormInput } from "../ui/Sidebar";
 import type { InlineImageResult, RemoteImageResolver } from "../ui/MarkdownView";
 import {
+  buildAgentNameMap,
+  resolveAgentDisplayName,
+  stripMarkdownForPreview,
+} from "../ui/branchHelpers";
+import {
   BYPASS_PERMISSIONS_MODE_ID,
   applyApprovalRequested,
   applyApprovalResolved,
@@ -2562,12 +2567,17 @@ export function useC2CRemote({
           });
         }
 
+        const demoNode = nodesRef.current.find((n) => n.nodeId === ref.nodeId);
+        const demoAgentNames = buildAgentNameMap(demoNode?.agents);
         cappedTargets.forEach((target, idx) => {
           const branchId = `demo-br-${Date.now()}-${idx}`;
           const replyId = `demo-br-msg-${Date.now()}-${idx}`;
           const summaryId = `demo-land-${Date.now()}-${idx}`;
+          const displayAgent =
+            target.title ||
+            resolveAgentDisplayName(target.agentProfileId, demoAgentNames);
           const replyText =
-            `### ${target.title || target.agentProfileId} perspective\n\n` +
+            `### ${displayAgent} perspective\n\n` +
             `Evaluated **"${trimmed.slice(0, 80)}"** on isolated side branch \`${branchId}\`.\n\n` +
             `- **Policy**: \`${returnPolicy}\`\n` +
             `- **Recommendation**: Keep mainline linear and adopt selectively or combine findings across peers.`;
@@ -3509,6 +3519,7 @@ export function useC2CRemote({
           .filter(
             (b) =>
               b.status !== "detached" &&
+              (!branchId || b.branchId !== branchId) &&
               (!target || b.anchorEntryId === target.anchorEntryId),
           )
           .map((b) => {
@@ -3531,7 +3542,7 @@ export function useC2CRemote({
               ).length,
               summaryPreview:
                 latestAssistant && latestAssistant.type === "assistant_message"
-                  ? latestAssistant.text.trim().slice(0, 240)
+                  ? stripMarkdownForPreview(latestAssistant.text).slice(0, 240)
                   : null,
             };
           });

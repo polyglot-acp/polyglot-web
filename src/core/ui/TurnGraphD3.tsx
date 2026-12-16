@@ -77,8 +77,10 @@ export interface TurnGraphD3Props {
 }
 
 const ROW_HEIGHT = 56;
-const LANE_SPACING = 18;
-const LEFT_PAD = 14;
+const LANE_SPACING_COMPACT = 15;
+const LANE_SPACING_EXPANDED = 18;
+const LEFT_PAD_COMPACT = 11;
+const LEFT_PAD_EXPANDED = 14;
 
 const FALLBACK_LANES = [
   "#f06428",
@@ -116,25 +118,29 @@ function readGraphThemeTokens(): ResolvedGraphTheme {
   };
 }
 
-function laneX(lane: number): number {
-  return LEFT_PAD + lane * LANE_SPACING;
+function laneX(lane: number, leftPad: number, laneSpacing: number): number {
+  return leftPad + lane * laneSpacing;
 }
 
 function rowY(row: number): number {
   return row * ROW_HEIGHT + ROW_HEIGHT / 2;
 }
 
-function buildRailPath(d: TurnGraphEdge): string {
-  const x1 = laneX(d.fromLane);
+function buildRailPath(
+  d: TurnGraphEdge,
+  leftPad: number,
+  laneSpacing: number,
+): string {
+  const x1 = laneX(d.fromLane, leftPad, laneSpacing);
   const y1 = rowY(d.fromRow);
-  const x2 = laneX(d.toLane);
+  const x2 = laneX(d.toLane, leftPad, laneSpacing);
   const y2 = rowY(d.toRow);
   if (x1 === x2) {
     return `M ${x1} ${y1} L ${x2} ${y2}`;
   }
   const dx = Math.abs(x2 - x1);
   const dy = Math.abs(y2 - y1);
-  const r = Math.min(11, dx * 0.5, dy * 0.45);
+  const r = Math.min(10, dx * 0.5, dy * 0.45);
   if (d.kind === "fork" && x2 > x1) {
     return `M ${x1} ${y1} L ${x2 - r} ${y1} Q ${x2} ${y1}, ${x2} ${y1 + r} L ${x2} ${y2}`;
   }
@@ -359,7 +365,12 @@ export function TurnGraphD3({
     return { nodeIds, edgeIds };
   }, [hoveredNodeId, layout.edges, layout.nodes]);
 
-  const railWidth = Math.max(44, LEFT_PAD * 2 + layout.laneCount * LANE_SPACING);
+  const leftPad = expanded ? LEFT_PAD_EXPANDED : LEFT_PAD_COMPACT;
+  const laneSpacing = expanded ? LANE_SPACING_EXPANDED : LANE_SPACING_COMPACT;
+  const railWidth = Math.max(
+    36,
+    leftPad * 2 + Math.max(0, layout.laneCount - 1) * laneSpacing + 8,
+  );
   const totalHeight = Math.max(ROW_HEIGHT, layout.nodes.length * ROW_HEIGHT);
 
   // D3 SVG rendering with theme tokens, rounded-elbow paths, transitions, and hover dimming
@@ -398,7 +409,7 @@ export function TurnGraphD3({
             .attr("stroke-linecap", "round")
             .attr("stroke-linejoin", "round")
             .attr("opacity", useTransition ? 0 : 1)
-            .attr("d", buildRailPath),
+            .attr("d", (d) => buildRailPath(d, leftPad, laneSpacing)),
         (update) => update,
         (exit) =>
           useTransition
@@ -430,14 +441,14 @@ export function TurnGraphD3({
         .attr("stroke-dasharray", edgeDash)
         .attr("stroke", edgeStroke)
         .attr("opacity", edgeTargetOpacity)
-        .attr("d", buildRailPath);
+        .attr("d", (d) => buildRailPath(d, leftPad, laneSpacing));
     } else {
       edgePaths
         .attr("stroke-width", edgeStrokeWidth)
         .attr("stroke-dasharray", edgeDash)
         .attr("stroke", edgeStroke)
         .attr("opacity", edgeTargetOpacity)
-        .attr("d", buildRailPath);
+        .attr("d", (d) => buildRailPath(d, leftPad, laneSpacing));
     }
 
     const nodeGroup = svg
@@ -453,7 +464,7 @@ export function TurnGraphD3({
         (enter) =>
           enter
             .append("circle")
-            .attr("cx", (d) => laneX(d.lane))
+            .attr("cx", (d) => laneX(d.lane, leftPad, laneSpacing))
             .attr("cy", (d) => rowY(d.row))
             .attr("r", useTransition ? 0 : 4.5),
         (update) => update,
@@ -492,7 +503,7 @@ export function TurnGraphD3({
         .transition()
         .duration(180)
         .ease(d3.easeCubicOut)
-        .attr("cx", (d) => laneX(d.lane))
+        .attr("cx", (d) => laneX(d.lane, leftPad, laneSpacing))
         .attr("cy", (d) => rowY(d.row))
         .attr("r", nodeRadius)
         .attr("fill", nodeFill)
@@ -502,7 +513,7 @@ export function TurnGraphD3({
         .attr("opacity", nodeOpacity);
     } else {
       circles
-        .attr("cx", (d) => laneX(d.lane))
+        .attr("cx", (d) => laneX(d.lane, leftPad, laneSpacing))
         .attr("cy", (d) => rowY(d.row))
         .attr("r", nodeRadius)
         .attr("fill", nodeFill)
@@ -511,7 +522,7 @@ export function TurnGraphD3({
         .attr("stroke-dasharray", nodeDash)
         .attr("opacity", nodeOpacity);
     }
-  }, [hoverHighlight, layout, railWidth, themeTokens, totalHeight]);
+  }, [hoverHighlight, laneSpacing, layout, leftPad, railWidth, themeTokens, totalHeight]);
 
   const startEditing = useCallback(
     (node: TurnGraphNode) => {
@@ -598,7 +609,10 @@ export function TurnGraphD3({
   ];
 
   const graphBody = (
-    <div className="tonal-card tg-card" data-testid="turn-graph-d3">
+    <div
+      className={`tonal-card tg-card ${expanded ? "tg-expanded" : ""}`}
+      data-testid="turn-graph-d3"
+    >
       <div className="tg-header">
         <div className="tg-title-group tonal-card-title">
           <GitBranch size={12} />
@@ -653,7 +667,11 @@ export function TurnGraphD3({
         </div>
 
         <div className="tg-filter-bar">
-          <div className="tg-filter-group" role="group" aria-label="Status filter">
+          <div
+            className="tg-filter-group"
+            role="group"
+            aria-label={messages.turnGraphStatusFilterAria}
+          >
             {filterLabels.map((item) => (
               <button
                 key={item.id}
@@ -828,7 +846,7 @@ export function TurnGraphD3({
             width={railWidth}
             height={totalHeight}
             className="tg-svg"
-            aria-label="Turn Graph Git Rail"
+            aria-label={messages.turnGraphRailAria}
           />
           <div className="tg-rows">
             {layout.nodes.map((node) => {
@@ -837,6 +855,15 @@ export function TurnGraphD3({
                 node.anchorEntryId != null &&
                 landedAnchors.has(node.anchorEntryId) &&
                 node.status !== "landed";
+              const hasPrimaryAction =
+                node.kind === "side_branch" &&
+                Boolean(node.branchId) &&
+                Boolean(
+                  (node.isStreaming && onCancelBranch) ||
+                    (node.status === "active" && onLand) ||
+                    (node.status === "landed" && node.hasUnlandedUpdates && onLand) ||
+                    (node.status === "detached" && onRestoreBranch),
+                );
               const isSelected = Boolean(
                 node.branchId && selectedBranchIds.has(node.branchId),
               );
@@ -859,9 +886,9 @@ export function TurnGraphD3({
                   role="button"
                   tabIndex={0}
                   aria-selected={isCheckedOut || isSelected}
-                  className={`tg-row ${isCheckedOut ? "active-branch" : ""} ${
-                    node.detached ? "detached" : ""
-                  } ${isDimmed ? "dimmed" : ""}`}
+                  className={`tg-row ${hasPrimaryAction ? "tg-row-has-primary" : ""} ${
+                    isCheckedOut ? "active-branch" : ""
+                  } ${node.detached ? "detached" : ""} ${isDimmed ? "dimmed" : ""}`}
                   style={{ height: ROW_HEIGHT }}
                   onMouseEnter={() => setHoveredNodeId(node.id)}
                   onClick={() => handleRowActivate(node)}
@@ -920,18 +947,20 @@ export function TurnGraphD3({
                           </span>
                         )}
                         {node.landedBy === "agent" && (
-                          <span className="tg-status-chip agent-returned">
+                          <span className="tg-status-chip agent-returned tg-row-extra-chip">
                             {messages.branchCardReturnedByAgent}
                           </span>
                         )}
                         {node.worktreePath && (
-                          <span className="tg-tag" title={node.worktreePath}>
+                          <span className="tg-tag tg-row-extra-chip" title={node.worktreePath}>
                             <FolderGit2 size={9} />
                           </span>
                         )}
-                        {visibleTag && <span className="tg-tag">#{visibleTag}</span>}
+                        {visibleTag && (
+                          <span className="tg-tag tg-row-extra-chip">#{visibleTag}</span>
+                        )}
                         {extraTagCount > 0 && (
-                          <span className="tg-tag">+{extraTagCount}</span>
+                          <span className="tg-tag tg-row-extra-chip">+{extraTagCount}</span>
                         )}
                       </div>
                       <div className="tg-row-preview" title={node.preview}>

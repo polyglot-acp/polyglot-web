@@ -6,7 +6,11 @@ import type {
   TranscriptEntry,
 } from "../api/types";
 import type { Messages } from "../i18n/messages";
-import { resolveAgentDisplayName, resolveBranchDisplayLabel } from "./branchHelpers";
+import {
+  resolveAgentDisplayName,
+  resolveBranchDisplayLabel,
+  stripMarkdownForPreview,
+} from "./branchHelpers";
 
 export type TurnGraphFilter = "all" | "active" | "landed" | "pinned";
 
@@ -73,7 +77,7 @@ function summarizeEntry(entry: TranscriptEntry): string {
     case "user_prompt":
     case "assistant_message":
     case "thought":
-      return entry.text.trim().replace(/\s+/g, " ").slice(0, 96);
+      return stripMarkdownForPreview(entry.text).slice(0, 96);
     case "tool_call":
       return `${entry.title} (${entry.status})`;
     case "local_shell":

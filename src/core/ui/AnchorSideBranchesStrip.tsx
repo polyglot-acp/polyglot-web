@@ -318,7 +318,8 @@ function InlineBranchCard({
             <button
               type="button"
               className="tg-icon-btn"
-              aria-label="More branch actions"
+              aria-label={messages.branchCardMoreActions}
+              title={messages.branchCardMoreActions}
               onClick={() => {
                 setMenuOpen((v) => !v);
                 setConfirmReplace(false);

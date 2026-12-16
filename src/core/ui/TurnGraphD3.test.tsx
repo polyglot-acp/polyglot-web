@@ -4,6 +4,11 @@ import { describe, expect, it, vi } from "vitest";
 import type { SideBranchRecord, TranscriptEntry } from "../api/types";
 import { MESSAGES } from "../i18n/messages";
 import { AnchorSideBranchesStrip } from "./AnchorSideBranchesStrip";
+import {
+  buildAgentNameMap,
+  resolveAgentDisplayName,
+  stripMarkdownForPreview,
+} from "./branchHelpers";
 import { TurnGraphD3 } from "./TurnGraphD3";
 import { computeTurnGraphLayout } from "./turnGraphLayout";
 
@@ -131,6 +136,15 @@ describe("TurnGraphD3 & AnchorSideBranchesStrip (ADR 0007)", () => {
     const idleNode = withOffTail.nodes.find((n) => n.id === "branch:br-old");
     expect(idleNode?.isStreaming).toBe(false);
     expect(idleNode?.preview).toBe("Ready for follow-up");
+
+    // Alias resolution (`agy` -> `Antigravity ACP`) and plain-text Markdown stripping
+    const nameMap = buildAgentNameMap([
+      { id: "antigravity", name: "Antigravity ACP", installed: true },
+    ]);
+    expect(resolveAgentDisplayName("agy", nameMap)).toBe("Antigravity ACP");
+    expect(stripMarkdownForPreview("### **Title**\n- Check `code` path")).toBe(
+      "Title Check code path",
+    );
   });
 
   it("supports additive landing by default, multi-branch batch landing, explicit Replace Adopted, CJK IME guard, peer peek, and reset confirmation", async () => {

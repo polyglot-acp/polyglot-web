@@ -253,12 +253,15 @@ export interface Messages {
   turnGraphPeekSiblings: (count: number) => string;
   turnGraphPeekEmpty: string;
   turnGraphSelectBranchAria: (label: string) => string;
+  turnGraphStatusFilterAria: string;
+  turnGraphRailAria: string;
 
   // Inline Anchor Side-Branches Strip & Landed Provenance
   branchStripTitle: (total: number, adopted: number) => string;
   branchStripCompareView: string;
   branchStripCompactView: string;
   branchCardOpenThread: string;
+  branchCardMoreActions: string;
   branchCardAdoptedBadge: string;
   branchCardReturnedByAgent: string;
   branchCardAutoLanded: string;
@@ -568,12 +571,15 @@ export const MESSAGES: Record<Locale, Messages> = {
     turnGraphPeekSiblings: (count) => `${count} 个同级分支`,
     turnGraphPeekEmpty: "暂无同级摘要或主线增量。",
     turnGraphSelectBranchAria: (label) => `选择分支 ${label}`,
+    turnGraphStatusFilterAria: "按分支状态筛选",
+    turnGraphRailAria: "对话分支拓扑轨道",
 
     branchStripTitle: (total, adopted) =>
       adopted > 0 ? `侧分支 (${total}) · 已合入 ${adopted}` : `侧分支 (${total})`,
     branchStripCompareView: "并排对比",
     branchStripCompactView: "紧凑条",
     branchCardOpenThread: "展开完整对话",
+    branchCardMoreActions: "更多分支操作",
     branchCardAdoptedBadge: "已合入",
     branchCardReturnedByAgent: "Agent 自主合入",
     branchCardAutoLanded: "自动合入",
@@ -878,12 +884,15 @@ export const MESSAGES: Record<Locale, Messages> = {
     turnGraphPeekSiblings: (count) => `${count} ${count === 1 ? "sibling" : "siblings"}`,
     turnGraphPeekEmpty: "No mainline delta or sibling summaries yet.",
     turnGraphSelectBranchAria: (label) => `Select branch ${label}`,
+    turnGraphStatusFilterAria: "Filter branches by status",
+    turnGraphRailAria: "Turn Graph Git Rail",
 
     branchStripTitle: (total, adopted) =>
       adopted > 0 ? `Side Branches (${total}) · ${adopted} adopted` : `Side Branches (${total})`,
     branchStripCompareView: "Side-by-side",
     branchStripCompactView: "Compact",
     branchCardOpenThread: "Open thread",
+    branchCardMoreActions: "More branch actions",
     branchCardAdoptedBadge: "Adopted",
     branchCardReturnedByAgent: "Returned by agent",
     branchCardAutoLanded: "Auto-landed",
