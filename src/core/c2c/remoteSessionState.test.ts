@@ -3,11 +3,13 @@ import { beforeEach, describe, expect, it } from "vitest";
 import type { HubNodeAgent, HubNodeInfo } from "../api/types";
 import {
   BYPASS_PERMISSIONS_MODE_ID,
+  applyBranchDisposed,
   applyNodeInventory,
   applySessionDelta,
   applySessionSnapshot,
   backfillNodeAgentCapabilities,
   createInitialRemoteSessionState,
+  getStreamingBranchIds,
   hasDeltaSeqGap,
   hydrateNodesWithAgentCache,
   isPlaceholderTitle,
@@ -464,5 +466,156 @@ describe("remoteSessionState capability caching and pagination preservation", ()
       ops: [{ op: "title_update", title: "Remote Title Sync Fix" }],
     });
     expect(afterAutoTitle.header.title).toBe("Remote Title Sync Fix");
+  });
+
+  it("isolates streaming side branches from mainline resync storms, premature settlement, fallback titles, and restores landed status on undo_reset", () => {
+    const initial = applySessionSnapshot(undefined, "node-1", {
+      header: {
+        id: "sess-br",
+        nodeId: "node-1",
+        title: "Untitled session",
+        status: "idle",
+        mainlineEpoch: 0,
+      },
+      seq: 5,
+      totalEntryCount: 1,
+      entries: [
+        { type: "user_prompt", id: "u1", text: "Mainline task" },
+        {
+          type: "thought",
+          id: "br-th-1",
+          branchId: "br-1",
+          text: "Side branch thinking...",
+          startedAt: "2026-12-16T12:00:00Z",
+        },
+        {
+          type: "assistant_message",
+          id: "br-a-1",
+          branchId: "br-1",
+          agentId: "agy",
+          text: "Streaming branch chunk",
+          isStreaming: true,
+        },
+      ],
+      sideBranches: [
+        {
+          branchId: "br-1",
+          anchorEntryId: "u1",
+          agentProfileId: "agy",
+          status: "active",
+          mainlineEpoch: 0,
+          turnStatus: "running",
+          createdAt: "2026-12-16T12:00:00Z",
+        },
+        {
+          branchId: "br-2",
+          anchorEntryId: "u1",
+          agentProfileId: "codex",
+          status: "landed",
+          mainlineEpoch: 0,
+          summaryEntryId: "land-2",
+          createdAt: "2026-12-16T12:00:01Z",
+        },
+      ],
+      branchHandles: [
+        {
+          branchId: "br-1",
+          agentProfileId: "agy",
+          mainlineEpoch: 0,
+          acpSessionId: "acp-1",
+          syncedEntryCount: 1,
+          status: "active",
+        },
+      ],
+    });
+
+    // Mainline idle snapshot must NOT prematurely settle active side-branch entries!
+    const brMsg = initial.entries.find((e) => e.id === "br-a-1");
+    expect(brMsg?.type === "assistant_message" && brMsg.isStreaming).toBe(true);
+    const brThought = initial.entries.find((e) => e.id === "br-th-1");
+    expect(brThought?.type === "thought" && !brThought.completedAt).toBe(true);
+    expect(initial.header.activeBranchCount).toBe(1);
+    expect(getStreamingBranchIds(initial.entries, initial.sideBranches).has("br-1")).toBe(true);
+
+    // node.inventory with status: "idle" while side branch streams must NOT trigger resync storm!
+    expect(
+      shouldResyncFromInventory(initial, {
+        id: "sess-br",
+        nodeId: "node-1",
+        status: "idle",
+        entryCount: 1,
+      }),
+    ).toBe(false);
+
+    // mergeNodeInventoryIntoSessionState with idle status preserves streaming side-branch entry.
+    const afterInv = mergeNodeInventoryIntoSessionState(initial, {
+      id: "sess-br",
+      nodeId: "node-1",
+      status: "idle",
+    });
+    const brMsgAfterInv = afterInv.entries.find((e) => e.id === "br-a-1");
+    expect(brMsgAfterInv?.type === "assistant_message" && brMsgAfterInv.isStreaming).toBe(true);
+
+    // Appending a side-branch user_prompt does NOT inflate totalEntryCount.
+    const afterBranchAppend = applySessionDelta(afterInv, {
+      sessionId: "sess-br",
+      seq: 6,
+      ops: [
+        {
+          op: "entry_append",
+          entry: {
+            type: "user_prompt",
+            id: "br-u-2",
+            branchId: "br-1",
+            text: "Branch follow-up prompt",
+          },
+        },
+      ],
+    });
+    expect(afterBranchAppend.totalEntryCount).toBe(1);
+
+    // mainline_reset detaches branches and invalidates prior-epoch handles; undo_reset preserves landed status!
+    const afterReset = applySessionDelta(afterBranchAppend, {
+      sessionId: "sess-br",
+      seq: 7,
+      ops: [
+        {
+          op: "mainline_reset",
+          mainlineEpoch: 1,
+          detachedEntryIds: ["br-a-1"],
+          detachedBranchIds: ["br-1", "br-2"],
+        },
+      ],
+    });
+    expect(afterReset.header.activeBranchCount).toBe(0);
+    expect(afterReset.branchHandles?.[0]?.status).toBe("invalidated");
+
+    const afterUndo = applySessionDelta(afterReset, {
+      sessionId: "sess-br",
+      seq: 8,
+      ops: [
+        {
+          op: "mainline_undo_reset",
+          mainlineEpoch: 0,
+          restoredEntryIds: ["br-a-1"],
+          restoredBranchIds: ["br-1", "br-2"],
+        },
+      ],
+    });
+    expect(afterUndo.sideBranches?.find((b) => b.branchId === "br-1")?.status).toBe("active");
+    expect(afterUndo.sideBranches?.find((b) => b.branchId === "br-2")?.status).toBe("landed");
+    expect(afterUndo.header.activeBranchCount).toBe(1);
+
+    // applyBranchDisposed transitions matching handle to disposed and branch turnStatus to idle.
+    const afterDisposed = applyBranchDisposed(initial, {
+      nodeId: "node-1",
+      sessionId: "sess-br",
+      branchId: "br-1",
+      agentProfileId: "agy",
+      reason: "landed",
+      closedUpstream: true,
+    });
+    expect(afterDisposed.branchHandles?.[0]?.status).toBe("disposed");
+    expect(afterDisposed.sideBranches?.find((b) => b.branchId === "br-1")?.turnStatus).toBe("idle");
   });
 });

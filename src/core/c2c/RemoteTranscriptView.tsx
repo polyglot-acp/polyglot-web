@@ -10,8 +10,10 @@ import type {
   HubNodeInfo,
   RemoteApprovalRequest,
   RemoteSessionState,
+  SideBranchRecord,
 } from "../api/types";
 import type { Messages } from "../i18n/messages";
+import { buildAgentNameMap, resolveBranchDisplayLabel } from "../ui/branchHelpers";
 import type { RemoteImageResolver } from "../ui/MarkdownView";
 import { AERO_SNAPPY, AeroPresence } from "../ui/motionPresets";
 import { TranscriptEntryList, pathBasename } from "../ui/TranscriptEntryList";
@@ -33,20 +35,48 @@ export interface RemoteTranscriptViewProps {
   scrollElementRef?: RefObject<HTMLDivElement | null>;
   onRetrySubscribe?: () => void;
   onLoadEarlier?: () => void;
+  streamingBranchIds?: ReadonlySet<string>;
+  landingBranchIds?: ReadonlySet<string>;
+  onForkBranch?: (anchorEntryId: string) => void;
+  onLandBranch?: (branchId: string, options?: { switchAdopted?: boolean }) => void;
+  onLandBranches?: (
+    branchIds: string[],
+    options?: { switchAdopted?: boolean },
+  ) => void;
+  onPruneBranch?: (branchId: string) => void;
+  onTogglePinBranch?: (branchId: string, nextPinned: boolean) => void;
+  onCancelBranch?: (branchId: string) => void;
+  onInspectBranch?: (branchId: string) => void;
+  onUndoMainlineReset?: () => void;
 }
 
 function ApprovalCard({
   approval,
   disabled,
+  branchLabel,
   messages,
   onDecide,
+  onInspectBranch,
 }: {
   approval: RemoteApprovalRequest;
   disabled: boolean;
+  branchLabel?: string | null;
   messages: Messages;
   onDecide: (approval: RemoteApprovalRequest, outcome: ApprovalOutcome) => void;
+  onInspectBranch?: (branchId: string) => void;
 }) {
   const [answerText, setAnswerText] = useState("");
+  const branchBadge =
+    approval.branchId && branchLabel ? (
+      <button
+        type="button"
+        className="branch-approval-banner"
+        onClick={() => onInspectBranch?.(approval.branchId!)}
+      >
+        <GitBranch size={11} />
+        <span>{messages.branchApprovalTag(branchLabel)}</span>
+      </button>
+    ) : null;
 
   if (approval.kind === "question" || (!approval.permission && approval.question)) {
     const q = approval.question;
@@ -57,6 +87,7 @@ function ApprovalCard({
 
     return (
       <div className="remote-approval-card" data-approval-id={approval.approvalId}>
+        {branchBadge}
         <div className="remote-approval-header">
           <span className="remote-approval-title">
             <ShieldAlert size={15} style={{ color: "var(--accent-primary)", flexShrink: 0 }} />
@@ -136,6 +167,7 @@ function ApprovalCard({
     const dispatch = approval.crossSessionDispatch;
     return (
       <div className="remote-approval-card" data-approval-id={approval.approvalId}>
+        {branchBadge}
         <div className="remote-approval-header">
           <span className="remote-approval-title">
             <ShieldAlert size={15} style={{ color: "var(--accent-primary)", flexShrink: 0 }} />
@@ -194,6 +226,7 @@ function ApprovalCard({
 
   return (
     <div className="remote-approval-card" data-approval-id={approval.approvalId}>
+      {branchBadge}
       <div className="remote-approval-header">
         <span className="remote-approval-title">
           <ShieldAlert size={15} style={{ color: "var(--accent-primary)", flexShrink: 0 }} />
@@ -262,6 +295,16 @@ export function RemoteTranscriptView({
   scrollElementRef,
   onRetrySubscribe,
   onLoadEarlier,
+  streamingBranchIds,
+  landingBranchIds,
+  onForkBranch,
+  onLandBranch,
+  onLandBranches,
+  onPruneBranch,
+  onTogglePinBranch,
+  onCancelBranch,
+  onInspectBranch,
+  onUndoMainlineReset,
 }: RemoteTranscriptViewProps) {
   const [quickOpenVisible, setQuickOpenVisible] = useState(false);
   const [quickPath, setQuickPath] = useState("");
@@ -400,12 +443,24 @@ export function RemoteTranscriptView({
             </button>
           )}
         </div>
-      ) : session.entries.length === 0 && session.pendingApprovals.length === 0 ? (
+      ) : !session.entries.some((e) => !e.branchId && !e.detached) &&
+        session.pendingApprovals.length === 0 ? (
         <div className="tonal-card" style={{ padding: "18px 16px" }}>
           <div className="tonal-card-title">C2C Desktop Session</div>
           <span style={{ fontSize: 13, color: "var(--text-secondary)" }}>
             {messages.remoteEmptyHint(nodeName)}
           </span>
+          {session.entries.some((e) => Boolean(e.detached)) && onUndoMainlineReset && (
+            <div style={{ marginTop: 10 }}>
+              <button
+                type="button"
+                className="tg-action-btn"
+                onClick={onUndoMainlineReset}
+              >
+                {messages.turnGraphUndoReset}
+              </button>
+            </div>
+          )}
         </div>
       ) : (
         <TranscriptEntryList
@@ -429,26 +484,51 @@ export function RemoteTranscriptView({
           loadingMoreBefore={session.loadingMoreBefore}
           loadMoreError={session.loadMoreError}
           onLoadEarlier={onLoadEarlier}
+          sideBranches={session.sideBranches}
+          agents={node?.agents}
+          streamingBranchIds={streamingBranchIds}
+          landingBranchIds={landingBranchIds}
+          onForkBranch={onForkBranch}
+          onLandBranch={onLandBranch}
+          onLandBranches={onLandBranches}
+          onPruneBranch={onPruneBranch}
+          onTogglePinBranch={onTogglePinBranch}
+          onCancelBranch={onCancelBranch}
+          onInspectBranch={onInspectBranch}
         />
       )}
 
       <AeroPresence initial={false}>
-        {session.pendingApprovals.map((approval) => (
-          <motion.div
-            key={approval.approvalId}
-            initial={{ opacity: 0, y: 10, scale: 0.985 }}
-            animate={{ opacity: 1, y: 0, scale: 1 }}
-            exit={{ opacity: 0, y: -6, scale: 0.98 }}
-            transition={AERO_SNAPPY}
-          >
-            <ApprovalCard
-              approval={approval}
-              disabled={decidingApprovalIds.has(approval.approvalId)}
-              messages={messages}
-              onDecide={onDecideApproval}
-            />
-          </motion.div>
-        ))}
+        {session.pendingApprovals.map((approval) => {
+          const branchRecord: SideBranchRecord | undefined = approval.branchId
+            ? (session.sideBranches ?? []).find((b) => b.branchId === approval.branchId)
+            : undefined;
+          const branchLabel = branchRecord
+            ? resolveBranchDisplayLabel(
+                branchRecord,
+                buildAgentNameMap(node?.agents),
+                messages,
+              )
+            : approval.branchId ?? null;
+          return (
+            <motion.div
+              key={approval.approvalId}
+              initial={{ opacity: 0, y: 10, scale: 0.985 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={{ opacity: 0, y: -6, scale: 0.98 }}
+              transition={AERO_SNAPPY}
+            >
+              <ApprovalCard
+                approval={approval}
+                disabled={decidingApprovalIds.has(approval.approvalId)}
+                branchLabel={branchLabel}
+                messages={messages}
+                onDecide={onDecideApproval}
+                onInspectBranch={onInspectBranch}
+              />
+            </motion.div>
+          );
+        })}
       </AeroPresence>
 
       {session.error?.message && (

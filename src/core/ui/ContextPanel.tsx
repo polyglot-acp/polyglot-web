@@ -1,7 +1,8 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { ArrowUpRight, Cpu, GitBranch, Globe, Layers, Monitor, Zap } from "lucide-react";
 
 import type {
+  BranchPeekResult,
   CloudSessionRecord,
   ExecutionTrack,
   HubNodeInfo,
@@ -9,7 +10,10 @@ import type {
   SessionTelemetry,
 } from "../api/types";
 import type { Messages } from "../i18n/messages";
+import type { RemoteImageResolver } from "./MarkdownView";
 import { TurnGraphD3, type BranchMetadataUpdate } from "./TurnGraphD3";
+
+export type ContextPanelTab = "session" | "graph" | "nodes" | "telemetry";
 
 export interface ContextPanelProps {
   open: boolean;
@@ -23,17 +27,32 @@ export interface ContextPanelProps {
   workerEnabled: boolean;
   switching: boolean;
   messages: Messages;
+  tabOverride?: { tab: ContextPanelTab; seq: number } | null;
+  streamingBranchIds?: ReadonlySet<string>;
+  landingBranchIds?: ReadonlySet<string>;
   onStartResize?: (e: React.PointerEvent<HTMLDivElement>) => void;
   onResetWidth?: () => void;
   onSwitchTrack: (target: ExecutionTrack, nodeId?: string) => void;
   onForkBranch?: (anchorEntryId: string) => void;
   onLandBranch?: (branchId: string, options?: { switchAdopted?: boolean }) => void;
+  onLandBranches?: (
+    branchIds: string[],
+    options?: { switchAdopted?: boolean },
+  ) => void;
   onPruneBranch?: (branchId: string) => void;
   onRestoreBranch?: (branchId: string) => void;
   onUpdateBranch?: (branchId: string, update: BranchMetadataUpdate) => void;
   onSendBranchPrompt?: (branchId: string, prompt: string) => void;
+  onCancelBranch?: (branchId: string) => void;
+  onPeekBranch?: (branchId: string) => Promise<BranchPeekResult | null>;
   onResetMainline?: (anchorEntryId: string) => void;
   onUndoMainlineReset?: () => void;
+  onSelectEntry?: (entryId: string) => void;
+  onInspectBranch?: (branchId: string) => void;
+  onLoadEarlier?: () => void;
+  onOpenFile?: (path: string, line?: number) => void;
+  imageResolver?: RemoteImageResolver;
+  onOpenLightbox?: (src: string, alt: string) => void;
 }
 
 export function ContextPanel({
@@ -48,19 +67,40 @@ export function ContextPanel({
   workerEnabled,
   switching,
   messages,
+  tabOverride = null,
+  streamingBranchIds,
+  landingBranchIds,
   onStartResize,
   onResetWidth,
   onSwitchTrack,
   onForkBranch,
   onLandBranch,
+  onLandBranches,
   onPruneBranch,
   onRestoreBranch,
   onUpdateBranch,
   onSendBranchPrompt,
+  onCancelBranch,
+  onPeekBranch,
   onResetMainline,
   onUndoMainlineReset,
+  onSelectEntry,
+  onInspectBranch,
+  onLoadEarlier,
+  onOpenFile,
+  imageResolver,
+  onOpenLightbox,
 }: ContextPanelProps) {
-  const [tab, setTab] = useState<"session" | "graph" | "nodes" | "telemetry">("session");
+  const [tab, setTab] = useState<ContextPanelTab>("session");
+
+  useEffect(() => {
+    if (tabOverride) {
+      setTab(tabOverride.tab);
+    }
+  }, [tabOverride]);
+
+  const effectiveTab: ContextPanelTab =
+    tab === "graph" && !remoteSession ? "session" : tab;
 
   return (
     <aside
@@ -83,7 +123,7 @@ export function ContextPanel({
         <div className="tab-strip">
           <button
             type="button"
-            className={`tab-btn ${tab === "session" ? "active" : ""}`}
+            className={`tab-btn ${effectiveTab === "session" ? "active" : ""}`}
             onClick={() => setTab("session")}
           >
             {messages.contextTabSession}
@@ -91,24 +131,24 @@ export function ContextPanel({
           {remoteSession && (
             <button
               type="button"
-              className={`tab-btn ${tab === "graph" ? "active" : ""}`}
+              className={`tab-btn ${effectiveTab === "graph" ? "active" : ""}`}
               onClick={() => setTab("graph")}
-              title="Turn Graph"
+              title={messages.turnGraphTitle}
             >
-              <GitBranch size={11} style={{ marginRight: 3, verticalAlign: -1 }} />
-              Graph
+              <GitBranch size={11} />
+              <span>{messages.contextTabGraph}</span>
             </button>
           )}
           <button
             type="button"
-            className={`tab-btn ${tab === "nodes" ? "active" : ""}`}
+            className={`tab-btn ${effectiveTab === "nodes" ? "active" : ""}`}
             onClick={() => setTab("nodes")}
           >
             {messages.contextTabNodes} ({nodes.length})
           </button>
           <button
             type="button"
-            className={`tab-btn ${tab === "telemetry" ? "active" : ""}`}
+            className={`tab-btn ${effectiveTab === "telemetry" ? "active" : ""}`}
             onClick={() => setTab("telemetry")}
           >
             {messages.contextTabTelemetry}
@@ -116,24 +156,38 @@ export function ContextPanel({
         </div>
 
         <div className="context-body">
-          {tab === "graph" && remoteSession && (
+          {effectiveTab === "graph" && remoteSession && (
             <TurnGraphD3
+              key={`${remoteSession.nodeId}:${remoteSession.sessionId}`}
               entries={remoteSession.entries}
               sideBranches={remoteSession.sideBranches ?? []}
               mainlineEpoch={
                 remoteSession.mainlineEpoch ?? remoteSession.header.mainlineEpoch ?? 0
               }
+              agents={remoteNode?.agents}
+              streamingBranchIds={streamingBranchIds}
+              landingBranchIds={landingBranchIds}
+              messages={messages}
               onFork={onForkBranch}
               onLand={onLandBranch}
+              onLandBranches={onLandBranches}
               onPrune={onPruneBranch}
               onRestoreBranch={onRestoreBranch}
               onUpdateBranch={onUpdateBranch}
               onSendBranchPrompt={onSendBranchPrompt}
+              onCancelBranch={onCancelBranch}
+              onPeekBranch={onPeekBranch}
               onResetMainline={onResetMainline}
               onUndoReset={onUndoMainlineReset}
+              onSelectEntry={onSelectEntry}
+              onInspectBranch={onInspectBranch}
+              onLoadEarlier={onLoadEarlier}
+              onOpenFile={onOpenFile}
+              imageResolver={imageResolver}
+              onOpenLightbox={onOpenLightbox}
             />
           )}
-          {tab === "session" &&
+          {effectiveTab === "session" &&
             (remoteSession ? (
               <>
                 <div className="tonal-card">
@@ -306,7 +360,7 @@ export function ContextPanel({
               </div>
             ))}
 
-          {tab === "nodes" && (
+          {effectiveTab === "nodes" && (
             <div className="tonal-card">
               <div className="tonal-card-title">{messages.c2cNodes}</div>
               {nodes.length === 0 ? (
@@ -351,7 +405,7 @@ export function ContextPanel({
             </div>
           )}
 
-          {tab === "telemetry" &&
+          {effectiveTab === "telemetry" &&
             (remoteSession ? (
               <div className="tonal-card">
                 <div className="tonal-card-title">Remote Telemetry</div>

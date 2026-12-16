@@ -1,99 +1,308 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import * as d3 from "d3";
 import {
+  Check,
+  Eye,
+  FolderGit2,
   GitBranch,
   GitMerge,
+  Maximize2,
   Pin,
+  RefreshCw,
   RotateCcw,
-  Send,
+  Square,
   Tag,
   Trash2,
   Undo2,
+  X,
 } from "lucide-react";
 
-import type { SideBranchRecord, TranscriptEntry } from "../api/types";
+import type {
+  BranchPeekResult,
+  HubNodeAgent,
+  SideBranchRecord,
+  TranscriptEntry,
+} from "../api/types";
+import { MESSAGES, type Messages } from "../i18n/messages";
+import { AerospaceSelect, type AerospaceSelectOption } from "./AerospaceSelect";
+import {
+  buildAgentNameMap,
+  isImeComposing,
+} from "./branchHelpers";
+import {
+  BranchInspectorDrawer,
+  type BranchMetadataUpdate,
+} from "./BranchInspectorDrawer";
+import type { RemoteImageResolver } from "./MarkdownView";
+import { ProviderGlyph } from "./ProviderGlyph";
 import {
   computeTurnGraphLayout,
+  type TurnGraphEdge,
   type TurnGraphFilter,
   type TurnGraphNode,
 } from "./turnGraphLayout";
 
-export interface BranchMetadataUpdate {
-  title?: string;
-  pinned?: boolean;
-  tags?: string[];
-}
+export type { BranchMetadataUpdate };
 
 export interface TurnGraphD3Props {
   entries: TranscriptEntry[];
   sideBranches: SideBranchRecord[];
   mainlineEpoch?: number;
+  agents?: HubNodeAgent[];
+  streamingBranchIds?: ReadonlySet<string>;
+  landingBranchIds?: ReadonlySet<string>;
+  messages?: Messages;
+  expanded?: boolean;
   onFork?: (anchorEntryId: string) => void;
   onLand?: (branchId: string, options?: { switchAdopted?: boolean }) => void;
+  onLandBranches?: (
+    branchIds: string[],
+    options?: { switchAdopted?: boolean },
+  ) => void;
   onPrune?: (branchId: string) => void;
   onRestoreBranch?: (branchId: string) => void;
   onUpdateBranch?: (branchId: string, update: BranchMetadataUpdate) => void;
   onSendBranchPrompt?: (branchId: string, prompt: string) => void;
+  onCancelBranch?: (branchId: string) => void;
+  onPeekBranch?: (branchId: string) => Promise<BranchPeekResult | null>;
   onResetMainline?: (anchorEntryId: string) => void;
   onUndoReset?: () => void;
   onSelectEntry?: (entryId: string) => void;
+  onInspectBranch?: (branchId: string) => void;
+  onLoadEarlier?: () => void;
+  onOpenFile?: (path: string, line?: number) => void;
+  imageResolver?: RemoteImageResolver;
+  onOpenLightbox?: (src: string, alt: string) => void;
 }
 
-const ROW_HEIGHT = 52;
-const LANE_SPACING = 20;
-const LEFT_PAD = 14;
-const LANE_COLORS = ["#60a5fa", "#c084fc", "#34d399", "#fbbf24", "#f472b6"];
+const ROW_HEIGHT = 56;
+const LANE_SPACING_COMPACT = 15;
+const LANE_SPACING_EXPANDED = 18;
+const LEFT_PAD_COMPACT = 11;
+const LEFT_PAD_EXPANDED = 14;
 
-function laneX(lane: number): number {
-  return LEFT_PAD + lane * LANE_SPACING;
+const FALLBACK_LANES = [
+  "#f06428",
+  "#38bdf8",
+  "#10b981",
+  "#d9a45b",
+  "#a78bfa",
+  "#f472b6",
+];
+
+interface ResolvedGraphTheme {
+  lanes: string[];
+  ring: string;
+  muted: string;
+  ok: string;
+}
+
+function readGraphThemeTokens(): ResolvedGraphTheme {
+  if (typeof window === "undefined" || typeof document === "undefined") {
+    return {
+      lanes: FALLBACK_LANES,
+      ring: "#171c2a",
+      muted: "#687085",
+      ok: "#22c55e",
+    };
+  }
+  const styles = window.getComputedStyle(document.documentElement);
+  const pick = (name: string, fallback: string) =>
+    styles.getPropertyValue(name).trim() || fallback;
+  return {
+    lanes: FALLBACK_LANES.map((fb, idx) => pick(`--tg-lane-${idx}`, fb)),
+    ring: pick("--tg-node-ring", pick("--bg-elevated", "#171c2a")),
+    muted: pick("--text-muted", "#687085"),
+    ok: pick("--status-ok", "#22c55e"),
+  };
+}
+
+function laneX(lane: number, leftPad: number, laneSpacing: number): number {
+  return leftPad + lane * laneSpacing;
 }
 
 function rowY(row: number): number {
   return row * ROW_HEIGHT + ROW_HEIGHT / 2;
 }
 
+function buildRailPath(
+  d: TurnGraphEdge,
+  leftPad: number,
+  laneSpacing: number,
+): string {
+  const x1 = laneX(d.fromLane, leftPad, laneSpacing);
+  const y1 = rowY(d.fromRow);
+  const x2 = laneX(d.toLane, leftPad, laneSpacing);
+  const y2 = rowY(d.toRow);
+  if (x1 === x2) {
+    return `M ${x1} ${y1} L ${x2} ${y2}`;
+  }
+  const dx = Math.abs(x2 - x1);
+  const dy = Math.abs(y2 - y1);
+  const r = Math.min(10, dx * 0.5, dy * 0.45);
+  if (d.kind === "fork" && x2 > x1) {
+    return `M ${x1} ${y1} L ${x2 - r} ${y1} Q ${x2} ${y1}, ${x2} ${y1 + r} L ${x2} ${y2}`;
+  }
+  if (d.kind === "land" && x1 > x2) {
+    return `M ${x1} ${y1} L ${x1} ${y2 - r} Q ${x1} ${y2}, ${x1 - r} ${y2} L ${x2} ${y2}`;
+  }
+  const midY = (y1 + y2) / 2;
+  return `M ${x1} ${y1} C ${x1} ${midY}, ${x2} ${midY}, ${x2} ${y2}`;
+}
+
 /**
- * Interactive D3 SVG Turn Graph (ADR 0007 M2 + M3 Full CRUD):
- * - Deterministic Lane-0 mainline spine + Lane 1..k cubic Bézier fork/land arcs via D3.
- * - Search + status/pinned filtering + Detached toggle.
- * - Inline branch checkout drawer for multi-turn follow-ups (`onSendBranchPrompt`).
- * - Rename / Pin / Tag curation (`onUpdateBranch`), Switch-Adopted (`onLand`),
- *   Prune & Undo-Restore (`onPrune` / `onRestoreBranch`), and Mainline Reset + Undo.
+ * Aerospace D3 SVG Turn Graph (ADR 0007):
+ * - Theme-calibrated CSS tokens for Dark ("Deep Field") & Light ("Flight Manual").
+ * - Crossing-free active-lane Git-rail routing with rounded-elbow SVG paths,
+ *   180ms cubic-out D3 transitions, and hover ancestry highlighting.
+ * - Multi-select checkboxes + additive batch landing (`Land selected (N)`),
+ *   explicit secondary Replace Adopted, provider filter, Reset confirmation,
+ *   and full Flight-Manual Branch Inspector Drawer.
  */
 export function TurnGraphD3({
   entries,
   sideBranches,
   mainlineEpoch = 0,
+  agents,
+  streamingBranchIds,
+  landingBranchIds,
+  messages: providedMessages,
+  expanded = false,
   onFork,
   onLand,
+  onLandBranches,
   onPrune,
   onRestoreBranch,
   onUpdateBranch,
   onSendBranchPrompt,
+  onCancelBranch,
+  onPeekBranch,
   onResetMainline,
   onUndoReset,
   onSelectEntry,
+  onInspectBranch,
+  onLoadEarlier,
+  onOpenFile,
+  imageResolver,
+  onOpenLightbox,
 }: TurnGraphD3Props) {
+  const messages = providedMessages ?? MESSAGES.en;
+
   const [showDetached, setShowDetached] = useState(false);
   const [filter, setFilter] = useState<TurnGraphFilter>("all");
+  const [providerFilter, setProviderFilter] = useState<string>("all");
   const [query, setQuery] = useState("");
-  const [checkedOutBranchId, setCheckedOutBranchId] = useState<string | null>(
-    null,
+  const [selectedBranchIds, setSelectedBranchIds] = useState<Set<string>>(
+    () => new Set(),
   );
-  const [followupDraft, setFollowupDraft] = useState("");
+  const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null);
+  const [localCheckedOutId, setLocalCheckedOutId] = useState<string | null>(null);
   const [editingBranchId, setEditingBranchId] = useState<string | null>(null);
   const [titleDraft, setTitleDraft] = useState("");
   const [tagsDraft, setTagsDraft] = useState("");
+  const [pendingResetAnchorId, setPendingResetAnchorId] = useState<string | null>(
+    null,
+  );
+  const [expandedModalOpen, setExpandedModalOpen] = useState(false);
+  const [themeRevision, setThemeRevision] = useState(0);
+
   const svgRef = useRef<SVGSVGElement | null>(null);
+
+  // Re-read CSS custom properties whenever user switches theme or accent preset.
+  useEffect(() => {
+    if (typeof document === "undefined" || typeof MutationObserver === "undefined") {
+      return;
+    }
+    const obs = new MutationObserver(() => {
+      setThemeRevision((v) => v + 1);
+    });
+    obs.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ["data-theme", "data-accent"],
+    });
+    return () => obs.disconnect();
+  }, []);
+
+  const themeTokens = useMemo(() => {
+    void themeRevision;
+    return readGraphThemeTokens();
+  }, [themeRevision]);
+
+  const agentNameById = useMemo(() => buildAgentNameMap(agents), [agents]);
+
+  const branchById = useMemo(() => {
+    const map = new Map<string, SideBranchRecord>();
+    for (const b of sideBranches) map.set(b.branchId, b);
+    return map;
+  }, [sideBranches]);
+
+  const providerOptions = useMemo<AerospaceSelectOption[]>(() => {
+    const seen = new Set<string>();
+    const opts: AerospaceSelectOption[] = [
+      { value: "all", label: messages.turnGraphProviderAll },
+    ];
+    for (const b of sideBranches) {
+      if (seen.has(b.agentProfileId)) continue;
+      seen.add(b.agentProfileId);
+      opts.push({
+        value: b.agentProfileId,
+        label: agentNameById.get(b.agentProfileId) || b.agentProfileId,
+        icon: <ProviderGlyph agentId={b.agentProfileId} size={12} branded />,
+      });
+    }
+    return opts;
+  }, [agentNameById, messages.turnGraphProviderAll, sideBranches]);
 
   const layout = useMemo(
     () =>
       computeTurnGraphLayout(entries, sideBranches, {
         showDetached,
         filter,
+        providerFilter,
         query,
+        agentNameById,
+        streamingBranchIds,
+        messages,
       }),
-    [entries, sideBranches, showDetached, filter, query],
+    [
+      entries,
+      sideBranches,
+      showDetached,
+      filter,
+      providerFilter,
+      query,
+      agentNameById,
+      streamingBranchIds,
+      messages,
+    ],
+  );
+
+  // Keep selectedBranchIds clean against currently available non-detached branches
+  useEffect(() => {
+    const valid = new Set(
+      sideBranches
+        .filter((b) => b.status !== "detached")
+        .map((b) => b.branchId),
+    );
+    setSelectedBranchIds((prev) => {
+      let changed = false;
+      const next = new Set<string>();
+      for (const id of prev) {
+        if (valid.has(id)) next.add(id);
+        else changed = true;
+      }
+      return changed ? next : prev;
+    });
+  }, [sideBranches]);
+
+  // If the locally checked-out branch was pruned while showDetached is false, keep drawer synced cleanly
+  const localCheckedOutBranch = useMemo(
+    () =>
+      localCheckedOutId
+        ? sideBranches.find((b) => b.branchId === localCheckedOutId) ?? null
+        : null,
+    [localCheckedOutId, sideBranches],
   );
 
   const landedAnchors = useMemo(() => {
@@ -104,21 +313,67 @@ export function TurnGraphD3({
     return set;
   }, [sideBranches]);
 
-  const checkedOutBranch = useMemo(
-    () => sideBranches.find((b) => b.branchId === checkedOutBranchId) ?? null,
-    [sideBranches, checkedOutBranchId],
+  const unlandedVisibleBranchIds = useMemo(
+    () =>
+      layout.nodes
+        .filter(
+          (n) =>
+            n.kind === "side_branch" &&
+            n.status === "active" &&
+            Boolean(n.branchId),
+        )
+        .map((n) => n.branchId!),
+    [layout.nodes],
   );
 
-  const checkedOutEntries = useMemo(() => {
-    if (!checkedOutBranchId) return [];
-    return entries.filter(
-      (e) => e.branchId === checkedOutBranchId && (showDetached || !e.detached),
-    );
-  }, [entries, checkedOutBranchId, showDetached]);
+  // Ancestry highlight sets for hover interaction (ADR 0007 §6.1)
+  const hoverHighlight = useMemo(() => {
+    if (!hoveredNodeId) return null;
+    const node = layout.nodes.find((n) => n.id === hoveredNodeId);
+    if (!node) return null;
 
-  const railWidth = Math.max(40, LEFT_PAD * 2 + layout.laneCount * LANE_SPACING);
+    const nodeIds = new Set<string>([node.id]);
+    const edgeIds = new Set<string>();
+
+    if (node.kind === "side_branch" && node.branchId) {
+      if (node.anchorEntryId) nodeIds.add(node.anchorEntryId);
+      if (node.summaryEntryId) nodeIds.add(node.summaryEntryId);
+      for (const e of layout.edges) {
+        if (e.branchId === node.branchId) edgeIds.add(e.id);
+      }
+    } else if (node.kind === "mainline_landed" && node.branchId) {
+      const bNode = layout.nodes.find((n) => n.id === `branch:${node.branchId}`);
+      if (bNode) {
+        nodeIds.add(bNode.id);
+        if (bNode.anchorEntryId) nodeIds.add(bNode.anchorEntryId);
+      }
+      for (const e of layout.edges) {
+        if (e.branchId === node.branchId) edgeIds.add(e.id);
+      }
+    } else if (node.entryId) {
+      for (const other of layout.nodes) {
+        if (other.kind === "side_branch" && other.anchorEntryId === node.entryId) {
+          nodeIds.add(other.id);
+          if (other.summaryEntryId) nodeIds.add(other.summaryEntryId);
+        }
+      }
+      for (const e of layout.edges) {
+        if (e.anchorEntryId === node.entryId) edgeIds.add(e.id);
+      }
+    }
+
+    return { nodeIds, edgeIds };
+  }, [hoveredNodeId, layout.edges, layout.nodes]);
+
+  const leftPad = expanded ? LEFT_PAD_EXPANDED : LEFT_PAD_COMPACT;
+  const laneSpacing = expanded ? LANE_SPACING_EXPANDED : LANE_SPACING_COMPACT;
+  const railWidth = Math.max(
+    34,
+    leftPad * 2 + Math.max(0, layout.laneCount - 1) * laneSpacing + 4,
+  );
   const totalHeight = Math.max(ROW_HEIGHT, layout.nodes.length * ROW_HEIGHT);
 
+  // D3 SVG rendering with theme tokens, rounded-elbow paths, transitions, and hover dimming
   useEffect(() => {
     const svgEl = svgRef.current;
     if (!svgEl) return;
@@ -126,32 +381,75 @@ export function TurnGraphD3({
     const svg = d3.select(svgEl);
     svg.attr("width", railWidth).attr("height", totalHeight);
 
+    const isJsdom =
+      typeof navigator !== "undefined" && /jsdom/i.test(navigator.userAgent);
+    const prefersReduced =
+      typeof window !== "undefined" &&
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const useTransition = !isJsdom && !prefersReduced;
+
+    const laneColor = (lane: number) =>
+      themeTokens.lanes[lane % themeTokens.lanes.length];
+
     const edgeGroup = svg
       .selectAll<SVGGElement, number>("g.tg-edges")
       .data([0])
       .join("g")
       .attr("class", "tg-edges");
 
-    edgeGroup
-      .selectAll<SVGPathElement, (typeof layout.edges)[number]>("path")
+    const edgePaths = edgeGroup
+      .selectAll<SVGPathElement, TurnGraphEdge>("path")
       .data(layout.edges, (d) => d.id)
-      .join("path")
-      .attr("fill", "none")
-      .attr("stroke-width", (d) => (d.kind === "mainline" ? 2 : 1.75))
-      .attr("stroke-dasharray", (d) => (d.kind === "land" ? "4 3" : null))
-      .attr("stroke", (d) => {
-        const lane = Math.max(d.fromLane, d.toLane);
-        return LANE_COLORS[lane % LANE_COLORS.length];
-      })
-      .attr("d", (d) => {
-        const x1 = laneX(d.fromLane);
-        const y1 = rowY(d.fromRow);
-        const x2 = laneX(d.toLane);
-        const y2 = rowY(d.toRow);
-        if (x1 === x2) return `M ${x1} ${y1} L ${x2} ${y2}`;
-        const midY = (y1 + y2) / 2;
-        return `M ${x1} ${y1} C ${x1} ${midY}, ${x2} ${midY}, ${x2} ${y2}`;
-      });
+      .join(
+        (enter) =>
+          enter
+            .append("path")
+            .attr("fill", "none")
+            .attr("stroke-linecap", "round")
+            .attr("stroke-linejoin", "round")
+            .attr("opacity", useTransition ? 0 : 1)
+            .attr("d", (d) => buildRailPath(d, leftPad, laneSpacing)),
+        (update) => update,
+        (exit) =>
+          useTransition
+            ? exit.transition().duration(140).attr("opacity", 0).remove()
+            : exit.remove(),
+      );
+
+    const edgeTargetOpacity = (d: TurnGraphEdge) => {
+      if (!hoverHighlight) return d.kind === "mainline" ? 0.85 : 0.95;
+      return hoverHighlight.edgeIds.has(d.id) ? 1 : 0.22;
+    };
+
+    const edgeStrokeWidth = (d: TurnGraphEdge) =>
+      hoverHighlight?.edgeIds.has(d.id)
+        ? 2.5
+        : d.kind === "mainline"
+          ? 2
+          : 1.75;
+    const edgeDash = (d: TurnGraphEdge) => (d.kind === "land" ? "4 3" : null);
+    const edgeStroke = (d: TurnGraphEdge) =>
+      laneColor(Math.max(d.fromLane, d.toLane));
+
+    if (useTransition) {
+      edgePaths
+        .transition()
+        .duration(180)
+        .ease(d3.easeCubicOut)
+        .attr("stroke-width", edgeStrokeWidth)
+        .attr("stroke-dasharray", edgeDash)
+        .attr("stroke", edgeStroke)
+        .attr("opacity", edgeTargetOpacity)
+        .attr("d", (d) => buildRailPath(d, leftPad, laneSpacing));
+    } else {
+      edgePaths
+        .attr("stroke-width", edgeStrokeWidth)
+        .attr("stroke-dasharray", edgeDash)
+        .attr("stroke", edgeStroke)
+        .attr("opacity", edgeTargetOpacity)
+        .attr("d", (d) => buildRailPath(d, leftPad, laneSpacing));
+    }
 
     const nodeGroup = svg
       .selectAll<SVGGElement, number>("g.tg-nodes")
@@ -159,28 +457,85 @@ export function TurnGraphD3({
       .join("g")
       .attr("class", "tg-nodes");
 
-    nodeGroup
+    const circles = nodeGroup
       .selectAll<SVGCircleElement, TurnGraphNode>("circle")
       .data(layout.nodes, (d) => d.id)
-      .join("circle")
-      .attr("cx", (d) => laneX(d.lane))
-      .attr("cy", (d) => rowY(d.row))
-      .attr("r", (d) => (d.lane === 0 ? 5 : 4.5))
-      .attr("fill", (d) =>
-        d.detached ? "#64748b" : LANE_COLORS[d.lane % LANE_COLORS.length],
-      )
-      .attr("stroke", "#0f172a")
-      .attr("stroke-width", 1.5);
-  }, [layout, railWidth, totalHeight]);
+      .join(
+        (enter) =>
+          enter
+            .append("circle")
+            .attr("cx", (d) => laneX(d.lane, leftPad, laneSpacing))
+            .attr("cy", (d) => rowY(d.row))
+            .attr("r", useTransition ? 0 : 4.5),
+        (update) => update,
+        (exit) =>
+          useTransition
+            ? exit.transition().duration(140).attr("r", 0).remove()
+            : exit.remove(),
+      );
 
-  const startEditing = (node: TurnGraphNode) => {
-    if (!node.branchId) return;
-    setEditingBranchId(node.branchId);
-    setTitleDraft(node.label);
-    setTagsDraft((node.tags ?? []).join(", "));
-  };
+    const nodeFill = (d: TurnGraphNode) => {
+      if (d.detached) return themeTokens.ring;
+      if (d.kind === "mainline_landed") return themeTokens.ok;
+      if (d.kind === "earlier_anchor_group") return themeTokens.muted;
+      return laneColor(d.lane);
+    };
 
-  const commitEditing = () => {
+    const nodeStroke = (d: TurnGraphNode) => {
+      if (d.detached) return themeTokens.muted;
+      if (d.pinned) return themeTokens.lanes[0];
+      return themeTokens.ring;
+    };
+
+    const nodeOpacity = (d: TurnGraphNode) => {
+      if (!hoverHighlight) return d.detached ? 0.6 : 1;
+      return hoverHighlight.nodeIds.has(d.id) ? 1 : 0.25;
+    };
+
+    const nodeRadius = (d: TurnGraphNode) =>
+      d.kind === "mainline_landed" ? 5.25 : d.lane === 0 ? 4.75 : 4.5;
+    const nodeStrokeWidth = (d: TurnGraphNode) =>
+      d.detached || d.pinned ? 2 : 1.75;
+    const nodeDash = (d: TurnGraphNode) => (d.detached ? "2 2" : null);
+
+    if (useTransition) {
+      circles
+        .transition()
+        .duration(180)
+        .ease(d3.easeCubicOut)
+        .attr("cx", (d) => laneX(d.lane, leftPad, laneSpacing))
+        .attr("cy", (d) => rowY(d.row))
+        .attr("r", nodeRadius)
+        .attr("fill", nodeFill)
+        .attr("stroke", nodeStroke)
+        .attr("stroke-width", nodeStrokeWidth)
+        .attr("stroke-dasharray", nodeDash)
+        .attr("opacity", nodeOpacity);
+    } else {
+      circles
+        .attr("cx", (d) => laneX(d.lane, leftPad, laneSpacing))
+        .attr("cy", (d) => rowY(d.row))
+        .attr("r", nodeRadius)
+        .attr("fill", nodeFill)
+        .attr("stroke", nodeStroke)
+        .attr("stroke-width", nodeStrokeWidth)
+        .attr("stroke-dasharray", nodeDash)
+        .attr("opacity", nodeOpacity);
+    }
+  }, [hoverHighlight, laneSpacing, layout, leftPad, railWidth, themeTokens, totalHeight]);
+
+  const startEditing = useCallback(
+    (node: TurnGraphNode) => {
+      if (!node.branchId) return;
+      const record = branchById.get(node.branchId);
+      setEditingBranchId(node.branchId);
+      setTitleDraft(record?.title ?? "");
+      setTagsDraft((record?.tags ?? node.tags ?? []).join(", "));
+    },
+    [branchById],
+  );
+
+  const commitEditing = useCallback(() => {
     if (!editingBranchId || !onUpdateBranch) return;
     const parsedTags = tagsDraft
       .split(",")
@@ -191,341 +546,576 @@ export function TurnGraphD3({
       tags: parsedTags,
     });
     setEditingBranchId(null);
-  };
+  }, [editingBranchId, onUpdateBranch, tagsDraft, titleDraft]);
 
-  const submitFollowup = () => {
-    if (!checkedOutBranchId || !onSendBranchPrompt) return;
-    const text = followupDraft.trim();
-    if (!text) return;
-    onSendBranchPrompt(checkedOutBranchId, text);
-    setFollowupDraft("");
-  };
+  const toggleSelectBranch = useCallback((branchId: string) => {
+    setSelectedBranchIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(branchId)) next.delete(branchId);
+      else next.add(branchId);
+      return next;
+    });
+  }, []);
 
-  return (
-    <div className="tonal-card" data-testid="turn-graph-d3">
-      <div
-        className="tonal-card-title"
-        style={{
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "space-between",
-          gap: 8,
-          flexWrap: "wrap",
-        }}
-      >
-        <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+  const handleLandSelected = useCallback(() => {
+    const ordered = layout.nodes
+      .filter(
+        (n) =>
+          n.kind === "side_branch" &&
+          n.branchId &&
+          selectedBranchIds.has(n.branchId),
+      )
+      .map((n) => n.branchId!);
+    if (ordered.length === 0) return;
+    if (onLandBranches) {
+      onLandBranches(ordered, { switchAdopted: false });
+    } else if (onLand) {
+      for (const id of ordered) {
+        onLand(id, { switchAdopted: false });
+      }
+    }
+    setSelectedBranchIds(new Set());
+  }, [layout.nodes, onLand, onLandBranches, selectedBranchIds]);
+
+  const handleOpenBranch = useCallback(
+    (branchId: string) => {
+      if (onInspectBranch) {
+        onInspectBranch(branchId);
+      } else {
+        setLocalCheckedOutId((cur) => (cur === branchId ? null : branchId));
+      }
+    },
+    [onInspectBranch],
+  );
+
+  const handleRowActivate = useCallback(
+    (node: TurnGraphNode) => {
+      if (node.kind === "earlier_anchor_group") {
+        onLoadEarlier?.();
+      } else if (node.kind === "side_branch" && node.branchId) {
+        handleOpenBranch(node.branchId);
+      } else if (node.entryId) {
+        onSelectEntry?.(node.entryId);
+      }
+    },
+    [handleOpenBranch, onLoadEarlier, onSelectEntry],
+  );
+
+  const filterLabels: ReadonlyArray<{ id: TurnGraphFilter; label: string }> = [
+    { id: "all", label: messages.turnGraphFilterAll },
+    { id: "active", label: messages.turnGraphFilterActive },
+    { id: "landed", label: messages.turnGraphFilterLanded },
+    { id: "pinned", label: messages.turnGraphFilterPinned },
+  ];
+
+  const graphBody = (
+    <div
+      className={`tonal-card tg-card ${expanded ? "tg-expanded" : ""}`}
+      data-testid="turn-graph-d3"
+    >
+      <div className="tg-header">
+        <div className="tg-title-group tonal-card-title">
           <GitBranch size={12} />
-          Turn Graph · Epoch #{mainlineEpoch}
-        </span>
-        <div style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-          <label
-            style={{
-              display: "inline-flex",
-              alignItems: "center",
-              gap: 4,
-              fontSize: 11,
-              cursor: "pointer",
-            }}
+          <span>{messages.turnGraphTitle}</span>
+          <span className="tg-status-chip">{messages.turnGraphEpoch(mainlineEpoch)}</span>
+        </div>
+
+        <div className="tg-header-actions">
+          <button
+            type="button"
+            className={`tg-filter-btn ${showDetached ? "active" : ""}`}
+            aria-pressed={showDetached}
+            onClick={() => setShowDetached((v) => !v)}
           >
-            <input
-              type="checkbox"
-              checked={showDetached}
-              onChange={(e) => setShowDetached(e.target.checked)}
-            />
-            Detached
-          </label>
+            {messages.turnGraphShowDetached}
+          </button>
           {onUndoReset && (
             <button
               type="button"
-              className="pill mono"
+              className="tg-filter-btn"
               onClick={onUndoReset}
-              title="Undo last mainline reset"
+              title={messages.turnGraphUndoResetTooltip}
             >
-              Undo
+              {messages.turnGraphUndoReset}
+            </button>
+          )}
+          {!expanded && (
+            <button
+              type="button"
+              className="tg-icon-btn"
+              aria-label={messages.turnGraphExpandGraph}
+              title={messages.turnGraphExpandGraph}
+              onClick={() => setExpandedModalOpen(true)}
+            >
+              <Maximize2 size={12} />
             </button>
           )}
         </div>
       </div>
 
-      {/* M3 Filter & Search Bar */}
-      <div
-        style={{
-          display: "flex",
-          flexDirection: "column",
-          gap: 6,
-          marginTop: 8,
-          marginBottom: 8,
-        }}
-      >
-        <input
-          type="search"
-          aria-label="Filter turns and branches"
-          placeholder="Filter by text, agent, or tag…"
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          style={{
-            width: "100%",
-            fontSize: 11,
-            padding: "5px 8px",
-            borderRadius: 6,
-            border: "1px solid rgba(255,255,255,0.12)",
-            background: "rgba(15,23,42,0.45)",
-            color: "inherit",
-          }}
-        />
-        <div style={{ display: "flex", gap: 4, flexWrap: "wrap" }}>
-          {(["all", "active", "landed", "pinned"] as const).map((f) => (
-            <button
-              key={f}
-              type="button"
-              className={`pill mono ${filter === f ? "accent" : ""}`}
-              style={{ fontSize: 10 }}
-              onClick={() => setFilter(f)}
-            >
-              {f}
-            </button>
-          ))}
+      {/* Search, Status Filters & Provider Filter */}
+      <div className="tg-controls">
+        <div className="tg-search-row">
+          <input
+            type="search"
+            className="tg-search"
+            aria-label={messages.turnGraphSearchAria}
+            placeholder={messages.turnGraphSearchPlaceholder}
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+          />
+        </div>
+
+        <div className="tg-filter-bar">
+          <div
+            className="tg-filter-group"
+            role="group"
+            aria-label={messages.turnGraphStatusFilterAria}
+          >
+            {filterLabels.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                className={`tg-filter-btn ${filter === item.id ? "active" : ""}`}
+                aria-pressed={filter === item.id}
+                onClick={() => setFilter(item.id)}
+              >
+                {item.label}
+              </button>
+            ))}
+          </div>
+
+          {providerOptions.length > 2 && (
+            <AerospaceSelect
+              ariaLabel={messages.turnGraphProviderFilterAria}
+              value={providerFilter}
+              options={providerOptions}
+              variant="ghost"
+              placement="bottom"
+              align="right"
+              onChange={setProviderFilter}
+            />
+          )}
         </div>
       </div>
 
-      {/* Inline Rename & Tag Editor */}
-      {editingBranchId && onUpdateBranch && (
-        <div
-          data-testid="tg-branch-editor"
-          style={{
-            padding: 8,
-            marginBottom: 8,
-            borderRadius: 8,
-            border: "1px solid rgba(255,255,255,0.12)",
-            display: "flex",
-            flexDirection: "column",
-            gap: 6,
-          }}
-        >
-          <input
-            aria-label="Branch title"
-            value={titleDraft}
-            onChange={(e) => setTitleDraft(e.target.value)}
-            placeholder="Branch title"
-            style={{ fontSize: 11, padding: "4px 6px" }}
-          />
-          <input
-            aria-label="Branch tags"
-            value={tagsDraft}
-            onChange={(e) => setTagsDraft(e.target.value)}
-            placeholder="Tags (comma-separated)"
-            style={{ fontSize: 11, padding: "4px 6px" }}
-          />
-          <div style={{ display: "flex", gap: 6, justifyContent: "flex-end" }}>
+      {/* Multi-Branch Batch Landing Bar */}
+      {(selectedBranchIds.size > 0 || unlandedVisibleBranchIds.length >= 2) &&
+        (onLand || onLandBranches) && (
+          <div className="tg-batch-bar" data-testid="tg-batch-bar">
+            <span className="tg-row-label" style={{ fontSize: 11.5 }}>
+              {selectedBranchIds.size > 0
+                ? messages.turnGraphLandSelected(selectedBranchIds.size)
+                : messages.branchStripTitle(
+                    unlandedVisibleBranchIds.length,
+                    sideBranches.filter((b) => b.status === "landed").length,
+                  )}
+            </span>
+            <div className="tg-batch-actions">
+              {selectedBranchIds.size > 0 ? (
+                <>
+                  <button
+                    type="button"
+                    data-testid="tg-land-selected-btn"
+                    className="tg-action-btn primary"
+                    onClick={handleLandSelected}
+                  >
+                    <GitMerge size={11} />
+                    <span>{messages.turnGraphLandSelected(selectedBranchIds.size)}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="tg-action-btn"
+                    onClick={() => setSelectedBranchIds(new Set())}
+                  >
+                    {messages.turnGraphClearSelection}
+                  </button>
+                </>
+              ) : (
+                <button
+                  type="button"
+                  className="tg-action-btn"
+                  onClick={() =>
+                    setSelectedBranchIds(new Set(unlandedVisibleBranchIds))
+                  }
+                >
+                  {messages.turnGraphSelectAllUnlanded}
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+
+      {/* Mainline Reset Confirmation Banner */}
+      {pendingResetAnchorId && onResetMainline && (
+        <div className="tg-confirm-banner" data-testid="tg-reset-confirm">
+          <div className="tg-confirm-title">
+            {messages.turnGraphResetConfirmTitle}
+          </div>
+          <div className="tg-confirm-body">
+            {messages.turnGraphResetConfirmBody}
+          </div>
+          <div className="tg-confirm-actions">
             <button
               type="button"
-              className="pill mono"
-              onClick={() => setEditingBranchId(null)}
+              className="tg-action-btn"
+              onClick={() => setPendingResetAnchorId(null)}
             >
-              Cancel
+              {messages.cancel}
             </button>
             <button
               type="button"
-              className="pill accent mono"
+              data-testid="tg-reset-confirm-btn"
+              className="tg-action-btn danger"
+              onClick={() => {
+                onResetMainline(pendingResetAnchorId);
+                setPendingResetAnchorId(null);
+              }}
+            >
+              {messages.turnGraphResetConfirmAction}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Inline Rename & Tag Editor */}
+      {editingBranchId && onUpdateBranch && (
+        <div className="tg-editor" data-testid="tg-branch-editor">
+          <input
+            className="tg-input"
+            aria-label={messages.turnGraphBranchTitlePlaceholder}
+            value={titleDraft}
+            onChange={(e) => setTitleDraft(e.target.value)}
+            onKeyDown={(e) => {
+              if (isImeComposing(e)) return;
+              if (e.key === "Enter") {
+                e.preventDefault();
+                commitEditing();
+              } else if (e.key === "Escape") {
+                e.preventDefault();
+                setEditingBranchId(null);
+              }
+            }}
+            placeholder={messages.turnGraphBranchTitlePlaceholder}
+          />
+          <input
+            className="tg-input"
+            aria-label={messages.turnGraphBranchTagsPlaceholder}
+            value={tagsDraft}
+            onChange={(e) => setTagsDraft(e.target.value)}
+            onKeyDown={(e) => {
+              if (isImeComposing(e)) return;
+              if (e.key === "Enter") {
+                e.preventDefault();
+                commitEditing();
+              } else if (e.key === "Escape") {
+                e.preventDefault();
+                setEditingBranchId(null);
+              }
+            }}
+            placeholder={messages.turnGraphBranchTagsPlaceholder}
+          />
+          <div className="tg-confirm-actions">
+            <button
+              type="button"
+              className="tg-action-btn"
+              onClick={() => setEditingBranchId(null)}
+            >
+              {messages.cancel}
+            </button>
+            <button
+              type="button"
+              className="tg-action-btn primary"
               onClick={commitEditing}
             >
-              Save
+              {messages.save}
             </button>
           </div>
         </div>
       )}
 
       {layout.nodes.length === 0 ? (
-        <div style={{ fontSize: 12, opacity: 0.7, padding: "12px 4px" }}>
-          No matching turns or side branches.
-        </div>
+        <div className="tg-empty">{messages.turnGraphEmpty}</div>
       ) : (
         <div
-          style={{
-            display: "flex",
-            position: "relative",
-            overflowX: "auto",
-            marginTop: 4,
-          }}
+          className="tg-graph-viewport"
+          onMouseLeave={() => setHoveredNodeId(null)}
         >
           <svg
             ref={svgRef}
             width={railWidth}
             height={totalHeight}
-            style={{ flexShrink: 0, display: "block" }}
-            aria-label="Turn Graph Git Rail"
+            className="tg-svg"
+            aria-label={messages.turnGraphRailAria}
           />
-          <div style={{ flex: 1, minWidth: 0 }}>
+          <div className="tg-rows">
             {layout.nodes.map((node) => {
               const hasAdoptedSibling =
                 node.kind === "side_branch" &&
                 node.anchorEntryId != null &&
                 landedAnchors.has(node.anchorEntryId) &&
                 node.status !== "landed";
+              const isSelected = Boolean(
+                node.branchId && selectedBranchIds.has(node.branchId),
+              );
+              const isCheckedOut = Boolean(
+                localCheckedOutId && localCheckedOutId === node.branchId,
+              );
+              const isDimmed = Boolean(
+                hoverHighlight && !hoverHighlight.nodeIds.has(node.id),
+              );
+              const isLanding = Boolean(
+                node.branchId && landingBranchIds?.has(node.branchId),
+              );
+              const visibleTag = node.tags && node.tags.length > 0 ? node.tags[0] : null;
+              const extraTagCount = node.tags && node.tags.length > 1 ? node.tags.length - 1 : 0;
 
               return (
                 <div
                   key={node.id}
                   data-testid={`tg-row-${node.id}`}
-                  onClick={() => {
-                    if (node.kind === "side_branch" && node.branchId) {
-                      setCheckedOutBranchId((cur) =>
-                        cur === node.branchId ? null : node.branchId!,
-                      );
-                    } else if (node.entryId) {
-                      onSelectEntry?.(node.entryId);
+                  role="button"
+                  tabIndex={0}
+                  aria-selected={isCheckedOut || isSelected}
+                  className={`tg-row ${
+                    isCheckedOut ? "active-branch" : ""
+                  } ${node.detached ? "detached" : ""} ${isDimmed ? "dimmed" : ""}`}
+                  style={{ height: ROW_HEIGHT }}
+                  onMouseEnter={() => setHoveredNodeId(node.id)}
+                  onClick={() => handleRowActivate(node)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      handleRowActivate(node);
                     }
                   }}
-                  style={{
-                    height: ROW_HEIGHT,
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "space-between",
-                    gap: 6,
-                    padding: "0 6px",
-                    opacity: node.detached ? 0.5 : 1,
-                    borderBottom: "1px solid rgba(255,255,255,0.05)",
-                    background:
-                      checkedOutBranchId && checkedOutBranchId === node.branchId
-                        ? "rgba(96,165,250,0.12)"
-                        : undefined,
-                    cursor: "pointer",
-                  }}
                 >
-                  <div style={{ minWidth: 0, flex: 1 }}>
-                    <div
-                      style={{
-                        fontSize: 11,
-                        fontWeight: 600,
-                        display: "flex",
-                        alignItems: "center",
-                        gap: 4,
-                        flexWrap: "wrap",
-                      }}
-                    >
-                      <span>{node.label}</span>
-                      {node.status && (
-                        <span className="pill mono" style={{ fontSize: 10 }}>
-                          {node.status}
-                        </span>
-                      )}
-                      {node.tags?.map((tag) => (
-                        <span
-                          key={tag}
-                          className="pill mono"
-                          style={{ fontSize: 9, opacity: 0.85 }}
+                  <div className="tg-row-left">
+                    {node.kind === "side_branch" &&
+                      node.branchId &&
+                      !node.detached &&
+                      (onLand || onLandBranches) && (
+                        <button
+                          type="button"
+                          className={`tg-check ${isSelected ? "checked" : ""}`}
+                          role="checkbox"
+                          aria-checked={isSelected}
+                          aria-label={messages.turnGraphSelectBranchAria(node.label)}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            toggleSelectBranch(node.branchId!);
+                          }}
                         >
-                          #{tag}
+                          {isSelected && <Check size={10} strokeWidth={3} />}
+                        </button>
+                      )}
+
+                    <div className="tg-row-content">
+                      <div className="tg-row-headline">
+                        {node.agentId && (
+                          <ProviderGlyph agentId={node.agentId} size={12} branded />
+                        )}
+                        <span className="tg-row-label" title={node.label}>
+                          {node.label}
                         </span>
-                      ))}
-                    </div>
-                    <div
-                      style={{
-                        fontSize: 11,
-                        opacity: 0.72,
-                        overflow: "hidden",
-                        textOverflow: "ellipsis",
-                        whiteSpace: "nowrap",
-                      }}
-                    >
-                      {node.preview || "…"}
+                        {node.kind === "side_branch" && (
+                          <span
+                            className={`tg-status-chip ${
+                              node.isStreaming
+                                ? "streaming"
+                                : node.status === "landed"
+                                  ? "landed"
+                                  : ""
+                            }`}
+                          >
+                            {node.isStreaming
+                              ? messages.turnGraphStatusStreaming
+                              : node.status === "landed"
+                                ? messages.turnGraphStatusLanded
+                                : node.status === "detached"
+                                  ? messages.turnGraphStatusDetached
+                                  : messages.turnGraphStatusActive}
+                          </span>
+                        )}
+                        {node.landedBy === "agent" && (
+                          <span className="tg-status-chip agent-returned tg-row-extra-chip">
+                            {messages.branchCardReturnedByAgent}
+                          </span>
+                        )}
+                        {node.worktreePath && (
+                          <span className="tg-tag tg-row-extra-chip" title={node.worktreePath}>
+                            <FolderGit2 size={9} />
+                          </span>
+                        )}
+                        {visibleTag && (
+                          <span className="tg-tag tg-row-extra-chip">#{visibleTag}</span>
+                        )}
+                        {extraTagCount > 0 && (
+                          <span className="tg-tag tg-row-extra-chip">+{extraTagCount}</span>
+                        )}
+                      </div>
+                      <div className="tg-row-preview" title={node.preview}>
+                        {node.preview || "…"}
+                      </div>
                     </div>
                   </div>
 
                   <div
-                    style={{ display: "inline-flex", alignItems: "center", gap: 3 }}
+                    className="tg-row-actions"
                     onClick={(e) => e.stopPropagation()}
                   >
-                    {node.lane === 0 && node.entryId && !node.detached && (
-                      <>
-                        {onFork && (
-                          <button
-                            type="button"
-                            className="pill mono"
-                            title="Fork side branch from this turn"
-                            onClick={() => onFork(node.entryId!)}
-                          >
-                            <GitBranch size={10} />
-                          </button>
-                        )}
-                        {onResetMainline && (
-                          <button
-                            type="button"
-                            className="pill mono"
-                            title="Reset mainline to this anchor"
-                            onClick={() => onResetMainline(node.entryId!)}
-                          >
-                            <RotateCcw size={10} />
-                          </button>
-                        )}
-                      </>
-                    )}
+                    {node.lane === 0 &&
+                      node.entryId &&
+                      !node.detached &&
+                      node.kind !== "earlier_anchor_group" && (
+                        <div className="tg-row-secondary-actions">
+                          {onFork && (
+                            <button
+                              type="button"
+                              className="tg-icon-btn"
+                              aria-label={messages.turnGraphForkTooltip}
+                              title={messages.turnGraphForkTooltip}
+                              onClick={() => onFork(node.entryId!)}
+                            >
+                              <GitBranch size={11.5} />
+                            </button>
+                          )}
+                          {onResetMainline && (
+                            <button
+                              type="button"
+                              className="tg-icon-btn danger"
+                              aria-label={messages.turnGraphResetTooltip}
+                              title={messages.turnGraphResetTooltip}
+                              onClick={() => setPendingResetAnchorId(node.entryId!)}
+                            >
+                              <RotateCcw size={11.5} />
+                            </button>
+                          )}
+                        </div>
+                      )}
+
                     {node.kind === "side_branch" && node.branchId && (
                       <>
-                        {onUpdateBranch && !node.detached && (
-                          <>
-                            <button
-                              type="button"
-                              className={`pill mono ${node.pinned ? "accent" : ""}`}
-                              title={node.pinned ? "Unpin branch" : "Pin branch"}
-                              onClick={() =>
-                                onUpdateBranch(node.branchId!, {
-                                  pinned: !node.pinned,
-                                })
-                              }
-                            >
-                              <Pin size={10} />
-                            </button>
-                            <button
-                              type="button"
-                              className="pill mono"
-                              title="Rename & tag branch"
-                              onClick={() => startEditing(node)}
-                            >
-                              <Tag size={10} />
-                            </button>
-                          </>
-                        )}
-                        {node.status === "active" && (
-                          <>
-                            {onLand && (
+                        <div className="tg-row-secondary-actions">
+                          {onUpdateBranch && !node.detached && (
+                            <>
                               <button
                                 type="button"
-                                className="pill accent mono"
+                                className={`tg-icon-btn ${node.pinned ? "accent" : ""}`}
+                                aria-label={
+                                  node.pinned
+                                    ? messages.turnGraphUnpinTooltip
+                                    : messages.turnGraphPinTooltip
+                                }
                                 title={
-                                  hasAdoptedSibling
-                                    ? "Switch adopted reply to this branch"
-                                    : "Adopt / Land branch onto mainline"
+                                  node.pinned
+                                    ? messages.turnGraphUnpinTooltip
+                                    : messages.turnGraphPinTooltip
                                 }
                                 onClick={() =>
-                                  onLand(node.branchId!, {
-                                    switchAdopted: hasAdoptedSibling,
+                                  onUpdateBranch(node.branchId!, {
+                                    pinned: !node.pinned,
                                   })
                                 }
                               >
-                                <GitMerge size={10} />
+                                <Pin size={11} />
                               </button>
-                            )}
-                            {onPrune && (
                               <button
                                 type="button"
-                                className="pill mono"
-                                title="Prune side branch"
-                                onClick={() => onPrune(node.branchId!)}
+                                className="tg-icon-btn"
+                                aria-label={messages.turnGraphRenameTagTooltip}
+                                title={messages.turnGraphRenameTagTooltip}
+                                onClick={() => startEditing(node)}
                               >
-                                <Trash2 size={10} />
+                                <Tag size={11} />
                               </button>
-                            )}
-                          </>
+                            </>
+                          )}
+                          {onPeekBranch && !node.detached && (
+                            <button
+                              type="button"
+                              className="tg-icon-btn"
+                              aria-label={messages.turnGraphPeekPeers}
+                              title={messages.turnGraphPeekPeers}
+                              onClick={() => handleOpenBranch(node.branchId!)}
+                            >
+                              <Eye size={11} />
+                            </button>
+                          )}
+                          {onPrune && node.status === "active" && (
+                            <button
+                              type="button"
+                              className="tg-icon-btn danger"
+                              aria-label={messages.turnGraphPruneTooltip}
+                              title={messages.turnGraphPruneTooltip}
+                              onClick={() => onPrune(node.branchId!)}
+                            >
+                              <Trash2 size={11} />
+                            </button>
+                          )}
+                        </div>
+
+                        {node.isStreaming && onCancelBranch && (
+                          <button
+                            type="button"
+                            className="tg-icon-btn danger"
+                            aria-label={messages.turnGraphCancelTurnTooltip}
+                            title={messages.turnGraphCancelTurnTooltip}
+                            onClick={() => onCancelBranch(node.branchId!)}
+                          >
+                            <Square size={9.5} fill="currentColor" />
+                          </button>
                         )}
+
+                        {node.status === "active" && onLand && (
+                          <button
+                            type="button"
+                            className="tg-icon-btn accent"
+                            disabled={isLanding}
+                            aria-label={
+                              hasAdoptedSibling
+                                ? messages.turnGraphAlsoLandAction
+                                : messages.turnGraphAdoptAction
+                            }
+                            title={
+                              hasAdoptedSibling
+                                ? messages.turnGraphAlsoLandAction
+                                : messages.turnGraphAdoptAction
+                            }
+                            onClick={() =>
+                              onLand(node.branchId!, { switchAdopted: false })
+                            }
+                          >
+                            <GitMerge size={11.5} />
+                          </button>
+                        )}
+
+                        {node.status === "landed" &&
+                          node.hasUnlandedUpdates &&
+                          onLand && (
+                            <button
+                              type="button"
+                              className="tg-icon-btn accent"
+                              disabled={isLanding}
+                              aria-label={messages.turnGraphRelandAction}
+                              title={messages.turnGraphRelandAction}
+                              onClick={() =>
+                                onLand(node.branchId!, { switchAdopted: false })
+                              }
+                            >
+                              <RefreshCw size={11} />
+                            </button>
+                          )}
+
                         {node.status === "detached" && onRestoreBranch && (
                           <button
                             type="button"
-                            className="pill accent mono"
-                            title="Restore pruned side branch"
+                            className="tg-icon-btn accent"
+                            aria-label={messages.turnGraphRestoreTooltip}
+                            title={messages.turnGraphRestoreTooltip}
                             onClick={() => onRestoreBranch(node.branchId!)}
                           >
-                            <Undo2 size={10} />
+                            <Undo2 size={11.5} />
                           </button>
                         )}
                       </>
@@ -538,114 +1128,108 @@ export function TurnGraphD3({
         </div>
       )}
 
-      {/* M3 Checked-Out Side Branch Inspector & Multi-Turn Follow-up */}
-      {checkedOutBranch && (
-        <div
-          data-testid="tg-branch-checkout"
-          style={{
-            marginTop: 10,
-            padding: 8,
-            borderRadius: 8,
-            border: "1px solid rgba(96,165,250,0.35)",
-            background: "rgba(15,23,42,0.5)",
-          }}
-        >
-          <div
-            style={{
-              fontSize: 11,
-              fontWeight: 600,
-              marginBottom: 6,
-              display: "flex",
-              justifyContent: "space-between",
-            }}
-          >
-            <span>
-              Branch: {checkedOutBranch.title || checkedOutBranch.agentProfileId} (
-              {checkedOutEntries.length} entries)
-            </span>
-            <button
-              type="button"
-              className="pill mono"
-              onClick={() => setCheckedOutBranchId(null)}
-            >
-              Close
-            </button>
-          </div>
-          <div
-            style={{
-              maxHeight: 140,
-              overflowY: "auto",
-              display: "flex",
-              flexDirection: "column",
-              gap: 4,
-              marginBottom: 6,
-            }}
-          >
-            {checkedOutEntries.map((e) =>
-              e.type === "thought" ? (
-                <details
-                  key={e.id}
-                  style={{
-                    fontSize: 11,
-                    padding: "3px 6px",
-                    borderRadius: 6,
-                    background: "rgba(255,255,255,0.03)",
-                    color: "var(--text-muted, #94a3b8)",
-                  }}
-                >
-                  <summary style={{ cursor: "pointer", userSelect: "none" }}>
-                    Thought
-                  </summary>
-                  <div style={{ marginTop: 4, whiteSpace: "pre-wrap" }}>{e.text}</div>
-                </details>
-              ) : (
-                <div
-                  key={e.id}
-                  style={{
-                    fontSize: 11,
-                    padding: "4px 6px",
-                    borderRadius: 6,
-                    background: "rgba(255,255,255,0.04)",
-                  }}
-                >
-                  <strong>{e.type === "user_prompt" ? "You" : checkedOutBranch.agentProfileId}:</strong>{" "}
-                  {"text" in e ? e.text : e.type}
-                </div>
-              ),
-            )}
-          </div>
-          {onSendBranchPrompt && checkedOutBranch.status !== "detached" && (
-            <div style={{ display: "flex", gap: 4 }}>
-              <input
-                aria-label="Branch follow-up prompt"
-                value={followupDraft}
-                onChange={(e) => setFollowupDraft(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") submitFollowup();
-                }}
-                placeholder="Send follow-up inside this side branch…"
-                style={{
-                  flex: 1,
-                  fontSize: 11,
-                  padding: "5px 8px",
-                  borderRadius: 6,
-                  border: "1px solid rgba(255,255,255,0.14)",
-                  background: "rgba(15,23,42,0.7)",
-                  color: "inherit",
-                }}
-              />
-              <button
-                type="button"
-                className="pill accent mono"
-                title="Send branch follow-up"
-                onClick={submitFollowup}
-              >
-                <Send size={11} />
-              </button>
-            </div>
+      {/* Fallback local Branch Inspector Drawer when used standalone without parent host */}
+      {!onInspectBranch && localCheckedOutBranch && (
+        <BranchInspectorDrawer
+          branch={localCheckedOutBranch}
+          entries={entries}
+          siblingBranches={sideBranches}
+          agentNameById={agentNameById}
+          isStreaming={Boolean(
+            streamingBranchIds?.has(localCheckedOutBranch.branchId),
           )}
-        </div>
+          isLanding={Boolean(
+            landingBranchIds?.has(localCheckedOutBranch.branchId),
+          )}
+          messages={messages}
+          onClose={() => setLocalCheckedOutId(null)}
+          onLand={onLand}
+          onPrune={onPrune}
+          onRestoreBranch={onRestoreBranch}
+          onUpdateBranch={onUpdateBranch}
+          onSendBranchPrompt={onSendBranchPrompt}
+          onCancelBranch={onCancelBranch}
+          onPeekBranch={onPeekBranch}
+          onSelectBranch={(id) => setLocalCheckedOutId(id)}
+          onSelectEntry={onSelectEntry}
+          onOpenFile={onOpenFile}
+          imageResolver={imageResolver}
+          onOpenLightbox={onOpenLightbox}
+        />
       )}
     </div>
   );
+
+  if (expandedModalOpen && !expanded && typeof document !== "undefined" && document.body) {
+    return (
+      <>
+        {graphBody}
+        {createPortal(
+          <div
+            className="branch-drawer-backdrop centered"
+            role="presentation"
+            onMouseDown={(e) => {
+              if (e.target === e.currentTarget) setExpandedModalOpen(false);
+            }}
+          >
+            <div
+              className="branch-drawer wide"
+              role="dialog"
+              aria-modal="true"
+              aria-label={messages.turnGraphTitle}
+            >
+              <div className="branch-drawer-header">
+                <div className="branch-drawer-top">
+                  <span className="branch-drawer-title">{messages.turnGraphTitle}</span>
+                  <button
+                    type="button"
+                    className="tg-icon-btn"
+                    aria-label={messages.turnGraphCloseInspector}
+                    onClick={() => setExpandedModalOpen(false)}
+                  >
+                    <X size={15} />
+                  </button>
+                </div>
+              </div>
+              <div className="branch-drawer-body">
+                <TurnGraphD3
+                  entries={entries}
+                  sideBranches={sideBranches}
+                  mainlineEpoch={mainlineEpoch}
+                  agents={agents}
+                  streamingBranchIds={streamingBranchIds}
+                  landingBranchIds={landingBranchIds}
+                  messages={messages}
+                  expanded
+                  onFork={onFork}
+                  onLand={onLand}
+                  onLandBranches={onLandBranches}
+                  onPrune={onPrune}
+                  onRestoreBranch={onRestoreBranch}
+                  onUpdateBranch={onUpdateBranch}
+                  onSendBranchPrompt={onSendBranchPrompt}
+                  onCancelBranch={onCancelBranch}
+                  onPeekBranch={onPeekBranch}
+                  onResetMainline={onResetMainline}
+                  onUndoReset={onUndoReset}
+                  onSelectEntry={(id) => {
+                    onSelectEntry?.(id);
+                    setExpandedModalOpen(false);
+                  }}
+                  onInspectBranch={onInspectBranch}
+                  onLoadEarlier={onLoadEarlier}
+                  onOpenFile={onOpenFile}
+                  imageResolver={imageResolver}
+                  onOpenLightbox={onOpenLightbox}
+                />
+              </div>
+            </div>
+          </div>,
+          document.body,
+        )}
+      </>
+    );
+  }
+
+  return graphBody;
 }

@@ -2838,7 +2838,7 @@ body.col-resizing .panel-resizer:active::after {
 
 .composer-toolbar {
   display: flex;
-  align-items: center;
+  align-items: flex-end;
   justify-content: space-between;
   gap: 8px;
   min-height: 34px;
@@ -2857,8 +2857,13 @@ body.col-resizing .panel-resizer:active::after {
   min-width: 0;
   display: flex;
   align-items: center;
-  flex-wrap: nowrap;
+  flex-wrap: wrap;
+  row-gap: 4px;
   gap: 2px;
+}
+
+.composer-toolbar-left > * {
+  flex-shrink: 0;
 }
 
 .composer-micro-dot {
@@ -3190,15 +3195,23 @@ body.col-resizing .panel-resizer:active::after {
   display: flex;
   border-bottom: 1px solid var(--border-subtle);
   padding: 6px 8px 0;
-  gap: 4px;
+  gap: 2px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.tab-strip::-webkit-scrollbar {
+  display: none;
 }
 
 .tab-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 5px;
-  padding: 6px 10px 8px;
+  flex-shrink: 0;
+  white-space: nowrap;
+  gap: 4px;
+  padding: 6px 9px 8px;
   font-size: 12px;
   font-weight: 500;
   color: var(--text-secondary);
@@ -6220,6 +6233,12 @@ details[open] > summary .disclosure-chevron {
   }
   .composer-toolbar-left > * {
     flex-shrink: 0;
+  }
+  .composer-toolbar-left .aero-select,
+  .composer-toolbar-left .aero-select-trigger,
+  .composer-toolbar-left .composer-ghost-toggle {
+    flex-shrink: 0;
+    min-width: max-content;
   }
   .composer-micro-dot {
     display: none;

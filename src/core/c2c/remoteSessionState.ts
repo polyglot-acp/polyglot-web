@@ -2,6 +2,7 @@ import type {
   BackgroundTaskKind,
   BackgroundTaskRecord,
   BackgroundTaskStatus,
+  BranchDisposedPayload,
   DeltaOp,
   HubNodeAgent,
   HubNodeInfo,
@@ -16,6 +17,7 @@ import type {
   RemoteSessionSnapshot,
   RemoteSessionState,
   SessionDeltaPayload,
+  SideBranchRecord,
   SteerPhase,
   ToolCallContent,
   TranscriptEntry,
@@ -412,12 +414,51 @@ export function isPlaceholderTitle(title: string | null | undefined, sessionId: 
   );
 }
 
+export function isActiveMainlineEntry(entry: TranscriptEntry): boolean {
+  return !entry.branchId && !entry.detached;
+}
+
+export function countActiveBranches(sideBranches?: SideBranchRecord[]): number {
+  if (!Array.isArray(sideBranches)) return 0;
+  let count = 0;
+  for (const branch of sideBranches) {
+    if (branch.status === "active") count += 1;
+  }
+  return count;
+}
+
+export function getStreamingBranchIds(
+  entries: TranscriptEntry[],
+  sideBranches?: SideBranchRecord[],
+): Set<string> {
+  const streaming = new Set<string>();
+  if (Array.isArray(sideBranches)) {
+    for (const branch of sideBranches) {
+      if (branch.status !== "detached" && branch.turnStatus === "running") {
+        streaming.add(branch.branchId);
+      }
+    }
+  }
+  for (const entry of entries) {
+    if (!entry.branchId || entry.detached) continue;
+    if (
+      (entry.type === "assistant_message" && Boolean(entry.isStreaming)) ||
+      (entry.type === "thought" && !entry.completedAt)
+    ) {
+      streaming.add(entry.branchId);
+    }
+  }
+  return streaming;
+}
+
 /**
  * Mirrors Desktop `SessionSnapshot.displayTitle`: derives a clean single-line
- * title from the first `user_prompt` entry when no custom/auto title exists yet.
+ * title from the first active mainline `user_prompt` entry when no custom/auto
+ * title exists yet.
  */
 export function deriveFallbackTitle(entries: TranscriptEntry[]): string | undefined {
   for (const entry of entries) {
+    if (!isActiveMainlineEntry(entry)) continue;
     if (entry.type === "user_prompt" && typeof entry.text === "string") {
       const firstLine = entry.text
         .trim()
@@ -783,23 +824,25 @@ function isSettledSessionStatus(status?: string | null): boolean {
 function hasOpenStreamingEntries(entries: TranscriptEntry[]): boolean {
   return entries.some(
     (entry) =>
-      (entry.type === "assistant_message" && Boolean(entry.isStreaming)) ||
-      (entry.type === "thought" && !entry.completedAt),
+      isActiveMainlineEntry(entry) &&
+      ((entry.type === "assistant_message" && Boolean(entry.isStreaming)) ||
+        (entry.type === "thought" && !entry.completedAt)),
   );
 }
 
 /**
  * Detects when a `node.inventory` update indicates the cached remote transcript
  * missed live deltas (either the remote entry count advanced ahead of what we
- * have received, or the session settled to `idle`/`error` while local entries
- * are still marked streaming).
+ * have received, or the session settled to `idle`/`error` while local mainline
+ * entries are still marked streaming).
  */
 export function shouldResyncFromInventory(
   state: RemoteSessionState,
   incoming: RemoteSessionHeader,
 ): boolean {
   if (state.loading) return false;
-  const knownCount = Math.max(state.totalEntryCount ?? 0, state.entries.length);
+  const activeMainlineCount = state.entries.filter(isActiveMainlineEntry).length;
+  const knownCount = Math.max(state.totalEntryCount ?? 0, activeMainlineCount);
   if (typeof incoming.entryCount === "number" && incoming.entryCount > knownCount) {
     return true;
   }
@@ -825,6 +868,7 @@ function settleOpenStreamingEntries(entries: TranscriptEntry[]): TranscriptEntry
   let mutated = false;
   let nowIso: string | null = null;
   const next = entries.map((entry) => {
+    if (!isActiveMainlineEntry(entry)) return entry;
     if (entry.type === "assistant_message" && entry.isStreaming) {
       mutated = true;
       return { ...entry, isStreaming: false };
@@ -1131,19 +1175,27 @@ export function applySessionSnapshot(
     }
   }
 
+  const sideBranches = Array.isArray(snapshot.sideBranches)
+    ? snapshot.sideBranches
+    : current?.sideBranches ?? [];
+  if (Array.isArray(snapshot.sideBranches)) {
+    mergedHeader.activeBranchCount = countActiveBranches(sideBranches);
+  }
+
+  const activeMainlineCount = entries.filter(isActiveMainlineEntry).length;
   const totalEntryCount =
     typeof snapshot.totalEntryCount === "number"
-      ? Math.max(snapshot.totalEntryCount, entries.length)
-      : entries.length;
+      ? Math.max(snapshot.totalEntryCount, activeMainlineCount)
+      : activeMainlineCount;
   const hasMoreBefore =
     typeof snapshot.hasMoreBefore === "boolean"
       ? snapshot.hasMoreBefore
-      : totalEntryCount > entries.length;
+      : totalEntryCount > activeMainlineCount;
   const oldestSeq =
     typeof snapshot.oldestSeq === "number"
       ? snapshot.oldestSeq
       : hasMoreBefore
-        ? Math.max(0, totalEntryCount - entries.length)
+        ? Math.max(0, totalEntryCount - activeMainlineCount)
         : 0;
 
   return {
@@ -1168,9 +1220,7 @@ export function applySessionSnapshot(
       typeof mergedHeader.mainlineEpoch === "number"
         ? mergedHeader.mainlineEpoch
         : current?.mainlineEpoch ?? 0,
-    sideBranches: Array.isArray(snapshot.sideBranches)
-      ? snapshot.sideBranches
-      : current?.sideBranches ?? [],
+    sideBranches,
     branchHandles: Array.isArray(snapshot.branchHandles)
       ? snapshot.branchHandles
       : current?.branchHandles ?? [],
@@ -1246,8 +1296,10 @@ function applySingleDeltaOp(state: RemoteSessionState, op: DeltaOp): RemoteSessi
         idx >= 0
           ? state.entries.map((e, i) => (i === idx ? op.entry! : e))
           : [...state.entries, op.entry];
+      const isMainline = isActiveMainlineEntry(op.entry);
       let nextHeader = state.header;
       if (
+        isMainline &&
         op.entry.type === "user_prompt" &&
         !state.header.customTitle &&
         isPlaceholderTitle(state.header.title, state.sessionId)
@@ -1256,22 +1308,24 @@ function applySingleDeltaOp(state: RemoteSessionState, op: DeltaOp): RemoteSessi
         if (derived) {
           nextHeader = { ...nextHeader, title: derived };
         }
-      } else if (op.entry.type === "provider_handoff") {
+      } else if (isMainline && op.entry.type === "provider_handoff") {
         nextHeader = {
           ...nextHeader,
           agentId: op.entry.toAgentId || nextHeader.agentId,
           ...(op.entry.toModelLabel ? { currentModelLabel: op.entry.toModelLabel } : {}),
         };
       }
-      const prevTotal = state.totalEntryCount ?? state.entries.length;
+      const prevMainlineCount = state.entries.filter(isActiveMainlineEntry).length;
+      const nextMainlineCount = nextEntries.filter(isActiveMainlineEntry).length;
+      const prevTotal = state.totalEntryCount ?? prevMainlineCount;
       return {
         ...state,
         header: nextHeader,
         entries: nextEntries,
         totalEntryCount:
-          idx < 0
-            ? Math.max(prevTotal + 1, nextEntries.length)
-            : Math.max(prevTotal, nextEntries.length),
+          isMainline && idx < 0
+            ? Math.max(prevTotal + 1, nextMainlineCount)
+            : Math.max(prevTotal, nextMainlineCount),
       };
     }
 
@@ -1474,9 +1528,16 @@ function applySingleDeltaOp(state: RemoteSessionState, op: DeltaOp): RemoteSessi
     }
 
     case "side_branches_replace": {
+      const nextBranches = Array.isArray(op.sideBranches)
+        ? op.sideBranches
+        : state.sideBranches ?? [];
       return {
         ...state,
-        sideBranches: Array.isArray(op.sideBranches) ? op.sideBranches : state.sideBranches ?? [],
+        sideBranches: nextBranches,
+        header: {
+          ...state.header,
+          activeBranchCount: countActiveBranches(nextBranches),
+        },
       };
     }
 
@@ -1493,18 +1554,30 @@ function applySingleDeltaOp(state: RemoteSessionState, op: DeltaOp): RemoteSessi
       const nextEpoch = typeof op.mainlineEpoch === "number" ? op.mainlineEpoch : state.mainlineEpoch ?? 0;
       const detachedEntries = new Set(op.detachedEntryIds ?? []);
       const detachedBranches = new Set(op.detachedBranchIds ?? []);
+      const nextBranches = (state.sideBranches ?? []).map((b) =>
+        detachedBranches.has(b.branchId)
+          ? { ...b, status: "detached" as const, detachedAtEpoch: nextEpoch }
+          : b,
+      );
+      const nextHandles = (state.branchHandles ?? []).map((h) =>
+        h.status === "active" &&
+        (h.mainlineEpoch < nextEpoch || detachedBranches.has(h.branchId))
+          ? { ...h, status: "invalidated" as const }
+          : h,
+      );
       return {
         ...state,
         mainlineEpoch: nextEpoch,
-        header: { ...state.header, mainlineEpoch: nextEpoch },
+        header: {
+          ...state.header,
+          mainlineEpoch: nextEpoch,
+          activeBranchCount: countActiveBranches(nextBranches),
+        },
         entries: state.entries.map((e) =>
           detachedEntries.has(e.id) ? { ...e, detached: true, detachedAtEpoch: nextEpoch } : e,
         ),
-        sideBranches: (state.sideBranches ?? []).map((b) =>
-          detachedBranches.has(b.branchId)
-            ? { ...b, status: "detached" as const, detachedAtEpoch: nextEpoch }
-            : b,
-        ),
+        sideBranches: nextBranches,
+        branchHandles: nextHandles,
       };
     }
 
@@ -1512,18 +1585,27 @@ function applySingleDeltaOp(state: RemoteSessionState, op: DeltaOp): RemoteSessi
       const nextEpoch = typeof op.mainlineEpoch === "number" ? op.mainlineEpoch : state.mainlineEpoch ?? 0;
       const restoredEntries = new Set(op.restoredEntryIds ?? []);
       const restoredBranches = new Set(op.restoredBranchIds ?? []);
+      const nextBranches = (state.sideBranches ?? []).map((b) =>
+        restoredBranches.has(b.branchId)
+          ? {
+              ...b,
+              status: b.summaryEntryId ? ("landed" as const) : ("active" as const),
+              detachedAtEpoch: null,
+            }
+          : b,
+      );
       return {
         ...state,
         mainlineEpoch: nextEpoch,
-        header: { ...state.header, mainlineEpoch: nextEpoch },
+        header: {
+          ...state.header,
+          mainlineEpoch: nextEpoch,
+          activeBranchCount: countActiveBranches(nextBranches),
+        },
         entries: state.entries.map((e) =>
           restoredEntries.has(e.id) ? { ...e, detached: false, detachedAtEpoch: null } : e,
         ),
-        sideBranches: (state.sideBranches ?? []).map((b) =>
-          restoredBranches.has(b.branchId)
-            ? { ...b, status: "active" as const, detachedAtEpoch: null }
-            : b,
-        ),
+        sideBranches: nextBranches,
       };
     }
 
@@ -1642,6 +1724,40 @@ export function applyApprovalResolved(
       hasPendingPermission: pendingApprovals.some((a) => a.kind === "permission"),
       hasPendingQuestion: pendingApprovals.some((a) => a.kind === "question"),
     },
+  };
+}
+
+export function applyBranchDisposed(
+  state: RemoteSessionState,
+  disposed: BranchDisposedPayload,
+): RemoteSessionState {
+  const handles = state.branchHandles ?? [];
+  let changed = false;
+  const nextHandles = handles.map((handle) => {
+    if (
+      handle.branchId === disposed.branchId &&
+      (!disposed.agentProfileId || handle.agentProfileId === disposed.agentProfileId) &&
+      handle.status !== "disposed"
+    ) {
+      changed = true;
+      return { ...handle, status: "disposed" as const };
+    }
+    return handle;
+  });
+  const branches = state.sideBranches ?? [];
+  let branchChanged = false;
+  const nextBranches = branches.map((b) => {
+    if (b.branchId === disposed.branchId && b.turnStatus === "running") {
+      branchChanged = true;
+      return { ...b, turnStatus: "idle" as const };
+    }
+    return b;
+  });
+  if (!changed && !branchChanged) return state;
+  return {
+    ...state,
+    ...(changed ? { branchHandles: nextHandles } : {}),
+    ...(branchChanged ? { sideBranches: nextBranches } : {}),
   };
 }
 

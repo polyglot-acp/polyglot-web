@@ -234,6 +234,11 @@ export type ToolCallContent =
       exitCode?: number | null;
     };
 
+export type BranchReturnPolicy = "direct" | "manual" | "agent_decided";
+export type BranchLandedBy = "user" | "agent" | "auto";
+export type BranchTurnStatus = "idle" | "running" | "error";
+export type SessionSearchScope = "mainline" | "branch" | "all_active";
+
 export interface SideBranchRecord {
   branchId: string;
   anchorEntryId: string;
@@ -246,6 +251,11 @@ export interface SideBranchRecord {
   detachedAtEpoch?: number | null;
   pinned?: boolean;
   tags?: string[];
+  returnPolicy?: BranchReturnPolicy;
+  landedBy?: BranchLandedBy;
+  turnStatus?: BranchTurnStatus;
+  suppressedQuestionsCount?: number;
+  hasUnlandedUpdates?: boolean;
   createdAt: string;
   updatedAt?: string | null;
 }
@@ -265,6 +275,197 @@ export interface BranchTargetSpec {
   title?: string | null;
   worktreePath?: string | null;
   bypassPermissions?: boolean;
+  configOverrides?: Record<string, string>;
+}
+
+export interface SideBranchSummaryIndex {
+  branchId: string;
+  agentProfileId: string;
+  status: "active" | "landed" | "detached";
+  anchorEntryId: string;
+  summaryEntryId?: string | null;
+  summaryPreview?: string | null;
+  title?: string | null;
+  turnStatus?: BranchTurnStatus;
+  messageCount?: number;
+}
+
+export interface BranchBroadcastRequest {
+  nodeId?: string;
+  sessionId: string;
+  prompt: string;
+  targets: BranchTargetSpec[];
+  anchorEntryId?: string | null;
+  autoLand?: boolean;
+  returnPolicy?: BranchReturnPolicy;
+  maxRounds?: number;
+  fanoutDepth?: number;
+  blocks?: Record<string, unknown>[];
+  attachments?: PromptAttachmentSummary[];
+}
+
+export interface BranchBroadcastResult {
+  sessionId: string;
+  anchorEntryId: string;
+  mainlineEpoch: number;
+  branches: SideBranchRecord[];
+}
+
+export interface BranchForkRequest {
+  nodeId?: string;
+  sessionId: string;
+  anchorEntryId: string;
+  agentProfileId: string;
+  prompt?: string | null;
+  title?: string | null;
+  worktreePath?: string | null;
+  bypassPermissions?: boolean;
+  autoLand?: boolean;
+  returnPolicy?: BranchReturnPolicy;
+  configOverrides?: Record<string, string>;
+  systemPrompt?: string | null;
+}
+
+export interface BranchSendRequest {
+  nodeId?: string;
+  sessionId: string;
+  branchId: string;
+  prompt: string;
+  blocks?: Record<string, unknown>[];
+  attachments?: PromptAttachmentSummary[];
+}
+
+export interface BranchLandRequest {
+  nodeId?: string;
+  sessionId: string;
+  branchId: string;
+  summaryText?: string | null;
+  switchAdopted?: boolean;
+  directInsertMaxChars?: number;
+  disposeUpstream?: boolean;
+  landedBy?: BranchLandedBy;
+}
+
+export interface BranchLandResult {
+  sessionId: string;
+  branchId: string;
+  summaryEntryId: string;
+  directInserted: boolean;
+  disposedUpstream: boolean;
+  disposalDeferred?: boolean;
+  mainlineEpoch?: number;
+  replacedExisting?: boolean;
+}
+
+export interface BranchLandBatchRequest {
+  nodeId?: string;
+  sessionId: string;
+  branchIds: string[];
+  switchAdopted?: boolean;
+  summaryTexts?: Record<string, string>;
+  directInsertMaxChars?: number;
+  disposeUpstream?: boolean;
+  landedBy?: BranchLandedBy;
+}
+
+export interface BranchLandBatchItemResult {
+  branchId: string;
+  summaryEntryId: string;
+  directInserted: boolean;
+  disposedUpstream: boolean;
+  disposalDeferred?: boolean;
+  replacedExisting?: boolean;
+}
+
+export interface BranchLandBatchResult {
+  sessionId: string;
+  mainlineEpoch?: number;
+  items: BranchLandBatchItemResult[];
+}
+
+export interface BranchCancelRequest {
+  nodeId?: string;
+  sessionId: string;
+  branchId: string;
+}
+
+export interface BranchPruneRequest {
+  nodeId?: string;
+  sessionId: string;
+  branchId: string;
+  reason?: string;
+}
+
+export interface BranchRestoreRequest {
+  nodeId?: string;
+  sessionId: string;
+  branchId: string;
+}
+
+export interface BranchUpdateRequest {
+  nodeId?: string;
+  sessionId: string;
+  branchId: string;
+  title?: string;
+  pinned?: boolean;
+  tags?: string[];
+}
+
+export interface BranchPeekRequest {
+  nodeId?: string;
+  sessionId: string;
+  branchId?: string | null;
+  includeSiblingSummaries?: boolean;
+  sinceEntryId?: string | null;
+  maxEntries?: number;
+}
+
+export interface BranchPeekResult {
+  sessionId: string;
+  mainlineEpoch: number;
+  mainlineDelta: TranscriptEntry[];
+  siblingSummaries: SideBranchSummaryIndex[];
+}
+
+export interface BranchDisposeRequest {
+  nodeId?: string;
+  sessionId: string;
+  branchId: string;
+  agentProfileId?: string;
+  reason?: string;
+}
+
+export interface BranchDisposedPayload {
+  nodeId?: string;
+  sessionId: string;
+  branchId: string;
+  agentProfileId?: string;
+  acpSessionId?: string | null;
+  reason?: string;
+  closedUpstream?: boolean;
+  deleteOutcome?: string | null;
+}
+
+export interface MainlineResetRequest {
+  nodeId?: string;
+  sessionId: string;
+  anchorEntryId: string;
+  reason?: string;
+}
+
+export interface MainlineResetResult {
+  sessionId: string;
+  anchorEntryId: string;
+  previousEpoch: number;
+  mainlineEpoch: number;
+  detachedEntryIds: string[];
+  detachedBranchIds: string[];
+  invalidatedHandleKeys: string[];
+}
+
+export interface MainlineUndoResetRequest {
+  nodeId?: string;
+  sessionId: string;
 }
 
 export interface UserPromptEntry {
@@ -300,6 +501,7 @@ export interface AssistantMessageEntry {
   detached?: boolean;
   detachedAtEpoch?: number | null;
   summaryOfBranchId?: string | null;
+  landedBy?: BranchLandedBy;
 }
 
 export interface ThoughtEntry {
@@ -404,6 +606,7 @@ export interface RemoteApprovalRequest {
   approvalId: string;
   nodeId?: string;
   sessionId: string;
+  branchId?: string | null;
   kind: "permission" | "question" | "cross_session_dispatch" | string;
   receivedAt?: string;
   expiresAt?: string | null;
@@ -633,6 +836,9 @@ export interface DeltaOp {
   agentId?: string;
   customTitle?: string | null;
   updatedAt?: string;
+  anchorEntryId?: string;
+  previousEpoch?: number;
+  restoredEpoch?: number;
   mainlineEpoch?: number;
   detachedEntryIds?: string[];
   detachedBranchIds?: string[];

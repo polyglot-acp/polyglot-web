@@ -185,6 +185,136 @@ export interface Messages {
   focusModePreviewEmpty: string;
   focusModeShortcutHint: string;
   focusModeStats: (chars: number, lines: number) => string;
+
+  // ADR 0007 — Branching, Multi-Agent Broadcast, Turn Graph & Dispatch Settings
+  contextTabGraph: string;
+  turnGraphTitle: string;
+  turnGraphEpoch: (epoch: number) => string;
+  turnGraphShowDetached: string;
+  turnGraphUndoReset: string;
+  turnGraphUndoResetTooltip: string;
+  turnGraphSearchPlaceholder: string;
+  turnGraphSearchAria: string;
+  turnGraphFilterAll: string;
+  turnGraphFilterActive: string;
+  turnGraphFilterLanded: string;
+  turnGraphFilterPinned: string;
+  turnGraphProviderAll: string;
+  turnGraphProviderFilterAria: string;
+  turnGraphEmpty: string;
+  turnGraphEarlierTurnsGroup: string;
+  turnGraphLoadEarlierAnchor: string;
+  turnGraphUserLabel: string;
+  turnGraphAssistantLabel: string;
+  turnGraphLandedPrefix: string;
+  turnGraphBranchFallbackLabel: (agentName: string) => string;
+  turnGraphStatusActive: string;
+  turnGraphStatusLanded: string;
+  turnGraphStatusDetached: string;
+  turnGraphStatusStreaming: string;
+  turnGraphStatusReady: string;
+  turnGraphStatusError: string;
+  turnGraphForkTooltip: string;
+  turnGraphResetTooltip: string;
+  turnGraphResetConfirmTitle: string;
+  turnGraphResetConfirmBody: string;
+  turnGraphResetConfirmAction: string;
+  turnGraphPinTooltip: string;
+  turnGraphUnpinTooltip: string;
+  turnGraphRenameTagTooltip: string;
+  turnGraphBranchTitlePlaceholder: string;
+  turnGraphBranchTagsPlaceholder: string;
+  turnGraphAdoptAction: string;
+  turnGraphAlsoLandAction: string;
+  turnGraphReplaceAdoptedAction: string;
+  turnGraphReplaceAdoptedConfirm: string;
+  turnGraphRelandAction: string;
+  turnGraphLandSelected: (count: number) => string;
+  turnGraphLandAllActive: string;
+  turnGraphSelectAllUnlanded: string;
+  turnGraphClearSelection: string;
+  turnGraphPruneTooltip: string;
+  turnGraphRestoreTooltip: string;
+  turnGraphCancelTurnTooltip: string;
+  turnGraphInspectBranch: string;
+  turnGraphExpandGraph: string;
+  turnGraphCloseInspector: string;
+  turnGraphBranchEntriesCount: (count: number) => string;
+  turnGraphFollowupPlaceholder: string;
+  turnGraphFollowupAria: string;
+  turnGraphFollowupSend: string;
+  turnGraphDetachedBanner: string;
+  turnGraphMainlineStaleHint: (turns: number) => string;
+  turnGraphWorktreeBadge: string;
+  turnGraphPeekPeers: string;
+  turnGraphPeekingPeers: string;
+  turnGraphPeekTitle: string;
+  turnGraphPeekMainlineDelta: (count: number) => string;
+  turnGraphPeekSiblings: (count: number) => string;
+  turnGraphPeekEmpty: string;
+  turnGraphSelectBranchAria: (label: string) => string;
+  turnGraphStatusFilterAria: string;
+  turnGraphRailAria: string;
+
+  // Inline Anchor Side-Branches Strip & Landed Provenance
+  branchStripTitle: (total: number, adopted: number) => string;
+  branchStripCompareView: string;
+  branchStripCompactView: string;
+  branchCardOpenThread: string;
+  branchCardMoreActions: string;
+  branchCardAdoptedBadge: string;
+  branchCardReturnedByAgent: string;
+  branchCardAutoLanded: string;
+  branchCardUpdatedNeedsReland: string;
+  branchCardSuppressedQuestions: (count: number) => string;
+  branchCardPolicyDirect: string;
+  branchCardPolicyManual: string;
+  branchCardPolicyAgentDecided: string;
+  branchCardViewMore: string;
+  branchProvenanceLandedFrom: (branchLabel: string) => string;
+  branchProvenanceInspect: string;
+  branchProvenanceTurns: (turns: number) => string;
+  branchToolFanoutLabel: (count: number) => string;
+  branchToolPeekLabel: string;
+  branchToolReturnLabel: string;
+  branchApprovalTag: (branchLabel: string) => string;
+  topbarActiveBranches: (count: number) => string;
+  sidebarActiveBranches: (count: number) => string;
+
+  // Composer Multi-Agent Broadcast
+  composerBroadcastToggle: string;
+  composerBroadcastTooltip: string;
+  composerBroadcastTargetsLabel: string;
+  composerBroadcastTargetsCount: (count: number) => string;
+  composerBroadcastMaxTargetsHint: string;
+  composerBroadcastPolicyLabel: string;
+  composerBroadcastPolicyDirect: string;
+  composerBroadcastPolicyManual: string;
+  composerBroadcastPolicyAgent: string;
+  composerBroadcastHintDirect: string;
+  composerBroadcastHintManual: string;
+  composerBroadcastHintAgent: string;
+  composerBroadcastOneRound: string;
+  composerBroadcastStayInBroadcast: string;
+  composerBroadcastPlaceholder: (count: number) => string;
+  composerBroadcastSendAction: (count: number) => string;
+
+  // Settings — Branching & Multi-Agent Dispatch (Gap #4)
+  settingsBranchingTitle: string;
+  settingsSingleRoundLabel: string;
+  settingsSingleRoundHint: string;
+  settingsSingleRoundOn: string;
+  settingsSingleRoundOff: string;
+  settingsDefaultReturnPolicyLabel: string;
+  settingsDefaultReturnPolicyHint: string;
+  settingsAutonomousBranchingLabel: string;
+  settingsAutonomousBranchingHint: string;
+  settingsEnabled: string;
+  settingsDisabled: string;
+
+  // Command Palette ADR 0007 Commands
+  cmdToggleTurnGraph: string;
+  cmdToggleBroadcast: string;
 }
 
 export const MESSAGES: Record<Locale, Messages> = {
@@ -374,6 +504,132 @@ export const MESSAGES: Record<Locale, Messages> = {
     focusModePreviewEmpty: "左侧输入 Markdown 内容，此处将实时渲染预览。",
     focusModeShortcutHint: "Enter 换行 · Ctrl+Enter 发送 · Esc 收起",
     focusModeStats: (chars, lines) => `${chars} 字符 · ${lines} 行`,
+
+    contextTabGraph: "分支图",
+    turnGraphTitle: "对话分支图",
+    turnGraphEpoch: (epoch) => `主线 #${epoch}`,
+    turnGraphShowDetached: "已归档",
+    turnGraphUndoReset: "撤销重置",
+    turnGraphUndoResetTooltip: "撤销上一次主线重置，恢复已分离的轮次与分支",
+    turnGraphSearchPlaceholder: "按内容、Agent 或标签筛选…",
+    turnGraphSearchAria: "筛选对话轮次与侧分支",
+    turnGraphFilterAll: "全部",
+    turnGraphFilterActive: "进行中",
+    turnGraphFilterLanded: "已合入",
+    turnGraphFilterPinned: "已置顶",
+    turnGraphProviderAll: "全部 Agent",
+    turnGraphProviderFilterAria: "按 Agent 筛选分支",
+    turnGraphEmpty: "暂无匹配的轮次或侧分支。",
+    turnGraphEarlierTurnsGroup: "更早轮次上的分支",
+    turnGraphLoadEarlierAnchor: "加载更早消息",
+    turnGraphUserLabel: "你",
+    turnGraphAssistantLabel: "助手",
+    turnGraphLandedPrefix: "已合入",
+    turnGraphBranchFallbackLabel: (agentName) => `${agentName} 分支`,
+    turnGraphStatusActive: "进行中",
+    turnGraphStatusLanded: "已合入",
+    turnGraphStatusDetached: "已分离",
+    turnGraphStatusStreaming: "生成中…",
+    turnGraphStatusReady: "等待追问",
+    turnGraphStatusError: "出错",
+    turnGraphForkTooltip: "从此轮分叉出侧分支",
+    turnGraphResetTooltip: "将主线重置到此锚点（可撤销）",
+    turnGraphResetConfirmTitle: "确认重置主线？",
+    turnGraphResetConfirmBody: "此锚点之后的主线消息与侧分支将进入分离态（不丢失数据，随时可点击「撤销重置」恢复）。",
+    turnGraphResetConfirmAction: "确认重置",
+    turnGraphPinTooltip: "置顶分支",
+    turnGraphUnpinTooltip: "取消置顶",
+    turnGraphRenameTagTooltip: "重命名与编辑标签",
+    turnGraphBranchTitlePlaceholder: "自定义分支标题",
+    turnGraphBranchTagsPlaceholder: "标签（用逗号分隔）",
+    turnGraphAdoptAction: "合入主线",
+    turnGraphAlsoLandAction: "一并合入",
+    turnGraphReplaceAdoptedAction: "替换已合入回复",
+    turnGraphReplaceAdoptedConfirm: "将用此分支替换同一锚点下此前已合入的主线回复，确定继续？",
+    turnGraphRelandAction: "重新合入",
+    turnGraphLandSelected: (count) => `合入所选 (${count})`,
+    turnGraphLandAllActive: "全部合入",
+    turnGraphSelectAllUnlanded: "全选未合入",
+    turnGraphClearSelection: "清空选择",
+    turnGraphPruneTooltip: "修剪侧分支（移入已归档）",
+    turnGraphRestoreTooltip: "恢复已修剪的侧分支",
+    turnGraphCancelTurnTooltip: "中止此分支当前生成",
+    turnGraphInspectBranch: "展开分支详情",
+    turnGraphExpandGraph: "放大查看分支图",
+    turnGraphCloseInspector: "关闭",
+    turnGraphBranchEntriesCount: (count) => `${count} 条记录`,
+    turnGraphFollowupPlaceholder: "在此侧分支内继续追问…（Enter 发送，Shift+Enter 换行）",
+    turnGraphFollowupAria: "侧分支追问输入框",
+    turnGraphFollowupSend: "发送追问",
+    turnGraphDetachedBanner: "此侧分支当前已分离归档，恢复后可继续对话或合入主线。",
+    turnGraphMainlineStaleHint: (turns) => `主线已前进 +${turns} 轮`,
+    turnGraphWorktreeBadge: "Worktree",
+    turnGraphPeekPeers: "窥视同级分支",
+    turnGraphPeekingPeers: "同步中…",
+    turnGraphPeekTitle: "主线增量与同级分支摘要",
+    turnGraphPeekMainlineDelta: (count) => `主线新增 ${count} 条`,
+    turnGraphPeekSiblings: (count) => `${count} 个同级分支`,
+    turnGraphPeekEmpty: "暂无同级摘要或主线增量。",
+    turnGraphSelectBranchAria: (label) => `选择分支 ${label}`,
+    turnGraphStatusFilterAria: "按分支状态筛选",
+    turnGraphRailAria: "对话分支拓扑轨道",
+
+    branchStripTitle: (total, adopted) =>
+      adopted > 0 ? `侧分支 (${total}) · 已合入 ${adopted}` : `侧分支 (${total})`,
+    branchStripCompareView: "并排对比",
+    branchStripCompactView: "紧凑条",
+    branchCardOpenThread: "展开完整对话",
+    branchCardMoreActions: "更多分支操作",
+    branchCardAdoptedBadge: "已合入",
+    branchCardReturnedByAgent: "Agent 自主合入",
+    branchCardAutoLanded: "自动合入",
+    branchCardUpdatedNeedsReland: "有新进展",
+    branchCardSuppressedQuestions: (count) => `已静默 ${count} 条只读询问`,
+    branchCardPolicyDirect: "一轮直合",
+    branchCardPolicyManual: "手动对比",
+    branchCardPolicyAgentDecided: "Agent 自主决策",
+    branchCardViewMore: "展开详情",
+    branchProvenanceLandedFrom: (branchLabel) => `合入自 ${branchLabel}`,
+    branchProvenanceInspect: "查看原分支",
+    branchProvenanceTurns: (turns) => `${turns} 轮`,
+    branchToolFanoutLabel: (count) => `派发 ${count} 个并行侧分支`,
+    branchToolPeekLabel: "查看主线与同级分支摘要",
+    branchToolReturnLabel: "自主整理并合入主线",
+    branchApprovalTag: (branchLabel) => `来自侧分支 · ${branchLabel}`,
+    topbarActiveBranches: (count) => `${count} 个活跃分支`,
+    sidebarActiveBranches: (count) => `${count} 分支`,
+
+    composerBroadcastToggle: "多 Agent 派发",
+    composerBroadcastTooltip: "将同一提示词并行派发到多个 Agent 侧分支对比或协同",
+    composerBroadcastTargetsLabel: "目标 Agent",
+    composerBroadcastTargetsCount: (count) => `已选 ${count} 个`,
+    composerBroadcastMaxTargetsHint: "最多 4 个",
+    composerBroadcastPolicyLabel: "合入策略",
+    composerBroadcastPolicyDirect: "一轮直合",
+    composerBroadcastPolicyManual: "保留对比",
+    composerBroadcastPolicyAgent: "Agent 自主合入",
+    composerBroadcastHintDirect: "每个目标只执行 1 轮并自动合入主线，无需手动合并。",
+    composerBroadcastHintManual: "保留开放侧分支：支持多轮追问、并排对比与多选一并合入。",
+    composerBroadcastHintAgent: "分支 Agent 可自主调用 peek / return 工具决定何时总结并合入主线。",
+    composerBroadcastOneRound: "仅派发 1 轮",
+    composerBroadcastStayInBroadcast: "持续派发",
+    composerBroadcastPlaceholder: (count) => `向已选的 ${count} 个 Agent 并行派发指令…（Enter 发送）`,
+    composerBroadcastSendAction: (count) => `派发到 ${count} 个 Agent`,
+
+    settingsBranchingTitle: "分支与多 Agent 派发",
+    settingsSingleRoundLabel: "默认仅派发 1 轮",
+    settingsSingleRoundHint: "开启后，多 Agent 派发提交 1 轮后自动退回单 Agent 主线输入（每次派发仍可临时切换）。",
+    settingsSingleRoundOn: "默认 1 轮后退回",
+    settingsSingleRoundOff: "保持多 Agent 派发态",
+    settingsDefaultReturnPolicyLabel: "默认分支合入策略",
+    settingsDefaultReturnPolicyHint: "决定新建广播/分叉分支的默认归位方式：自动直合、手动多选对比，或由 Agent 自主调用工具决定何时合入。",
+    settingsAutonomousBranchingLabel: "允许 Agent 自主分叉与合入",
+    settingsAutonomousBranchingHint: "控制侧分支协作提示与前端自主合入状态展示（需桌面节点支持分支 MCP 工具）。",
+    settingsEnabled: "开启",
+    settingsDisabled: "关闭",
+
+    cmdToggleTurnGraph: "切换对话分支图 (Turn Graph)",
+    cmdToggleBroadcast: "切换多 Agent 并行派发模式",
   },
   en: {
     appName: "Polyglot",
@@ -561,5 +817,131 @@ export const MESSAGES: Record<Locale, Messages> = {
     focusModePreviewEmpty: "Type Markdown on the left to preview it live here.",
     focusModeShortcutHint: "Enter for newline · Ctrl+Enter to send · Esc to collapse",
     focusModeStats: (chars, lines) => `${chars} chars · ${lines} ${lines === 1 ? "line" : "lines"}`,
+
+    contextTabGraph: "Graph",
+    turnGraphTitle: "Turn Graph",
+    turnGraphEpoch: (epoch) => `Epoch #${epoch}`,
+    turnGraphShowDetached: "Detached",
+    turnGraphUndoReset: "Undo reset",
+    turnGraphUndoResetTooltip: "Undo the last mainline reset and restore detached turns & branches",
+    turnGraphSearchPlaceholder: "Filter by text, agent, or tag…",
+    turnGraphSearchAria: "Filter turns and side branches",
+    turnGraphFilterAll: "All",
+    turnGraphFilterActive: "Active",
+    turnGraphFilterLanded: "Landed",
+    turnGraphFilterPinned: "Pinned",
+    turnGraphProviderAll: "All agents",
+    turnGraphProviderFilterAria: "Filter branches by agent",
+    turnGraphEmpty: "No matching turns or side branches.",
+    turnGraphEarlierTurnsGroup: "Branches on earlier turns",
+    turnGraphLoadEarlierAnchor: "Load earlier turns",
+    turnGraphUserLabel: "You",
+    turnGraphAssistantLabel: "Assistant",
+    turnGraphLandedPrefix: "Landed",
+    turnGraphBranchFallbackLabel: (agentName) => `${agentName} branch`,
+    turnGraphStatusActive: "Active",
+    turnGraphStatusLanded: "Adopted",
+    turnGraphStatusDetached: "Detached",
+    turnGraphStatusStreaming: "Streaming…",
+    turnGraphStatusReady: "Ready for follow-up",
+    turnGraphStatusError: "Error",
+    turnGraphForkTooltip: "Fork a side branch from this turn",
+    turnGraphResetTooltip: "Reset mainline to this anchor (undoable)",
+    turnGraphResetConfirmTitle: "Reset mainline to this turn?",
+    turnGraphResetConfirmBody: "Subsequent mainline turns and side branches will be detached safely (reversible via Undo Reset).",
+    turnGraphResetConfirmAction: "Reset mainline",
+    turnGraphPinTooltip: "Pin branch",
+    turnGraphUnpinTooltip: "Unpin branch",
+    turnGraphRenameTagTooltip: "Rename & tag branch",
+    turnGraphBranchTitlePlaceholder: "Branch title",
+    turnGraphBranchTagsPlaceholder: "Tags (comma-separated)",
+    turnGraphAdoptAction: "Adopt",
+    turnGraphAlsoLandAction: "Also land",
+    turnGraphReplaceAdoptedAction: "Replace adopted",
+    turnGraphReplaceAdoptedConfirm: "Replace previously adopted mainline reply at this anchor with this branch?",
+    turnGraphRelandAction: "Re-land",
+    turnGraphLandSelected: (count) => `Land selected (${count})`,
+    turnGraphLandAllActive: "Land all",
+    turnGraphSelectAllUnlanded: "Select unlanded",
+    turnGraphClearSelection: "Clear",
+    turnGraphPruneTooltip: "Prune side branch (move to detached)",
+    turnGraphRestoreTooltip: "Restore pruned side branch",
+    turnGraphCancelTurnTooltip: "Cancel active branch turn",
+    turnGraphInspectBranch: "Inspect branch thread",
+    turnGraphExpandGraph: "Expand Turn Graph",
+    turnGraphCloseInspector: "Close",
+    turnGraphBranchEntriesCount: (count) => `${count} ${count === 1 ? "entry" : "entries"}`,
+    turnGraphFollowupPlaceholder: "Send a follow-up inside this side branch… (Enter to send, Shift+Enter newline)",
+    turnGraphFollowupAria: "Branch follow-up prompt",
+    turnGraphFollowupSend: "Send follow-up",
+    turnGraphDetachedBanner: "This side branch is detached. Restore it to continue chatting or land onto mainline.",
+    turnGraphMainlineStaleHint: (turns) => `Mainline +${turns} ${turns === 1 ? "turn" : "turns"}`,
+    turnGraphWorktreeBadge: "Worktree",
+    turnGraphPeekPeers: "Peek peers",
+    turnGraphPeekingPeers: "Peeking…",
+    turnGraphPeekTitle: "Mainline Delta & Sibling Summaries",
+    turnGraphPeekMainlineDelta: (count) => `${count} mainline delta`,
+    turnGraphPeekSiblings: (count) => `${count} ${count === 1 ? "sibling" : "siblings"}`,
+    turnGraphPeekEmpty: "No mainline delta or sibling summaries yet.",
+    turnGraphSelectBranchAria: (label) => `Select branch ${label}`,
+    turnGraphStatusFilterAria: "Filter branches by status",
+    turnGraphRailAria: "Turn Graph Git Rail",
+
+    branchStripTitle: (total, adopted) =>
+      adopted > 0 ? `Side Branches (${total}) · ${adopted} adopted` : `Side Branches (${total})`,
+    branchStripCompareView: "Side-by-side",
+    branchStripCompactView: "Compact",
+    branchCardOpenThread: "Open thread",
+    branchCardMoreActions: "More branch actions",
+    branchCardAdoptedBadge: "Adopted",
+    branchCardReturnedByAgent: "Returned by agent",
+    branchCardAutoLanded: "Auto-landed",
+    branchCardUpdatedNeedsReland: "Updated",
+    branchCardSuppressedQuestions: (count) => `${count} read-only ${count === 1 ? "question" : "questions"} suppressed`,
+    branchCardPolicyDirect: "Auto-land",
+    branchCardPolicyManual: "Compare",
+    branchCardPolicyAgentDecided: "Agent decides",
+    branchCardViewMore: "Expand",
+    branchProvenanceLandedFrom: (branchLabel) => `Landed from ${branchLabel}`,
+    branchProvenanceInspect: "Inspect branch",
+    branchProvenanceTurns: (turns) => `${turns} ${turns === 1 ? "turn" : "turns"}`,
+    branchToolFanoutLabel: (count) => `Spawned ${count} parallel side ${count === 1 ? "branch" : "branches"}`,
+    branchToolPeekLabel: "Peeked mainline & peer branch summaries",
+    branchToolReturnLabel: "Autonomously returned branch to mainline",
+    branchApprovalTag: (branchLabel) => `Side branch · ${branchLabel}`,
+    topbarActiveBranches: (count) => `${count} active ${count === 1 ? "branch" : "branches"}`,
+    sidebarActiveBranches: (count) => `${count} br`,
+
+    composerBroadcastToggle: "Broadcast",
+    composerBroadcastTooltip: "Fan out the same prompt to multiple agent side branches in parallel",
+    composerBroadcastTargetsLabel: "Targets",
+    composerBroadcastTargetsCount: (count) => `${count} selected`,
+    composerBroadcastMaxTargetsHint: "max 4",
+    composerBroadcastPolicyLabel: "Merge policy",
+    composerBroadcastPolicyDirect: "Auto-land",
+    composerBroadcastPolicyManual: "Compare",
+    composerBroadcastPolicyAgent: "Agent decides",
+    composerBroadcastHintDirect: "Runs 1 turn per agent and automatically lands each reply onto mainline.",
+    composerBroadcastHintManual: "Keeps branches open for follow-ups, side-by-side compare, and multi-select landing.",
+    composerBroadcastHintAgent: "Branch agents autonomously peek peers and call polyglot_branch_return when ready.",
+    composerBroadcastOneRound: "1-round",
+    composerBroadcastStayInBroadcast: "Stay on",
+    composerBroadcastPlaceholder: (count) => `Broadcast prompt to ${count} selected ${count === 1 ? "agent" : "agents"}… (Enter to send)`,
+    composerBroadcastSendAction: (count) => `Broadcast (${count})`,
+
+    settingsBranchingTitle: "Branching & Multi-Agent Dispatch",
+    settingsSingleRoundLabel: "Default to 1-round dispatch",
+    settingsSingleRoundHint: "Automatically exit multi-agent broadcast back to single-agent mainline after submitting 1 round (overrideable per send).",
+    settingsSingleRoundOn: "1-round auto-exit",
+    settingsSingleRoundOff: "Stay in broadcast",
+    settingsDefaultReturnPolicyLabel: "Default branch merge policy",
+    settingsDefaultReturnPolicyHint: "Controls how new broadcast or forked branches return to mainline: auto-land, manual multi-select compare, or agent-decided MCP return.",
+    settingsAutonomousBranchingLabel: "Autonomous agent branching & merge",
+    settingsAutonomousBranchingHint: "Enable agent-decided merge controls and branch MCP collaboration badges when supported by the connected Desktop node.",
+    settingsEnabled: "Enabled",
+    settingsDisabled: "Disabled",
+
+    cmdToggleTurnGraph: "Toggle Turn Graph",
+    cmdToggleBroadcast: "Toggle Multi-Agent Broadcast",
   },
 };

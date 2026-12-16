@@ -9,6 +9,7 @@ import {
 } from "lucide-react";
 
 import type {
+  BranchReturnPolicy,
   ConnectionConfig,
   HealthResponse,
   HubNodeInfo,
@@ -90,6 +91,10 @@ export interface HeroStageProps {
   draftWorkspacePreset?: HeroDraftWorkspacePreset | null;
   runningRemoteShell?: boolean;
   remoteShellInfo?: { platform?: string; shellName?: string } | null;
+  defaultSingleRoundDispatch?: boolean;
+  defaultBranchReturnPolicy?: BranchReturnPolicy;
+  agentAutonomousBranchingEnabled?: boolean;
+  broadcastToggleSeq?: number;
   onSubmitCloudPrompt: (payload: ComposerSubmitPayload) => void;
   onSubmitHeroRemotePrompt: (
     target: HeroRemoteDraftTarget,
@@ -167,6 +172,10 @@ export function HeroStage({
   draftWorkspacePreset = null,
   runningRemoteShell = false,
   remoteShellInfo = null,
+  defaultSingleRoundDispatch = true,
+  defaultBranchReturnPolicy = "direct",
+  agentAutonomousBranchingEnabled = true,
+  broadcastToggleSeq = 0,
   onSubmitCloudPrompt,
   onSubmitHeroRemotePrompt,
   onSubmitHeroRemoteShell,
@@ -828,6 +837,10 @@ export function HeroStage({
                       shellTargetLabel: heroShellTargetLabel,
                       skills: heroSkillsCatalog.skills,
                       commands: heroRemoteCommands,
+                      defaultSingleRoundDispatch,
+                      defaultBranchReturnPolicy,
+                      agentAutonomousBranchingEnabled,
+                      broadcastToggleSeq,
                       onSetConfig: handleHeroSetConfig,
                       onSwitchProvider: setSelectedRemoteAgentId,
                       onRunShellCommand: onSubmitHeroRemoteShell

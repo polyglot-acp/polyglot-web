@@ -1,10 +1,11 @@
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { MotionConfig, motion } from "motion/react";
-import { ArrowDown, Moon, PanelLeft, PanelRight, Search, Sun } from "lucide-react";
+import { ArrowDown, GitBranch, Moon, PanelLeft, PanelRight, Search, Sun } from "lucide-react";
 import { Toaster, toast } from "sonner";
 
 import { ApiError, PolyglotClient } from "./core/api/client";
 import type {
+  BranchReturnPolicy,
   CloudSessionRecord,
   ConnectionConfig,
   HealthResponse,
@@ -12,6 +13,7 @@ import type {
   MeResponse,
   ModePreference,
   ProfileRecord,
+  PromptAttachmentSummary,
 } from "./core/api/types";
 import { FilePreviewDrawer } from "./core/c2c/FilePreviewDrawer";
 import { ImageLightboxDialog } from "./core/c2c/preview/ZoomPanImagePlugin";
@@ -33,7 +35,9 @@ import { Composer, type ComposerSubmitPayload } from "./core/ui/Composer";
 import type { UniversalCommandActionId } from "./core/ui/composerCatalog";
 import type { SessionReferenceOption } from "./core/ui/ComposerOverlays";
 import { ConnectGate } from "./core/ui/ConnectGate";
-import { ContextPanel } from "./core/ui/ContextPanel";
+import { ContextPanel, type ContextPanelTab } from "./core/ui/ContextPanel";
+import { BranchInspectorDrawer } from "./core/ui/BranchInspectorDrawer";
+import { buildAgentNameMap } from "./core/ui/branchHelpers";
 import {
   HeroStage,
   type HeroDraftWorkspacePreset,
@@ -84,10 +88,19 @@ interface SavedPrefs {
   atmosphereId: string;
   atmosphereOptions: Record<string, string>;
   locale: Locale;
+  defaultSingleRoundDispatch: boolean;
+  defaultBranchReturnPolicy: BranchReturnPolicy;
+  agentAutonomousBranchingEnabled: boolean;
 }
 
 function isOptionalCloudRouteError(err: unknown): boolean {
   return err instanceof ApiError && (err.status === 404 || err.status === 501 || err.status === 503);
+}
+
+function normalizeBranchReturnPolicy(raw: unknown): BranchReturnPolicy {
+  return raw === "direct" || raw === "manual" || raw === "agent_decided"
+    ? raw
+    : "direct";
 }
 
 function loadPrefs(): SavedPrefs {
@@ -104,6 +117,17 @@ function loadPrefs(): SavedPrefs {
             ? parsed.atmosphereOptions
             : {},
         locale: parsed.locale ?? "zh",
+        defaultSingleRoundDispatch:
+          typeof parsed.defaultSingleRoundDispatch === "boolean"
+            ? parsed.defaultSingleRoundDispatch
+            : true,
+        defaultBranchReturnPolicy: normalizeBranchReturnPolicy(
+          parsed.defaultBranchReturnPolicy,
+        ),
+        agentAutonomousBranchingEnabled:
+          typeof parsed.agentAutonomousBranchingEnabled === "boolean"
+            ? parsed.agentAutonomousBranchingEnabled
+            : true,
       };
     }
   } catch {
@@ -115,6 +139,9 @@ function loadPrefs(): SavedPrefs {
     atmosphereId: DEFAULT_ATMOSPHERE_PLUGIN_ID,
     atmosphereOptions: {},
     locale: "zh",
+    defaultSingleRoundDispatch: true,
+    defaultBranchReturnPolicy: "direct",
+    agentAutonomousBranchingEnabled: true,
   };
 }
 
@@ -152,6 +179,19 @@ export function App() {
     setAtmosphereOptions((prev) => ({ ...prev, [key]: value }));
   }, []);
   const [locale, setLocale] = useState<Locale>(initialPrefs.locale);
+  const [defaultSingleRoundDispatch, setDefaultSingleRoundDispatch] = useState<boolean>(
+    initialPrefs.defaultSingleRoundDispatch,
+  );
+  const [defaultBranchReturnPolicy, setDefaultBranchReturnPolicy] =
+    useState<BranchReturnPolicy>(initialPrefs.defaultBranchReturnPolicy);
+  const [agentAutonomousBranchingEnabled, setAgentAutonomousBranchingEnabled] =
+    useState<boolean>(initialPrefs.agentAutonomousBranchingEnabled);
+  const [inspectedBranchId, setInspectedBranchId] = useState<string | null>(null);
+  const [contextTabOverride, setContextTabOverride] = useState<{
+    tab: ContextPanelTab;
+    seq: number;
+  } | null>(null);
+  const [broadcastToggleSeq, setBroadcastToggleSeq] = useState(0);
   const [resolvedTheme, setResolvedTheme] = useState<ResolvedTheme>(() =>
     applyThemeToDocument(initialPrefs.themeMode, initialPrefs.accent),
   );
@@ -235,16 +275,20 @@ export function App() {
     },
     [],
   );
+  const handleJumpToEntryId = useCallback((entryId: string) => {
+    if (!entryId) return;
+    jumpEntryNonceRef.current += 1;
+    setJumpToEntryRequest({
+      entryId,
+      nonce: jumpEntryNonceRef.current,
+    });
+  }, []);
   const handleJumpToQuote = useCallback(
     (attachment: import("./core/api/types").ComposerAttachment) => {
       if (!attachment.sourceEntryId) return;
-      jumpEntryNonceRef.current += 1;
-      setJumpToEntryRequest({
-        entryId: attachment.sourceEntryId,
-        nonce: jumpEntryNonceRef.current,
-      });
+      handleJumpToEntryId(attachment.sourceEntryId);
     },
-    [],
+    [handleJumpToEntryId],
   );
   const consumePendingComposerAttachments = useCallback(() => {
     setPendingComposerAttachments([]);
@@ -301,7 +345,7 @@ export function App() {
   const activeSession = c2c.activeRemoteRef ? null : cloudChat.activeSession;
   const activeTelemetry = activeSession ? cloudChat.activeTelemetry : null;
 
-  // Persist & apply theme/accent/locale
+  // Persist & apply theme/accent/locale/branching prefs
   useEffect(() => {
     const resolved = applyThemeToDocument(themeMode, accent);
     setResolvedTheme(resolved);
@@ -314,12 +358,29 @@ export function App() {
           atmosphereId,
           atmosphereOptions,
           locale,
+          defaultSingleRoundDispatch,
+          defaultBranchReturnPolicy,
+          agentAutonomousBranchingEnabled,
         } satisfies SavedPrefs),
       );
     } catch {
       // ignore
     }
-  }, [themeMode, accent, atmosphereId, atmosphereOptions, locale]);
+  }, [
+    themeMode,
+    accent,
+    atmosphereId,
+    atmosphereOptions,
+    locale,
+    defaultSingleRoundDispatch,
+    defaultBranchReturnPolicy,
+    agentAutonomousBranchingEnabled,
+  ]);
+
+  // Clear inspected branch drawer when switching remote sessions
+  useEffect(() => {
+    setInspectedBranchId(null);
+  }, [c2c.activeRemoteRef?.nodeId, c2c.activeRemoteRef?.sessionId]);
 
   useEffect(() => {
     if (themeMode !== "system" || !window.matchMedia) return;
@@ -608,6 +669,30 @@ export function App() {
 
     if (c2c.activeRemoteRef) {
       setComposerText("");
+      if (payload?.broadcast && payload.broadcast.targets.length > 0 && rawText) {
+        const attachmentSummaries: PromptAttachmentSummary[] = attachments.map((a) => ({
+          kind: a.kind,
+          displayName: a.displayName,
+          path: a.path ?? a.relativePath ?? null,
+          sourceEntryId: a.sourceEntryId ?? null,
+          turnIndex: a.turnIndex ?? null,
+          endTurnIndex: a.endTurnIndex ?? null,
+          quotedText: a.quotedText ?? null,
+          comment: a.comment ?? null,
+        }));
+        const res = await c2c.broadcastBranches({
+          prompt: rawText,
+          targets: payload.broadcast.targets,
+          autoLand: payload.broadcast.autoLand,
+          returnPolicy: payload.broadcast.returnPolicy,
+          maxRounds: payload.broadcast.maxRounds,
+          attachments: attachmentSummaries.length > 0 ? attachmentSummaries : undefined,
+        });
+        if (!res) {
+          setComposerText(rawText);
+        }
+        return;
+      }
       const sent = await c2c.sendRemotePrompt(rawText, {
         attachments: attachments.length > 0 ? attachments : undefined,
         workflowModeName,
@@ -680,7 +765,8 @@ export function App() {
     const title = remote
       ? remote.header.customTitle || remote.header.title || remote.sessionId
       : cloud?.title || "polyglot-transcript";
-    const entries = remote ? remote.entries : cloud?.entries ?? [];
+    const rawEntries = remote ? remote.entries : cloud?.entries ?? [];
+    const entries = rawEntries.filter((e) => !e.branchId && !e.detached);
     const mdLines: string[] = [`# ${title}`, ""];
     for (const entry of entries) {
       if (entry.type === "user_prompt") {
@@ -781,6 +867,34 @@ export function App() {
         hint: "⌘J",
         run: () => setContextOpen((v) => !v),
       },
+      ...(c2c.activeRemoteSession
+        ? [
+            {
+              id: "toggle-turn-graph",
+              label: messages.cmdToggleTurnGraph,
+              hint: "graph",
+              run: () => {
+                setActivePage("workbench");
+                setContextOpen(true);
+                setContextTabOverride({ tab: "graph", seq: Date.now() });
+              },
+            },
+          ]
+        : []),
+      ...(c2c.activeRemoteSession || selectedHeroNodeId
+        ? [
+            {
+              id: "toggle-broadcast",
+              label: messages.cmdToggleBroadcast,
+              hint: "broadcast",
+              run: () => {
+                setActivePage("workbench");
+                setBroadcastToggleSeq((s) => s + 1);
+                window.setTimeout(() => composerRef.current?.focus(), 0);
+              },
+            },
+          ]
+        : []),
       {
         id: "theme-toggle",
         label:
@@ -808,12 +922,14 @@ export function App() {
       ...remoteCmds,
     ];
   }, [
+    c2c.activeRemoteSession,
     cloudChat.sessions,
     detachRemote,
     handleNewSession,
     messages,
     nodes,
     resolvedTheme,
+    selectedHeroNodeId,
     selectRemoteSession,
     setActiveSessionId,
   ]);
@@ -915,6 +1031,41 @@ export function App() {
         </div>
 
         <div className="topbar-right">
+          {activePage === "workbench" &&
+            c2c.activeRemoteSession &&
+            ((c2c.activeRemoteSession.sideBranches ?? []).filter(
+              (b) => b.status === "active",
+            ).length > 0 ||
+              c2c.streamingBranchIds.size > 0) && (
+              <button
+                type="button"
+                className="topbar-branch-pill"
+                data-testid="topbar-active-branches-pill"
+                onClick={() => {
+                  setContextOpen(true);
+                  setContextTabOverride({ tab: "graph", seq: Date.now() });
+                }}
+                title={messages.turnGraphTitle}
+              >
+                <span
+                  className={`topbar-branch-dot ${
+                    c2c.streamingBranchIds.size > 0 ? "streaming" : ""
+                  }`}
+                />
+                <GitBranch size={11.5} />
+                <span>
+                  {messages.topbarActiveBranches(
+                    Math.max(
+                      c2c.streamingBranchIds.size,
+                      (c2c.activeRemoteSession.sideBranches ?? []).filter(
+                        (b) => b.status === "active",
+                      ).length,
+                    ),
+                  )}
+                </span>
+              </button>
+            )}
+
           <button
             type="button"
             className="icon-btn"
@@ -1091,6 +1242,27 @@ export function App() {
                       scrollElementRef={transcriptScrollRef}
                       onRetrySubscribe={c2c.retrySubscribeActiveSession}
                       onLoadEarlier={() => void c2c.loadOlderRemoteEntries()}
+                      streamingBranchIds={c2c.streamingBranchIds}
+                      landingBranchIds={c2c.landingBranchIds}
+                      onForkBranch={(anchorEntryId) =>
+                        void c2c.forkBranch(anchorEntryId, {
+                          returnPolicy: defaultBranchReturnPolicy,
+                          autoLand: defaultBranchReturnPolicy === "direct",
+                        })
+                      }
+                      onLandBranch={(branchId, opts) =>
+                        void c2c.landBranch(branchId, opts)
+                      }
+                      onLandBranches={(branchIds, opts) =>
+                        void c2c.landBranchesBatch(branchIds, opts)
+                      }
+                      onPruneBranch={(branchId) => void c2c.pruneBranch(branchId)}
+                      onTogglePinBranch={(branchId, nextPinned) =>
+                        void c2c.updateBranch(branchId, { pinned: nextPinned })
+                      }
+                      onCancelBranch={(branchId) => void c2c.cancelBranch(branchId)}
+                      onInspectBranch={(branchId) => setInspectedBranchId(branchId)}
+                      onUndoMainlineReset={() => void c2c.undoMainlineReset()}
                     />
                     <div ref={transcriptEndRef} />
                   </div>
@@ -1155,6 +1327,10 @@ export function App() {
                       steerPhase: c2c.activeRemoteSession.steerPhase,
                       steerBuffer: c2c.activeRemoteSession.steerBuffer,
                       backgroundTasks: c2c.activeRemoteSession.backgroundTasks,
+                      defaultSingleRoundDispatch,
+                      defaultBranchReturnPolicy,
+                      agentAutonomousBranchingEnabled,
+                      broadcastToggleSeq,
                       onForceInterruptSteer: () => void c2c.forceInterruptSteer(),
                       onSetConfig: (configId, val) => void c2c.setRemoteConfig(configId, val),
                       onSwitchProvider: (targetAgentId) =>
@@ -1281,6 +1457,10 @@ export function App() {
                 draftWorkspacePreset={heroDraftPreset}
                 runningRemoteShell={c2c.runningRemoteShell}
                 remoteShellInfo={c2c.remoteShellInfo}
+                defaultSingleRoundDispatch={defaultSingleRoundDispatch}
+                defaultBranchReturnPolicy={defaultBranchReturnPolicy}
+                agentAutonomousBranchingEnabled={agentAutonomousBranchingEnabled}
+                broadcastToggleSeq={broadcastToggleSeq}
                 onSubmitCloudPrompt={(payload) => void handleSubmitPrompt(payload)}
                 onSubmitHeroRemotePrompt={(
                   target: HeroRemoteDraftTarget,
@@ -1291,6 +1471,34 @@ export function App() {
                     return;
                   }
                   setComposerText("");
+                  if (payload.broadcast && payload.broadcast.targets.length > 0 && text) {
+                    const attachmentSummaries: PromptAttachmentSummary[] = payload.attachments.map((a) => ({
+                      kind: a.kind,
+                      displayName: a.displayName,
+                      path: a.path ?? a.relativePath ?? null,
+                      sourceEntryId: a.sourceEntryId ?? null,
+                      turnIndex: a.turnIndex ?? null,
+                      endTurnIndex: a.endTurnIndex ?? null,
+                      quotedText: a.quotedText ?? null,
+                      comment: a.comment ?? null,
+                    }));
+                    void c2c.createAndBroadcastRemotePrompt({
+                      nodeId: target.nodeId,
+                      projectId: target.projectId,
+                      workspacePath: target.workspacePath,
+                      agentId: target.agentId,
+                      modelId: target.modelId,
+                      thoughtLevel: target.thoughtLevel,
+                      modeId: target.modeId,
+                      prompt: payload.text,
+                      targets: payload.broadcast.targets,
+                      autoLand: payload.broadcast.autoLand,
+                      returnPolicy: payload.broadcast.returnPolicy,
+                      maxRounds: payload.broadcast.maxRounds,
+                      attachments: attachmentSummaries.length > 0 ? attachmentSummaries : undefined,
+                    });
+                    return;
+                  }
                   void c2c.createAndSendRemotePrompt({
                     nodeId: target.nodeId,
                     projectId: target.projectId,
@@ -1365,6 +1573,9 @@ export function App() {
                   atmosphereId={atmosphereId}
                   atmosphereOptions={atmosphereOptions}
                   locale={locale}
+                  defaultSingleRoundDispatch={defaultSingleRoundDispatch}
+                  defaultBranchReturnPolicy={defaultBranchReturnPolicy}
+                  agentAutonomousBranchingEnabled={agentAutonomousBranchingEnabled}
                   connection={connection}
                   health={health}
                   me={me}
@@ -1374,6 +1585,9 @@ export function App() {
                   onChangeAtmosphere={setAtmosphereId}
                   onChangeAtmosphereOption={handleChangeAtmosphereOption}
                   onChangeLocale={setLocale}
+                  onChangeDefaultSingleRoundDispatch={setDefaultSingleRoundDispatch}
+                  onChangeDefaultBranchReturnPolicy={setDefaultBranchReturnPolicy}
+                  onChangeAgentAutonomousBranchingEnabled={setAgentAutonomousBranchingEnabled}
                   onDisconnect={handleDisconnect}
                 />
               </Suspense>
@@ -1394,12 +1608,82 @@ export function App() {
             workerEnabled={Boolean(health?.workerLauncher?.enabled) || connection.demoMode}
             switching={cloudChat.switchingTrack}
             messages={messages}
+            tabOverride={contextTabOverride}
+            streamingBranchIds={c2c.streamingBranchIds}
+            landingBranchIds={c2c.landingBranchIds}
             onStartResize={handleStartContextResize}
             onResetWidth={handleResetContextWidth}
             onSwitchTrack={(target, nodeId) => void cloudChat.switchTrack(target, nodeId)}
+            onForkBranch={(anchorEntryId) =>
+              void c2c.forkBranch(anchorEntryId, {
+                returnPolicy: defaultBranchReturnPolicy,
+                autoLand: defaultBranchReturnPolicy === "direct",
+              })
+            }
+            onLandBranch={(branchId, opts) => void c2c.landBranch(branchId, opts)}
+            onLandBranches={(branchIds, opts) =>
+              void c2c.landBranchesBatch(branchIds, opts)
+            }
+            onPruneBranch={(branchId) => void c2c.pruneBranch(branchId)}
+            onRestoreBranch={(branchId) => void c2c.restoreBranch(branchId)}
+            onUpdateBranch={(branchId, update) =>
+              void c2c.updateBranch(branchId, update)
+            }
+            onSendBranchPrompt={(branchId, prompt) =>
+              void c2c.sendBranchPrompt(branchId, prompt)
+            }
+            onCancelBranch={(branchId) => void c2c.cancelBranch(branchId)}
+            onPeekBranch={(branchId) => c2c.peekBranch(branchId)}
+            onResetMainline={(anchorEntryId) => void c2c.resetMainline(anchorEntryId)}
+            onUndoMainlineReset={() => void c2c.undoMainlineReset()}
+            onSelectEntry={handleJumpToEntryId}
+            onInspectBranch={(branchId) => setInspectedBranchId(branchId)}
+            onLoadEarlier={() => void c2c.loadOlderRemoteEntries()}
+            onOpenFile={(path, line) => void c2c.openRemoteFile(path, line)}
+            imageResolver={c2c.remoteImageResolver}
+            onOpenLightbox={(src, alt) => setLightboxImage({ src, alt })}
           />
         )}
       </div>
+
+      {c2c.activeRemoteSession && (
+        <BranchInspectorDrawer
+          branch={
+            inspectedBranchId
+              ? (c2c.activeRemoteSession.sideBranches ?? []).find(
+                  (b) => b.branchId === inspectedBranchId,
+                ) ?? null
+              : null
+          }
+          entries={c2c.activeRemoteSession.entries}
+          siblingBranches={c2c.activeRemoteSession.sideBranches ?? []}
+          agentNameById={buildAgentNameMap(c2c.activeRemoteNode?.agents)}
+          isStreaming={Boolean(
+            inspectedBranchId && c2c.streamingBranchIds.has(inspectedBranchId),
+          )}
+          isLanding={Boolean(
+            inspectedBranchId && c2c.landingBranchIds.has(inspectedBranchId),
+          )}
+          messages={messages}
+          onClose={() => setInspectedBranchId(null)}
+          onLand={(branchId, opts) => void c2c.landBranch(branchId, opts)}
+          onPrune={(branchId) => void c2c.pruneBranch(branchId)}
+          onRestoreBranch={(branchId) => void c2c.restoreBranch(branchId)}
+          onUpdateBranch={(branchId, update) =>
+            void c2c.updateBranch(branchId, update)
+          }
+          onSendBranchPrompt={(branchId, prompt) =>
+            void c2c.sendBranchPrompt(branchId, prompt)
+          }
+          onCancelBranch={(branchId) => void c2c.cancelBranch(branchId)}
+          onPeekBranch={(branchId) => c2c.peekBranch(branchId)}
+          onSelectBranch={(branchId) => setInspectedBranchId(branchId)}
+          onSelectEntry={handleJumpToEntryId}
+          onOpenFile={(path, line) => void c2c.openRemoteFile(path, line)}
+          imageResolver={c2c.remoteImageResolver}
+          onOpenLightbox={(src, alt) => setLightboxImage({ src, alt })}
+        />
+      )}
 
       <CommandPalette
         open={paletteOpen}
