@@ -221,10 +221,28 @@ export function App() {
   const [pendingComposerAttachments, setPendingComposerAttachments] = useState<
     import("./core/api/types").ComposerAttachment[]
   >([]);
+  const [jumpToEntryRequest, setJumpToEntryRequest] = useState<{
+    entryId: string;
+    nonce: number;
+  } | null>(null);
+  const jumpEntryNonceRef = useRef(0);
   const handleQuoteAttachment = useCallback(
     (attachment: import("./core/api/types").ComposerAttachment) => {
       setPendingComposerAttachments((prev) => [...prev, attachment]);
-      window.setTimeout(() => composerRef.current?.focus(), 0);
+      if (attachment.kind !== "quote" || Boolean(attachment.comment?.trim())) {
+        window.setTimeout(() => composerRef.current?.focus(), 0);
+      }
+    },
+    [],
+  );
+  const handleJumpToQuote = useCallback(
+    (attachment: import("./core/api/types").ComposerAttachment) => {
+      if (!attachment.sourceEntryId) return;
+      jumpEntryNonceRef.current += 1;
+      setJumpToEntryRequest({
+        entryId: attachment.sourceEntryId,
+        nonce: jumpEntryNonceRef.current,
+      });
     },
     [],
   );
@@ -1069,6 +1087,7 @@ export function App() {
                         setLightboxImage({ src, alt, resolvedPath })
                       }
                       onQuote={handleQuoteAttachment}
+                      jumpToEntryRequest={jumpToEntryRequest}
                       scrollElementRef={transcriptScrollRef}
                       onRetrySubscribe={c2c.retrySubscribeActiveSession}
                       onLoadEarlier={() => void c2c.loadOlderRemoteEntries()}
@@ -1114,6 +1133,7 @@ export function App() {
                     availableSessions={availableMentionSessions}
                     incomingAttachments={pendingComposerAttachments}
                     onConsumeIncomingAttachments={consumePendingComposerAttachments}
+                    onJumpToQuote={handleJumpToQuote}
                     onUniversalCommand={handleUniversalCommand}
                     locale={locale}
                     remoteContext={{
@@ -1176,6 +1196,7 @@ export function App() {
                         setLightboxImage({ src, alt, resolvedPath })
                       }
                       onQuote={handleQuoteAttachment}
+                      jumpToEntryRequest={jumpToEntryRequest}
                     />
                     <div ref={transcriptEndRef} />
                   </div>
@@ -1218,6 +1239,7 @@ export function App() {
                     availableSessions={availableMentionSessions}
                     incomingAttachments={pendingComposerAttachments}
                     onConsumeIncomingAttachments={consumePendingComposerAttachments}
+                    onJumpToQuote={handleJumpToQuote}
                     onUniversalCommand={handleUniversalCommand}
                     locale={locale}
                     lockSessionConfig

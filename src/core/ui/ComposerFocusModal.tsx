@@ -25,7 +25,7 @@ import {
 import type { ComposerAttachment } from "../api/types";
 import type { Messages } from "../i18n/messages";
 import type { WorkflowModeMeta } from "./composerCatalog";
-import { ComposerAttachmentStrip } from "./ComposerOverlays";
+import { ComposerAttachmentStrip, ComposerQuoteCommentList } from "./ComposerOverlays";
 import { MarkdownView } from "./MarkdownView";
 import {
   AERO_ACCORDION,
@@ -57,6 +57,8 @@ export interface ComposerFocusModalProps {
   onClearWorkflowMode?: () => void;
   attachments?: ComposerAttachment[];
   onRemoveAttachment?: (id: string) => void;
+  onUpdateQuoteComment?: (quoteId: string, comment: string) => void;
+  onJumpToQuote?: (att: ComposerAttachment) => void;
   onRetryAttachment?: (id: string) => void;
   onClickAttachment?: (att: ComposerAttachment) => void;
   onPickFiles?: () => void;
@@ -91,6 +93,8 @@ export function ComposerFocusModal({
   onClearWorkflowMode,
   attachments = [],
   onRemoveAttachment,
+  onUpdateQuoteComment,
+  onJumpToQuote,
   onRetryAttachment,
   onClickAttachment,
   onPickFiles,
@@ -288,6 +292,14 @@ export function ComposerFocusModal({
 
   const showEditor = viewMode === "write" || viewMode === "split";
   const showPreview = viewMode === "preview" || viewMode === "split";
+  const nonQuoteAttachments = useMemo(
+    () => attachments.filter((a) => a.kind !== "quote"),
+    [attachments],
+  );
+  const quoteAttachments = useMemo(
+    () => attachments.filter((a) => a.kind === "quote"),
+    [attachments],
+  );
 
   const dialog = (
     <AeroPresence>
@@ -396,13 +408,30 @@ export function ComposerFocusModal({
                     )}
                   </div>
                 )}
-                {attachments.length > 0 && onRemoveAttachment && (
+                {nonQuoteAttachments.length > 0 && onRemoveAttachment && (
                   <ComposerAttachmentStrip
-                    attachments={attachments}
+                    attachments={nonQuoteAttachments}
                     messages={messages}
                     onRemove={onRemoveAttachment}
                     onRetryAttachment={onRetryAttachment}
                     onClickAttachment={onClickAttachment}
+                  />
+                )}
+                {quoteAttachments.length > 0 && onRemoveAttachment && onUpdateQuoteComment && (
+                  <ComposerQuoteCommentList
+                    quotes={quoteAttachments}
+                    messages={messages}
+                    onCommentChanged={onUpdateQuoteComment}
+                    onRemove={onRemoveAttachment}
+                    onJumpToQuote={
+                      onJumpToQuote
+                        ? (att) => {
+                            onClose();
+                            onJumpToQuote(att);
+                          }
+                        : undefined
+                    }
+                    onSubmit={handleDispatch}
                   />
                 )}
               </div>

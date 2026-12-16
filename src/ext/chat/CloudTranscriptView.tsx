@@ -22,6 +22,7 @@ export interface CloudTranscriptViewProps {
   onLoadEarlier?: () => void;
   onOpenLightbox?: (src: string, alt: string, resolvedPath?: string) => void;
   onQuote?: (attachment: ComposerAttachment) => void;
+  jumpToEntryRequest?: { entryId: string; nonce: number } | null;
 }
 
 export function CloudTranscriptView({
@@ -36,6 +37,7 @@ export function CloudTranscriptView({
   onLoadEarlier,
   onOpenLightbox,
   onQuote,
+  jumpToEntryRequest,
 }: CloudTranscriptViewProps) {
   return (
     <>
@@ -54,6 +56,7 @@ export function CloudTranscriptView({
         onLoadEarlier={onLoadEarlier}
         onOpenLightbox={onOpenLightbox}
         onQuote={onQuote}
+        jumpToEntryRequest={jumpToEntryRequest}
       />
 
       {streaming && (

@@ -29,6 +29,7 @@ export interface RemoteTranscriptViewProps {
   imageResolver?: RemoteImageResolver;
   onOpenLightbox?: (src: string, alt: string, resolvedPath?: string) => void;
   onQuote?: (attachment: ComposerAttachment) => void;
+  jumpToEntryRequest?: { entryId: string; nonce: number } | null;
   scrollElementRef?: RefObject<HTMLDivElement | null>;
   onRetrySubscribe?: () => void;
   onLoadEarlier?: () => void;
@@ -257,6 +258,7 @@ export function RemoteTranscriptView({
   imageResolver,
   onOpenLightbox,
   onQuote,
+  jumpToEntryRequest,
   scrollElementRef,
   onRetrySubscribe,
   onLoadEarlier,
@@ -420,6 +422,7 @@ export function RemoteTranscriptView({
           imageResolver={imageResolver}
           onOpenLightbox={onOpenLightbox}
           onQuote={onQuote}
+          jumpToEntryRequest={jumpToEntryRequest}
           scrollElementRef={scrollElementRef}
           hasMoreBefore={session.hasMoreBefore}
           totalEntryCount={session.totalEntryCount}

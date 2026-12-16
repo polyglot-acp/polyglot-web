@@ -138,6 +138,8 @@ export interface Messages {
   quoteMessage: string;
   quoteComment: string;
   quoteCommentPlaceholder: string;
+  quoteCardCommentPlaceholder: string;
+  quoteJumpToSource: string;
   quoteAddAction: string;
   quoteTurnLabel: (start: number, end?: number) => string;
   download: string;
@@ -324,6 +326,8 @@ export const MESSAGES: Record<Locale, Messages> = {
     quoteMessage: "引用",
     quoteComment: "批注",
     quoteCommentPlaceholder: "输入批注，回车添加到输入框…",
+    quoteCardCommentPlaceholder: "为这条引用添加批注…",
+    quoteJumpToSource: "跳转到原消息",
     quoteAddAction: "添加",
     quoteTurnLabel: (start, end) =>
       end && end > start ? `第 ${start}–${end} 轮` : `第 ${start} 轮`,
@@ -509,6 +513,8 @@ export const MESSAGES: Record<Locale, Messages> = {
     quoteMessage: "Quote",
     quoteComment: "Comment",
     quoteCommentPlaceholder: "Add comment, press Enter…",
+    quoteCardCommentPlaceholder: "Add comment for this quote…",
+    quoteJumpToSource: "Jump to source message",
     quoteAddAction: "Add",
     quoteTurnLabel: (start, end) =>
       end && end > start ? `Turns ${start}–${end}` : `Turn ${start}`,

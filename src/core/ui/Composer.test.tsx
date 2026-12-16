@@ -582,9 +582,10 @@ describe("Composer ! / @ / / capabilities", () => {
     expect(onAbortFileTransfer).toHaveBeenCalledTimes(1);
   });
 
-  it("ingests multiple distinct quote attachments from the same session and submits bound comments", async () => {
+  it("renders 1:1 bound quote-comment cards with inline editing, jump-to-source, and Focus Modal parity", async () => {
     const onSubmit = vi.fn<(payload?: ComposerSubmitPayload) => void>();
     const onConsume = vi.fn();
+    const onJumpToQuote = vi.fn();
     const quotes = [
       {
         id: "q-1",
@@ -604,7 +605,6 @@ describe("Composer ! / @ / / capabilities", () => {
         sourceEntryId: "a-2",
         turnIndex: 2,
         quotedText: "Second excerpt",
-        comment: "Check B",
       },
     ];
 
@@ -623,6 +623,7 @@ describe("Composer ! / @ / / capabilities", () => {
         onToggleGoogleSearch={vi.fn()}
         incomingAttachments={quotes}
         onConsumeIncomingAttachments={onConsume}
+        onJumpToQuote={onJumpToQuote}
         messages={MESSAGES.en}
         locale="en"
       />,
@@ -632,9 +633,27 @@ describe("Composer ! / @ / / capabilities", () => {
       expect(onConsume).toHaveBeenCalledTimes(1);
       expect(screen.getByText("Turn 1: First excerpt")).toBeInTheDocument();
       expect(screen.getByText("Turn 2: Second excerpt")).toBeInTheDocument();
-      expect(screen.getByText("Check A")).toBeInTheDocument();
-      expect(screen.getByText("Check B")).toBeInTheDocument();
     });
+
+    // Clicking the quote excerpt jumps to its source entry.
+    fireEvent.click(screen.getByRole("button", { name: "Turn 1: First excerpt" }));
+    expect(onJumpToQuote).toHaveBeenCalledWith(expect.objectContaining({ id: "q-1", sourceEntryId: "a-1" }));
+
+    // Edit bound comment inline on quote #2 right inside ComposerQuoteCommentList.
+    const commentInput1 = screen.getByLabelText("Comment: Turn 1: First excerpt") as HTMLInputElement;
+    const commentInput2 = screen.getByLabelText("Comment: Turn 2: Second excerpt") as HTMLInputElement;
+    expect(commentInput1.value).toBe("Check A");
+    expect(commentInput2.value).toBe("");
+    fireEvent.change(commentInput2, { target: { value: "  Check B  " } });
+
+    // Open Focus Modal and verify bound quote comments are editable there too.
+    fireEvent.click(screen.getByRole("button", { name: MESSAGES.en.focusModeOpen }));
+    const modalCommentInputs = await screen.findAllByLabelText("Comment: Turn 1: First excerpt");
+    expect(modalCommentInputs.length).toBeGreaterThanOrEqual(2);
+    fireEvent.change(modalCommentInputs[modalCommentInputs.length - 1], {
+      target: { value: "Check A updated" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: MESSAGES.en.focusModeClose }));
 
     const textarea = container.querySelector("textarea")!;
     fireEvent.keyDown(textarea, { key: "Enter" });
@@ -645,7 +664,7 @@ describe("Composer ! / @ / / capabilities", () => {
     expect(submitted.attachments[0]).toMatchObject({
       kind: "quote",
       quotedText: "First excerpt",
-      comment: "Check A",
+      comment: "Check A updated",
     });
     expect(submitted.attachments[1]).toMatchObject({
       kind: "quote",

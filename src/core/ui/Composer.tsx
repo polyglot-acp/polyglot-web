@@ -64,6 +64,7 @@ import {
 } from "./composerCatalog";
 import {
   ComposerAttachmentStrip,
+  ComposerQuoteCommentList,
   MentionPickerPopover,
   ShellCompletionPopover,
   SlashCommandPopover,
@@ -145,6 +146,7 @@ export interface ComposerProps {
   availableSessions?: SessionReferenceOption[];
   incomingAttachments?: ComposerAttachment[];
   onConsumeIncomingAttachments?: () => void;
+  onJumpToQuote?: (attachment: ComposerAttachment) => void;
   onUniversalCommand?: (actionId: UniversalCommandActionId) => void;
   textareaRef?: React.RefObject<HTMLTextAreaElement | null>;
   locale?: Locale;
@@ -281,6 +283,7 @@ export function Composer({
   availableSessions = [],
   incomingAttachments,
   onConsumeIncomingAttachments,
+  onJumpToQuote,
   onUniversalCommand,
   textareaRef,
   locale = "zh",
@@ -307,6 +310,7 @@ export function Composer({
 
   // `@` Context & Attachment Strip state
   const [attachments, setAttachments] = useState<ComposerAttachment[]>([]);
+  const [latestAddedQuoteId, setLatestAddedQuoteId] = useState<string | null>(null);
   const [cursorOffset, setCursorOffset] = useState(value.length);
   const [dismissedMentionKey, setDismissedMentionKey] = useState<string | null>(null);
   const [mentionFiles, setMentionFiles] = useState<ShellCompletionItem[]>([]);
@@ -627,11 +631,24 @@ export function Composer({
 
   useEffect(() => {
     if (!incomingAttachments || incomingAttachments.length === 0) return;
+    let nextFocusQuoteId: string | null = null;
     for (const att of incomingAttachments) {
       addAttachment(att);
+      if (att.kind === "quote" && !att.comment?.trim()) {
+        nextFocusQuoteId = att.id;
+      }
+    }
+    if (nextFocusQuoteId) {
+      setLatestAddedQuoteId(nextFocusQuoteId);
     }
     onConsumeIncomingAttachments?.();
   }, [incomingAttachments, addAttachment, onConsumeIncomingAttachments]);
+
+  const handleUpdateQuoteComment = useCallback((quoteId: string, nextComment: string) => {
+    setAttachments((prev) =>
+      prev.map((a) => (a.id === quoteId ? { ...a, comment: nextComment } : a)),
+    );
+  }, []);
 
   const onUploadFile = remoteContext?.onUploadFile;
   const onAbortFileTransfer = remoteContext?.onAbortFileTransfer;
@@ -749,6 +766,7 @@ export function Composer({
         }
         return prev.filter((a) => a.id !== id);
       });
+      setLatestAddedQuoteId((prev) => (prev === id ? null : prev));
     },
     [onAbortFileTransfer],
   );
@@ -1020,14 +1038,24 @@ export function Composer({
       const forceInterrupt =
         dispatchMode === "steer" &&
         remoteContext?.steerPhase === "awaiting_tool_boundary";
+      const normalizedAttachments = attachments.map((a) => {
+        if (a.kind !== "quote") return a;
+        const trimmedComment = a.comment?.trim();
+        if (trimmedComment) {
+          return trimmedComment === a.comment ? a : { ...a, comment: trimmedComment };
+        }
+        const { comment: _unused, ...rest } = a;
+        return rest;
+      });
       const payload: ComposerSubmitPayload = {
         text: value,
-        attachments: [...attachments],
+        attachments: normalizedAttachments,
         workflowModeName: workflowMode?.slashName,
         ...(dispatchMode ? { dispatchMode } : {}),
         ...(forceInterrupt ? { forceInterrupt: true } : {}),
       };
       setAttachments([]);
+      setLatestAddedQuoteId(null);
       setWorkflowMode(null);
       onSubmit(payload);
     },
@@ -1606,6 +1634,15 @@ export function Composer({
     </div>
   );
 
+  const nonQuoteAttachments = useMemo(
+    () => attachments.filter((a) => a.kind !== "quote"),
+    [attachments],
+  );
+  const quoteAttachments = useMemo(
+    () => attachments.filter((a) => a.kind === "quote"),
+    [attachments],
+  );
+
   const modePillsAndAttachments = (
     <>
       {shellMode !== null && (
@@ -1669,9 +1706,9 @@ export function Composer({
         </div>
       )}
 
-      {shellMode === null && attachments.length > 0 && (
+      {shellMode === null && nonQuoteAttachments.length > 0 && (
         <ComposerAttachmentStrip
-          attachments={attachments}
+          attachments={nonQuoteAttachments}
           messages={messages}
           onRemove={handleRemoveAttachment}
           onRetryAttachment={handleRetryAttachment}
@@ -1685,6 +1722,18 @@ export function Composer({
                 }
               : undefined
           }
+        />
+      )}
+
+      {shellMode === null && quoteAttachments.length > 0 && (
+        <ComposerQuoteCommentList
+          quotes={quoteAttachments}
+          messages={messages}
+          autoFocusQuoteId={latestAddedQuoteId}
+          onCommentChanged={handleUpdateQuoteComment}
+          onRemove={handleRemoveAttachment}
+          onJumpToQuote={onJumpToQuote}
+          onSubmit={() => handleDispatchSubmit()}
         />
       )}
     </>
@@ -2030,6 +2079,8 @@ export function Composer({
       onClearWorkflowMode={() => setWorkflowMode(null)}
       attachments={attachments}
       onRemoveAttachment={handleRemoveAttachment}
+      onUpdateQuoteComment={handleUpdateQuoteComment}
+      onJumpToQuote={onJumpToQuote}
       onRetryAttachment={handleRetryAttachment}
       onPickFiles={openFilePicker}
       canPickFiles={canUploadFiles}
