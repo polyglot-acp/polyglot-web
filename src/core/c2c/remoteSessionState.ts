@@ -1167,6 +1167,7 @@ export function prependRemoteEntriesPage(
     hasMoreBefore: page.hasMoreBefore,
     oldestSeq: page.oldestSeq,
     loadingMoreBefore: false,
+    loadMoreError: null,
   };
 }
 

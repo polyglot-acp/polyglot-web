@@ -427,6 +427,7 @@ export function RemoteTranscriptView({
           hasMoreBefore={session.hasMoreBefore}
           totalEntryCount={session.totalEntryCount}
           loadingMoreBefore={session.loadingMoreBefore}
+          loadMoreError={session.loadMoreError}
           onLoadEarlier={onLoadEarlier}
         />
       )}
