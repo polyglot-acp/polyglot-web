@@ -575,4 +575,193 @@ describe("TranscriptEntryList virtualizer layout & overlap regression", () => {
       expect(historyBtn.querySelector("img")).not.toBeNull();
     });
   });
+
+  it("emits structured quote attachments from message quote button and selection popover with bound comment", () => {
+    const onQuote = vi.fn();
+
+    const { container } = render(
+      <TranscriptEntryList
+        sessionId="sess-web-quote-1"
+        entries={[
+          {
+            type: "user_prompt",
+            id: "u-1",
+            text: "Explain the architecture",
+          },
+          {
+            type: "assistant_message",
+            id: "a-1",
+            text: "Compute and storage are cleanly separated across crates.",
+            agentId: "agy",
+          },
+        ]}
+        messages={MESSAGES.en}
+        onQuote={onQuote}
+      />,
+    );
+
+    // 1. Whole-message Quote button on assistant message emits structured quote attachment.
+    const quoteButtons = screen.getAllByRole("button", { name: "Quote" });
+    expect(quoteButtons.length).toBeGreaterThanOrEqual(2);
+    fireEvent.click(quoteButtons[1]);
+    expect(onQuote).toHaveBeenCalledTimes(1);
+    expect(onQuote.mock.calls[0][0]).toMatchObject({
+      kind: "quote",
+      sourceSessionId: "sess-web-quote-1",
+      sourceEntryId: "a-1",
+      turnIndex: 1,
+      agentId: "agy",
+      quotedText: "Compute and storage are cleanly separated across crates.",
+    });
+
+    // 2. Text selection inside transcript shows floating Quote + Comment bar and emits bound comment.
+    const assistantNode = container.querySelector('[data-quote-entry-id="a-1"]')!;
+    const range = document.createRange();
+    range.selectNodeContents(assistantNode);
+    Object.defineProperty(range, "getBoundingClientRect", {
+      value: () => ({
+        top: 120,
+        left: 200,
+        width: 140,
+        height: 20,
+        right: 340,
+        bottom: 140,
+      }),
+    });
+    const fakeSelection = {
+      isCollapsed: false,
+      rangeCount: 1,
+      toString: () => "cleanly separated",
+      getRangeAt: () => range,
+      removeAllRanges: vi.fn(),
+    } as unknown as Selection;
+    const getSelSpy = vi.spyOn(window, "getSelection").mockReturnValue(fakeSelection);
+
+    try {
+      fireEvent.mouseUp(container.querySelector(".transcript-entry-list-root")!);
+      expect(screen.getByRole("toolbar", { name: "Quote" })).toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole("button", { name: "Comment" }));
+      const commentInput = screen.getByPlaceholderText("Add comment, press Enter…");
+      fireEvent.change(commentInput, { target: { value: "Verify this invariant" } });
+      fireEvent.submit(commentInput.closest("form")!);
+
+      expect(onQuote).toHaveBeenCalledTimes(2);
+      expect(onQuote.mock.calls[1][0]).toMatchObject({
+        kind: "quote",
+        sourceSessionId: "sess-web-quote-1",
+        sourceEntryId: "a-1",
+        turnIndex: 1,
+        agentId: "agy",
+        quotedText: "cleanly separated",
+        comment: "Verify this invariant",
+      });
+    } finally {
+      getSelSpy.mockRestore();
+    }
+  });
+
+  it("renders rich sent-bubble quote cards with jump-to-source highlight and supports quoting inside thought and tool_call blocks", () => {
+    const onQuote = vi.fn();
+
+    const { container } = render(
+      <TranscriptEntryList
+        sessionId="sess-web-quote-2"
+        fallbackAgentId="agy"
+        entries={[
+          {
+            type: "user_prompt",
+            id: "u-1",
+            text: "Inspect build output",
+          },
+          {
+            type: "thought",
+            id: "th-1",
+            text: "Checking compiler flags carefully before patching.",
+            startedAt: "2026-12-16T00:00:00Z",
+            completedAt: "2026-12-16T00:00:02Z",
+          },
+          makeToolCall("tc-1", {
+            title: "Run cargo test",
+            output: "test hub_contract::ok ... ok",
+          }),
+          {
+            type: "assistant_message",
+            id: "a-1",
+            text: "All tests pass.",
+            agentId: "agy",
+          },
+          {
+            type: "user_prompt",
+            id: "u-2",
+            text: "Follow up on these",
+            attachments: [
+              {
+                kind: "quote",
+                displayName: "Turn 1: Checking compiler flags",
+                sourceEntryId: "th-1",
+                turnIndex: 1,
+                quotedText: "Checking compiler flags carefully",
+                comment: "Why this flag?",
+              },
+            ],
+          },
+        ]}
+        messages={MESSAGES.en}
+        onQuote={onQuote}
+      />,
+    );
+
+    // 1. Rich quote card inside sent user bubble shows excerpt + bound comment, and clicking jumps + auto-expands + highlights target thought.
+    expect(screen.getByText("Checking compiler flags carefully")).toBeInTheDocument();
+    expect(screen.getByText("Why this flag?")).toBeInTheDocument();
+    const quoteCardBtn = screen.getByText("Checking compiler flags carefully").closest("button")!;
+    fireEvent.click(quoteCardBtn);
+
+    const thoughtNode = container.querySelector('[data-quote-entry-id="th-1"]')!;
+    expect(thoughtNode).toHaveClass("is-quote-highlighted");
+    expect(thoughtNode).toHaveClass("is-expanded");
+    expect(screen.getByText("Checking compiler flags carefully before patching.")).toBeInTheDocument();
+
+    // 2. Selection inside expanded tool_call emits structured quote bound to the tool_call entry ID.
+    fireEvent.click(screen.getByText("Run cargo test"));
+    const toolNode = container.querySelector('[data-quote-entry-id="tc-1"]')!;
+    const toolOutputEl = toolNode.querySelector(".trace-code-out")!;
+    const range = document.createRange();
+    range.selectNodeContents(toolOutputEl);
+    Object.defineProperty(range, "getBoundingClientRect", {
+      value: () => ({
+        top: 160,
+        left: 220,
+        width: 150,
+        height: 20,
+        right: 370,
+        bottom: 180,
+      }),
+    });
+    const fakeSelection = {
+      isCollapsed: false,
+      rangeCount: 1,
+      toString: () => "hub_contract::ok",
+      getRangeAt: () => range,
+      removeAllRanges: vi.fn(),
+    } as unknown as Selection;
+    const getSelSpy = vi.spyOn(window, "getSelection").mockReturnValue(fakeSelection);
+
+    try {
+      fireEvent.mouseUp(container.querySelector(".transcript-entry-list-root")!);
+      fireEvent.click(screen.getByRole("toolbar", { name: "Quote" }).querySelector("button")!);
+      expect(onQuote).toHaveBeenCalledWith(
+        expect.objectContaining({
+          kind: "quote",
+          sourceSessionId: "sess-web-quote-2",
+          sourceEntryId: "tc-1",
+          turnIndex: 1,
+          quotedText: "hub_contract::ok",
+        }),
+      );
+    } finally {
+      getSelSpy.mockRestore();
+    }
+  });
 });

@@ -201,6 +201,11 @@ export interface PromptAttachmentSummary {
   displayName: string;
   path?: string | null;
   sizeLabel?: string | null;
+  sourceEntryId?: string | null;
+  turnIndex?: number | null;
+  endTurnIndex?: number | null;
+  quotedText?: string | null;
+  comment?: string | null;
 }
 
 export interface ToolCallLocation {
@@ -685,11 +690,14 @@ export interface ComposerAttachment {
   bytesBase64?: string;
   sourceSessionId?: string;
   sourceEntryId?: string;
+  sourceEntryIds?: string[];
   sourceNodeId?: string;
   sourceNodeName?: string;
   turnIndex?: number;
+  endTurnIndex?: number;
   agentId?: string;
   quotedText?: string;
+  comment?: string;
   projectName?: string;
   workspacePath?: string;
   /** Client-only UI state (stripped before sending over Hub Protocol v1). */

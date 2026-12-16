@@ -10,11 +10,14 @@ import {
   History,
   Image as ImageIcon,
   Loader2,
+  MessageSquarePlus,
+  Quote,
   Sparkles,
   Terminal,
 } from "lucide-react";
 
 import type {
+  ComposerAttachment,
   LocalShellEntry,
   PromptAttachmentSummary,
   ThoughtEntry,
@@ -52,6 +55,7 @@ import {
 
 export interface TranscriptEntryListProps {
   entries: TranscriptEntry[];
+  sessionId?: string;
   sessionKey?: string;
   workspacePath?: string;
   /**
@@ -67,6 +71,8 @@ export interface TranscriptEntryListProps {
   onOpenFile?: (path: string, line?: number) => void;
   imageResolver?: RemoteImageResolver;
   onOpenLightbox?: (src: string, alt: string, resolvedPath?: string) => void;
+  onQuote?: (attachment: ComposerAttachment) => void;
+  jumpToEntryRequest?: { entryId: string; nonce: number } | null;
   scrollElementRef?: RefObject<HTMLDivElement | null>;
   hasMoreBefore?: boolean;
   totalEntryCount?: number;
@@ -74,6 +80,50 @@ export interface TranscriptEntryListProps {
   onLoadEarlier?: () => void;
   /** Test-only escape hatch to exercise virtualization inside jsdom. */
   forceVirtualize?: boolean;
+}
+
+const MAX_QUOTE_EXCERPT_CHARS = 48;
+
+export function buildQuoteAttachment(params: {
+  sessionId?: string;
+  sourceEntryId: string;
+  sourceEntryIds?: string[];
+  turnIndex?: number;
+  endTurnIndex?: number;
+  agentId?: string;
+  quotedText: string;
+  comment?: string;
+  messages: Messages;
+}): ComposerAttachment {
+  const normalizedText = params.quotedText.trim();
+  const compact = normalizedText.replace(/\s+/g, " ");
+  const excerpt =
+    compact.length > MAX_QUOTE_EXCERPT_CHARS
+      ? `${compact.slice(0, MAX_QUOTE_EXCERPT_CHARS - 1)}…`
+      : compact;
+  const turnLabel =
+    params.turnIndex && params.turnIndex > 0
+      ? params.messages.quoteTurnLabel(params.turnIndex, params.endTurnIndex)
+      : params.messages.quoteMessage;
+  const displayName = excerpt ? `${turnLabel}: ${excerpt}` : turnLabel;
+  const trimmedComment = params.comment?.trim();
+  return {
+    id: `quote-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    kind: "quote",
+    displayName,
+    ...(params.sessionId ? { sourceSessionId: params.sessionId } : {}),
+    sourceEntryId: params.sourceEntryId,
+    ...(params.sourceEntryIds && params.sourceEntryIds.length > 1
+      ? { sourceEntryIds: params.sourceEntryIds }
+      : {}),
+    ...(params.turnIndex && params.turnIndex > 0 ? { turnIndex: params.turnIndex } : {}),
+    ...(params.endTurnIndex && params.turnIndex && params.endTurnIndex > params.turnIndex
+      ? { endTurnIndex: params.endTurnIndex }
+      : {}),
+    ...(params.agentId ? { agentId: params.agentId } : {}),
+    quotedText: normalizedText,
+    ...(trimmedComment ? { comment: trimmedComment } : {}),
+  };
 }
 
 export function formatDurationMs(ms?: number | null): string | null {
@@ -289,9 +339,15 @@ function ToolCallContentView({
 
 function TraceThoughtRow({
   entry,
+  turnIndex,
+  agentId,
+  highlighted = false,
   messages,
 }: {
   entry: ThoughtEntry;
+  turnIndex: number;
+  agentId?: string;
+  highlighted?: boolean;
   messages: Messages;
 }) {
   const isLive = !entry.completedAt;
@@ -299,11 +355,24 @@ function TraceThoughtRow({
   const hasBody = Boolean(entry.text?.trim());
   const [userExpanded, setUserExpanded] = useState<boolean | null>(null);
   const autoExpanded = isLive && hasBody;
-  const expanded = hasBody && (userExpanded ?? autoExpanded);
+  const expanded = hasBody && (userExpanded ?? (autoExpanded || highlighted));
   const modelDisplay = entry.modelLabel || entry.modelId;
 
+  useEffect(() => {
+    if (highlighted && hasBody) {
+      setUserExpanded(true);
+    }
+  }, [highlighted, hasBody]);
+
   return (
-    <div className={`trace-thought ${isLive ? "is-live" : ""} ${expanded ? "is-expanded" : ""}`}>
+    <div
+      className={`trace-thought ${isLive ? "is-live" : ""} ${expanded ? "is-expanded" : ""} ${
+        highlighted ? "is-quote-highlighted" : ""
+      }`}
+      data-quote-entry-id={entry.id}
+      data-quote-turn={turnIndex}
+      data-quote-agent={agentId || "agent"}
+    >
       <button
         type="button"
         className="trace-thought-trigger"
@@ -336,12 +405,18 @@ function TraceThoughtRow({
 
 function CompactToolCallRow({
   entry,
+  turnIndex,
+  agentId,
+  highlighted = false,
   workspacePath,
   sessionSettled = false,
   messages,
   onOpenFile,
 }: {
   entry: ToolCallEntry;
+  turnIndex: number;
+  agentId?: string;
+  highlighted?: boolean;
   workspacePath?: string;
   sessionSettled?: boolean;
   messages: Messages;
@@ -388,7 +463,13 @@ function CompactToolCallRow({
   const autoExpanded =
     expandable &&
     (status === "failed" || (status === "in_progress" && hasLiveToolOutput(entry)));
-  const expanded = expandable && (userExpanded ?? autoExpanded);
+  const expanded = expandable && (userExpanded ?? (autoExpanded || highlighted));
+
+  useEffect(() => {
+    if (highlighted && expandable) {
+      setUserExpanded(true);
+    }
+  }, [highlighted, expandable]);
 
   // Deduplicate file locations already rendered as inline diff headers
   const dedupedLocations = useMemo(() => {
@@ -423,7 +504,14 @@ function CompactToolCallRow({
       : null;
 
   return (
-    <div className={`tool-row is-${statusClass} ${expanded ? "is-expanded" : ""}`}>
+    <div
+      className={`tool-row is-${statusClass} ${expanded ? "is-expanded" : ""} ${
+        highlighted ? "is-quote-highlighted" : ""
+      }`}
+      data-quote-entry-id={entry.id}
+      data-quote-turn={turnIndex}
+      data-quote-agent={agentId || "agent"}
+    >
       <div className="tool-row-line">
         <button
           type="button"
@@ -577,12 +665,18 @@ function CompactToolCallRow({
 
 function ToolRunGroup({
   entries,
+  turnByEntryId,
+  fallbackAgentId,
+  highlightedEntryId,
   workspacePath,
   sessionSettled = false,
   messages,
   onOpenFile,
 }: {
   entries: ToolCallEntry[];
+  turnByEntryId: ReadonlyMap<string, number>;
+  fallbackAgentId?: string;
+  highlightedEntryId?: string | null;
   workspacePath?: string;
   sessionSettled?: boolean;
   messages: Messages;
@@ -600,10 +694,19 @@ function ToolRunGroup({
     [entries, sessionSettled],
   );
   const summary = useMemo(() => summarizeToolRun(normalizedEntries), [normalizedEntries]);
+  const containsHighlighted = Boolean(
+    highlightedEntryId && entries.some((e) => e.id === highlightedEntryId),
+  );
   const shouldShowSummaryBar = entries.length >= AUTO_COLLAPSE_TOOL_RUN_THRESHOLD;
-  const autoExpanded = !shouldShowSummaryBar || summary.hasActiveOrFailed;
+  const autoExpanded = !shouldShowSummaryBar || summary.hasActiveOrFailed || containsHighlighted;
   const [userExpanded, setUserExpanded] = useState<boolean | null>(null);
   const expanded = shouldShowSummaryBar ? (userExpanded ?? autoExpanded) : true;
+
+  useEffect(() => {
+    if (containsHighlighted && shouldShowSummaryBar) {
+      setUserExpanded(true);
+    }
+  }, [containsHighlighted, shouldShowSummaryBar]);
 
   if (!shouldShowSummaryBar) {
     return (
@@ -612,6 +715,9 @@ function ToolRunGroup({
           <CompactToolCallRow
             key={entry.id}
             entry={entry}
+            turnIndex={turnByEntryId.get(entry.id) ?? 1}
+            agentId={fallbackAgentId}
+            highlighted={highlightedEntryId === entry.id}
             workspacePath={workspacePath}
             sessionSettled={sessionSettled}
             messages={messages}
@@ -676,6 +782,9 @@ function ToolRunGroup({
             <CompactToolCallRow
               key={entry.id}
               entry={entry}
+              turnIndex={turnByEntryId.get(entry.id) ?? 1}
+              agentId={fallbackAgentId}
+              highlighted={highlightedEntryId === entry.id}
               workspacePath={workspacePath}
               sessionSettled={sessionSettled}
               messages={messages}
@@ -690,12 +799,18 @@ function ToolRunGroup({
 
 function TraceCluster({
   items,
+  turnByEntryId,
+  fallbackAgentId,
+  highlightedEntryId,
   workspacePath,
   sessionSettled = false,
   messages,
   onOpenFile,
 }: {
   items: TraceItem[];
+  turnByEntryId: ReadonlyMap<string, number>;
+  fallbackAgentId?: string;
+  highlightedEntryId?: string | null;
   workspacePath?: string;
   sessionSettled?: boolean;
   messages: Messages;
@@ -705,11 +820,21 @@ function TraceCluster({
     <div className="trace-cluster">
       {items.map((item) =>
         item.kind === "thought" ? (
-          <TraceThoughtRow key={item.key} entry={item.entry} messages={messages} />
+          <TraceThoughtRow
+            key={item.key}
+            entry={item.entry}
+            turnIndex={turnByEntryId.get(item.entry.id) ?? 1}
+            agentId={fallbackAgentId}
+            highlighted={highlightedEntryId === item.entry.id}
+            messages={messages}
+          />
         ) : (
           <ToolRunGroup
             key={item.key}
             entries={item.entries}
+            turnByEntryId={turnByEntryId}
+            fallbackAgentId={fallbackAgentId}
+            highlightedEntryId={highlightedEntryId}
             workspacePath={workspacePath}
             sessionSettled={sessionSettled}
             messages={messages}
@@ -804,15 +929,85 @@ function CopyMessageButton({
 }
 
 interface RenderBlockOptions {
+  sessionId?: string;
   workspacePath?: string;
   sessionSettled?: boolean;
   fallbackAgentId?: string;
   fallbackModel?: string;
   trackLabel: string;
   messages: Messages;
+  turnByEntryId: ReadonlyMap<string, number>;
+  highlightedEntryId: string | null;
+  onJumpToEntry: (entryId: string) => void;
   onOpenFile?: (path: string, line?: number) => void;
   imageResolver?: RemoteImageResolver;
   onOpenLightbox?: (src: string, alt: string, resolvedPath?: string) => void;
+  onQuote?: (attachment: ComposerAttachment) => void;
+}
+
+function UserPromptQuoteCards({
+  quotes,
+  messages,
+  onJumpToEntry,
+}: {
+  quotes: PromptAttachmentSummary[];
+  messages: Messages;
+  onJumpToEntry: (entryId: string) => void;
+}) {
+  if (quotes.length === 0) return null;
+  return (
+    <div className="prompt-quote-card-list">
+      {quotes.map((att, idx) => {
+        const excerpt = att.quotedText?.trim() || att.displayName;
+        const turnBadge =
+          att.turnIndex && att.turnIndex > 0
+            ? messages.quoteTurnLabel(att.turnIndex, att.endTurnIndex ?? undefined)
+            : null;
+        const canJump = Boolean(att.sourceEntryId);
+        const body = (
+          <>
+            <div className="prompt-quote-card-rail" aria-hidden="true" />
+            <div className="prompt-quote-card-content">
+              <div className="prompt-quote-card-head">
+                <Quote size={11.5} className="prompt-quote-card-icon" />
+                {turnBadge && <span className="prompt-quote-card-turn">{turnBadge}</span>}
+                <span className="prompt-quote-card-excerpt">{excerpt}</span>
+              </div>
+              {att.comment?.trim() && (
+                <div className="prompt-quote-card-comment">{att.comment.trim()}</div>
+              )}
+            </div>
+          </>
+        );
+        const title = [
+          excerpt,
+          att.comment?.trim() ? `${messages.quoteComment}: ${att.comment.trim()}` : "",
+          canJump ? `(${messages.quoteJumpToSource})` : "",
+        ]
+          .filter(Boolean)
+          .join("\n");
+        return canJump ? (
+          <button
+            key={`${att.sourceEntryId ?? "quote"}-${idx}`}
+            type="button"
+            className="prompt-quote-card is-clickable"
+            title={title}
+            onClick={() => onJumpToEntry(att.sourceEntryId!)}
+          >
+            {body}
+          </button>
+        ) : (
+          <div
+            key={`${att.displayName}-${idx}`}
+            className="prompt-quote-card"
+            title={title}
+          >
+            {body}
+          </div>
+        );
+      })}
+    </div>
+  );
 }
 
 function UserPromptAttachmentChip({
@@ -845,6 +1040,23 @@ function UserPromptAttachmentChip({
   const effective = loaded ?? cachedNow ?? null;
 
   if (!isPreviewableImage) {
+    if (att.kind === "quote") {
+      const tooltip = [
+        att.quotedText || att.displayName,
+        att.comment ? `Comment: ${att.comment}` : "",
+      ]
+        .filter(Boolean)
+        .join("\n");
+      return (
+        <span className="kbd-chip prompt-quote-chip" title={tooltip}>
+          <Quote size={11} />
+          <span>{att.displayName}</span>
+          {att.comment?.trim() && (
+            <span className="prompt-quote-chip-comment">{att.comment.trim()}</span>
+          )}
+        </span>
+      );
+    }
     return (
       <span className="kbd-chip" title={path || att.displayName}>
         {att.displayName}
@@ -912,21 +1124,29 @@ function UserPromptAttachmentChip({
 
 function renderTranscriptBlock(block: TranscriptBlock, opts: RenderBlockOptions) {
   const {
+    sessionId,
     workspacePath,
     sessionSettled,
     fallbackAgentId,
     fallbackModel,
     trackLabel,
     messages,
+    turnByEntryId,
+    highlightedEntryId,
+    onJumpToEntry,
     onOpenFile,
     imageResolver,
     onOpenLightbox,
+    onQuote,
   } = opts;
 
   if (block.kind === "trace") {
     return (
       <TraceCluster
         items={block.items}
+        turnByEntryId={turnByEntryId}
+        fallbackAgentId={fallbackAgentId}
+        highlightedEntryId={highlightedEntryId}
         workspacePath={workspacePath}
         sessionSettled={sessionSettled}
         messages={messages}
@@ -936,17 +1156,29 @@ function renderTranscriptBlock(block: TranscriptBlock, opts: RenderBlockOptions)
   }
 
   const { entry } = block;
+  const turnIndex = turnByEntryId.get(entry.id) ?? 1;
+  const isHighlighted = highlightedEntryId === entry.id;
   switch (entry.type) {
-    case "user_prompt":
+    case "user_prompt": {
+      const quoteAttachments = (entry.attachments ?? []).filter((a) => a.kind === "quote");
+      const otherAttachments = (entry.attachments ?? []).filter((a) => a.kind !== "quote");
       return (
-        <div className="turn-user">
-          {(entry.invokedSkillLabel || entry.isSteered || entry.attachments?.length) && (
+        <div
+          className={`turn-user${isHighlighted ? " is-quote-highlighted" : ""}`}
+          data-quote-entry-id={entry.id}
+          data-quote-turn={turnIndex}
+          data-quote-agent="user"
+        >
+          {(entry.invokedSkillLabel ||
+            entry.isSteered ||
+            otherAttachments.length > 0 ||
+            (onQuote && entry.text.trim())) && (
             <div className="turn-meta" style={{ marginBottom: 6 }}>
               {entry.invokedSkillLabel && (
                 <span className="pill accent mono">/{entry.invokedSkillLabel}</span>
               )}
               {entry.isSteered && <span className="pill mono">steered</span>}
-              {entry.attachments?.map((att, idx) => (
+              {otherAttachments.map((att, idx) => (
                 <UserPromptAttachmentChip
                   key={`${att.displayName}-${att.path ?? idx}-${idx}`}
                   att={att}
@@ -956,11 +1188,39 @@ function renderTranscriptBlock(block: TranscriptBlock, opts: RenderBlockOptions)
                   inspectLabel={messages.inspectImage}
                 />
               ))}
+              {onQuote && entry.text.trim() && (
+                <button
+                  type="button"
+                  className="turn-quote-btn"
+                  title={messages.quoteMessage}
+                  aria-label={messages.quoteMessage}
+                  onClick={() =>
+                    onQuote(
+                      buildQuoteAttachment({
+                        sessionId,
+                        sourceEntryId: entry.id,
+                        turnIndex,
+                        agentId: "user",
+                        quotedText: entry.text,
+                        messages,
+                      }),
+                    )
+                  }
+                >
+                  <Quote size={11.5} />
+                </button>
+              )}
             </div>
           )}
-          <div>{entry.text}</div>
+          <UserPromptQuoteCards
+            quotes={quoteAttachments}
+            messages={messages}
+            onJumpToEntry={onJumpToEntry}
+          />
+          {entry.text.trim().length > 0 && <div>{entry.text}</div>}
         </div>
       );
+    }
 
     case "local_shell":
       return <LocalShellCard entry={entry} messages={messages} />;
@@ -982,7 +1242,12 @@ function renderTranscriptBlock(block: TranscriptBlock, opts: RenderBlockOptions)
       const agentDisplay = entry.agentId || fallbackAgentId || "agent";
       const modelDisplay = entry.modelLabel || entry.modelId || fallbackModel;
       return (
-        <div className="turn-assistant">
+        <div
+          className={`turn-assistant${isHighlighted ? " is-quote-highlighted" : ""}`}
+          data-quote-entry-id={entry.id}
+          data-quote-turn={turnIndex}
+          data-quote-agent={agentDisplay}
+        >
           <div className="turn-meta">
             <ProviderGlyph agentId={agentDisplay} size={11.5} branded />
             <span>{agentDisplay}</span>
@@ -1007,11 +1272,35 @@ function renderTranscriptBlock(block: TranscriptBlock, opts: RenderBlockOptions)
               </>
             )}
             {!entry.isStreaming && entry.text?.trim() && (
-              <CopyMessageButton
-                text={entry.text}
-                copyLabel={messages.copyMessage}
-                copiedLabel={messages.copied}
-              />
+              <span className="turn-action-group">
+                {onQuote && (
+                  <button
+                    type="button"
+                    className="turn-quote-btn"
+                    title={messages.quoteMessage}
+                    aria-label={messages.quoteMessage}
+                    onClick={() =>
+                      onQuote(
+                        buildQuoteAttachment({
+                          sessionId,
+                          sourceEntryId: entry.id,
+                          turnIndex,
+                          agentId: agentDisplay,
+                          quotedText: entry.text,
+                          messages,
+                        }),
+                      )
+                    }
+                  >
+                    <Quote size={11.5} />
+                  </button>
+                )}
+                <CopyMessageButton
+                  text={entry.text}
+                  copyLabel={messages.copyMessage}
+                  copiedLabel={messages.copied}
+                />
+              </span>
             )}
           </div>
           <MarkdownView
@@ -1041,11 +1330,13 @@ function VirtualizedTranscriptBlocks({
   scrollElementRef,
   hasHeaderOffset,
   renderOpts,
+  jumpToBlockIndex,
 }: {
   blocks: TranscriptBlock[];
   scrollElementRef: RefObject<HTMLDivElement | null>;
   hasHeaderOffset: boolean;
   renderOpts: RenderBlockOptions;
+  jumpToBlockIndex?: { index: number; nonce: number } | null;
 }) {
   const listRef = useRef<HTMLDivElement | null>(null);
   const [scrollMargin, setScrollMargin] = useState(0);
@@ -1117,6 +1408,12 @@ function VirtualizedTranscriptBlocks({
     return () => ro.disconnect();
   }, [virtualizer]);
 
+  useEffect(() => {
+    if (!jumpToBlockIndex) return;
+    if (jumpToBlockIndex.index < 0 || jumpToBlockIndex.index >= blocks.length) return;
+    virtualizer.scrollToIndex(jumpToBlockIndex.index, { align: "center" });
+  }, [blocks.length, jumpToBlockIndex, virtualizer]);
+
   const offsetOrigin = virtualizer.options.scrollMargin;
 
   return (
@@ -1162,8 +1459,31 @@ function VirtualizedTranscriptBlocks({
  * block keys, live DOM measurement, and session-scoped isolation) once grouped
  * blocks exceed `VIRTUALIZE_BLOCK_THRESHOLD`.
  */
+interface ActiveTextSelectionQuote {
+  text: string;
+  sourceEntryId: string;
+  sourceEntryIds: string[];
+  turnIndex: number;
+  endTurnIndex?: number;
+  agentId?: string;
+  top: number;
+  left: number;
+}
+
+function findQuoteContainer(node: Node | null, root: HTMLElement | null): HTMLElement | null {
+  let cur: Node | null = node;
+  while (cur && cur !== root) {
+    if (cur instanceof HTMLElement && cur.dataset.quoteEntryId) {
+      return cur;
+    }
+    cur = cur.parentNode;
+  }
+  return null;
+}
+
 export function TranscriptEntryList({
   entries,
+  sessionId,
   sessionKey,
   workspacePath,
   sessionSettled = false,
@@ -1174,6 +1494,8 @@ export function TranscriptEntryList({
   onOpenFile,
   imageResolver,
   onOpenLightbox,
+  onQuote,
+  jumpToEntryRequest,
   scrollElementRef,
   hasMoreBefore = false,
   totalEntryCount,
@@ -1181,18 +1503,235 @@ export function TranscriptEntryList({
   onLoadEarlier,
   forceVirtualize = false,
 }: TranscriptEntryListProps) {
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const popoverRef = useRef<HTMLDivElement | null>(null);
+  const commentInputRef = useRef<HTMLInputElement | null>(null);
+  const [selectionQuote, setSelectionQuote] = useState<ActiveTextSelectionQuote | null>(null);
+  const [commentOpen, setCommentOpen] = useState(false);
+  const [commentDraft, setCommentDraft] = useState("");
+  const [highlightedEntryId, setHighlightedEntryId] = useState<string | null>(null);
+  const [jumpToBlockIndex, setJumpToBlockIndex] = useState<{
+    index: number;
+    nonce: number;
+  } | null>(null);
+  const highlightTimerRef = useRef<number | null>(null);
+  const jumpNonceRef = useRef(0);
+
   const blocks = useMemo(() => groupTranscriptBlocks(entries), [entries]);
+  const blockIndexByEntryId = useMemo(() => {
+    const map = new Map<string, number>();
+    blocks.forEach((block, idx) => {
+      if (block.kind === "entry") {
+        map.set(block.entry.id, idx);
+      } else {
+        for (const item of block.items) {
+          if (item.kind === "thought") {
+            map.set(item.entry.id, idx);
+          } else {
+            for (const toolEntry of item.entries) {
+              map.set(toolEntry.id, idx);
+            }
+          }
+        }
+      }
+    });
+    return map;
+  }, [blocks]);
+
+  const handleJumpToEntry = useCallback(
+    (entryId: string) => {
+      if (!entryId) return;
+      if (highlightTimerRef.current !== null) {
+        window.clearTimeout(highlightTimerRef.current);
+      }
+      setHighlightedEntryId(entryId);
+      highlightTimerRef.current = window.setTimeout(() => {
+        setHighlightedEntryId((cur) => (cur === entryId ? null : cur));
+        highlightTimerRef.current = null;
+      }, 2200);
+
+      const blockIdx = blockIndexByEntryId.get(entryId);
+      if (typeof blockIdx === "number") {
+        jumpNonceRef.current += 1;
+        setJumpToBlockIndex({ index: blockIdx, nonce: jumpNonceRef.current });
+      }
+
+      window.requestAnimationFrame(() => {
+        const root = containerRef.current;
+        if (!root) return;
+        const escaped =
+          typeof CSS !== "undefined" && typeof CSS.escape === "function"
+            ? CSS.escape(entryId)
+            : entryId.replaceAll('"', '\\"');
+        const target = root.querySelector<HTMLElement>(`[data-quote-entry-id="${escaped}"]`);
+        if (target && typeof target.scrollIntoView === "function") {
+          target.scrollIntoView({ behavior: "smooth", block: "center" });
+        }
+      });
+    },
+    [blockIndexByEntryId],
+  );
+
+  useEffect(() => {
+    return () => {
+      if (highlightTimerRef.current !== null) {
+        window.clearTimeout(highlightTimerRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!jumpToEntryRequest?.entryId) return;
+    handleJumpToEntry(jumpToEntryRequest.entryId);
+  }, [handleJumpToEntry, jumpToEntryRequest]);
+  const turnByEntryId = useMemo(() => {
+    const map = new Map<string, number>();
+    let turn = 0;
+    for (const entry of entries) {
+      if (entry.type === "user_prompt") {
+        turn += 1;
+      }
+      map.set(entry.id, Math.max(1, turn));
+    }
+    return map;
+  }, [entries]);
+
+  const dismissSelectionPopover = useCallback(() => {
+    setSelectionQuote(null);
+    setCommentOpen(false);
+    setCommentDraft("");
+  }, []);
+
+  const captureCurrentSelection = useCallback(() => {
+    if (!onQuote || !containerRef.current) return;
+    const sel = window.getSelection();
+    if (!sel || sel.isCollapsed || sel.rangeCount === 0) {
+      if (!commentOpen) dismissSelectionPopover();
+      return;
+    }
+    const text = sel.toString().trim();
+    if (!text) {
+      if (!commentOpen) dismissSelectionPopover();
+      return;
+    }
+    const range = sel.getRangeAt(0);
+    const root = containerRef.current;
+    if (!root.contains(range.commonAncestorContainer)) {
+      if (!commentOpen) dismissSelectionPopover();
+      return;
+    }
+
+    const startEl = findQuoteContainer(range.startContainer, root);
+    const endEl = findQuoteContainer(range.endContainer, root);
+    const matchedNodes: HTMLElement[] = [];
+    if (startEl && endEl && startEl === endEl) {
+      matchedNodes.push(startEl);
+    } else {
+      const candidates = root.querySelectorAll<HTMLElement>("[data-quote-entry-id]");
+      for (const el of candidates) {
+        if (typeof range.intersectsNode === "function" && range.intersectsNode(el)) {
+          matchedNodes.push(el);
+        }
+      }
+      if (matchedNodes.length === 0) {
+        if (startEl) matchedNodes.push(startEl);
+        if (endEl && endEl !== startEl) matchedNodes.push(endEl);
+      }
+    }
+    if (matchedNodes.length === 0) return;
+
+    const entryIds = matchedNodes
+      .map((el) => el.dataset.quoteEntryId || "")
+      .filter(Boolean);
+    if (entryIds.length === 0) return;
+    const turns = matchedNodes
+      .map((el) => Number.parseInt(el.dataset.quoteTurn || "1", 10))
+      .filter((n) => Number.isFinite(n) && n > 0);
+    const startTurn = turns.length > 0 ? Math.min(...turns) : 1;
+    const maxTurn = turns.length > 0 ? Math.max(...turns) : startTurn;
+    const firstAgent = matchedNodes[0].dataset.quoteAgent || undefined;
+
+    const rect = range.getBoundingClientRect();
+    const viewportW = typeof window !== "undefined" ? window.innerWidth : 1200;
+    const top = Math.max(12, rect.top - 42);
+    const left = Math.max(16, Math.min(viewportW - 260, rect.left + rect.width / 2));
+
+    setSelectionQuote({
+      text,
+      sourceEntryId: entryIds[0],
+      sourceEntryIds: entryIds,
+      turnIndex: startTurn,
+      endTurnIndex: maxTurn > startTurn ? maxTurn : undefined,
+      agentId: entryIds.length === 1 ? firstAgent : undefined,
+      top,
+      left,
+    });
+    setCommentOpen(false);
+    setCommentDraft("");
+  }, [commentOpen, dismissSelectionPopover, onQuote]);
+
+  useEffect(() => {
+    if (!selectionQuote) return;
+    function onDocPointerDown(e: MouseEvent) {
+      if (popoverRef.current?.contains(e.target as Node)) return;
+      dismissSelectionPopover();
+    }
+    function onDocKeyDown(e: KeyboardEvent) {
+      if (e.key === "Escape") {
+        dismissSelectionPopover();
+      }
+    }
+    document.addEventListener("mousedown", onDocPointerDown);
+    document.addEventListener("keydown", onDocKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onDocPointerDown);
+      document.removeEventListener("keydown", onDocKeyDown);
+    };
+  }, [dismissSelectionPopover, selectionQuote]);
+
+  useEffect(() => {
+    if (commentOpen) {
+      commentInputRef.current?.focus();
+    }
+  }, [commentOpen]);
+
+  const commitSelectionQuote = useCallback(
+    (comment?: string) => {
+      if (!selectionQuote || !onQuote) return;
+      onQuote(
+        buildQuoteAttachment({
+          sessionId,
+          sourceEntryId: selectionQuote.sourceEntryId,
+          sourceEntryIds: selectionQuote.sourceEntryIds,
+          turnIndex: selectionQuote.turnIndex,
+          endTurnIndex: selectionQuote.endTurnIndex,
+          agentId: selectionQuote.agentId,
+          quotedText: selectionQuote.text,
+          comment,
+          messages,
+        }),
+      );
+      window.getSelection()?.removeAllRanges();
+      dismissSelectionPopover();
+    },
+    [dismissSelectionPopover, messages, onQuote, selectionQuote, sessionId],
+  );
 
   const renderOpts: RenderBlockOptions = {
+    sessionId,
     workspacePath,
     sessionSettled,
     fallbackAgentId,
     fallbackModel,
     trackLabel,
     messages,
+    turnByEntryId,
+    highlightedEntryId,
+    onJumpToEntry: handleJumpToEntry,
     onOpenFile,
     imageResolver,
     onOpenLightbox,
+    onQuote,
   };
 
   const remainingOlder =
@@ -1207,7 +1746,12 @@ export function TranscriptEntryList({
     (forceVirtualize || (!isJsdom && blocks.length > VIRTUALIZE_BLOCK_THRESHOLD));
 
   return (
-    <>
+    <div
+      ref={containerRef}
+      className="transcript-entry-list-root"
+      onMouseUp={onQuote ? captureCurrentSelection : undefined}
+      onKeyUp={onQuote ? captureCurrentSelection : undefined}
+    >
       {hasMoreBefore && onLoadEarlier && (
         <div className="flex justify-center pb-1">
           <button
@@ -1239,12 +1783,75 @@ export function TranscriptEntryList({
           scrollElementRef={scrollElementRef}
           hasHeaderOffset={Boolean(hasMoreBefore && onLoadEarlier)}
           renderOpts={renderOpts}
+          jumpToBlockIndex={jumpToBlockIndex}
         />
       ) : (
         blocks.map((block) => (
           <div key={block.key}>{renderTranscriptBlock(block, renderOpts)}</div>
         ))
       )}
-    </>
+
+      {selectionQuote && onQuote && (
+        <div
+          ref={popoverRef}
+          className="transcript-quote-popover"
+          role="toolbar"
+          aria-label={messages.quoteMessage}
+          style={{ top: selectionQuote.top, left: selectionQuote.left }}
+          onMouseDown={(e) => {
+            if (!(e.target instanceof HTMLInputElement)) {
+              e.preventDefault();
+            }
+          }}
+        >
+          {!commentOpen ? (
+            <>
+              <button
+                type="button"
+                className="transcript-quote-popover-btn"
+                onClick={() => commitSelectionQuote()}
+              >
+                <Quote size={12} />
+                <span>{messages.quoteMessage}</span>
+              </button>
+              <button
+                type="button"
+                className="transcript-quote-popover-btn"
+                onClick={() => setCommentOpen(true)}
+              >
+                <MessageSquarePlus size={12} />
+                <span>{messages.quoteComment}</span>
+              </button>
+            </>
+          ) : (
+            <form
+              className="transcript-quote-comment-form"
+              onSubmit={(e) => {
+                e.preventDefault();
+                commitSelectionQuote(commentDraft);
+              }}
+            >
+              <input
+                ref={commentInputRef}
+                type="text"
+                className="transcript-quote-comment-input"
+                value={commentDraft}
+                placeholder={messages.quoteCommentPlaceholder}
+                onChange={(e) => setCommentDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Escape") {
+                    e.stopPropagation();
+                    dismissSelectionPopover();
+                  }
+                }}
+              />
+              <button type="submit" className="transcript-quote-popover-btn is-primary">
+                {messages.quoteAddAction}
+              </button>
+            </form>
+          )}
+        </div>
+      )}
+    </div>
   );
 }

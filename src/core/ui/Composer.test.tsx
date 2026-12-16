@@ -581,4 +581,95 @@ describe("Composer ! / @ / / capabilities", () => {
     fireEvent.click(screen.getByRole("button", { name: "Remove slow.zip" }));
     expect(onAbortFileTransfer).toHaveBeenCalledTimes(1);
   });
+
+  it("renders 1:1 bound quote-comment cards with inline editing, jump-to-source, and Focus Modal parity", async () => {
+    const onSubmit = vi.fn<(payload?: ComposerSubmitPayload) => void>();
+    const onConsume = vi.fn();
+    const onJumpToQuote = vi.fn();
+    const quotes = [
+      {
+        id: "q-1",
+        kind: "quote" as const,
+        displayName: "Turn 1: First excerpt",
+        sourceSessionId: "sess-1",
+        sourceEntryId: "a-1",
+        turnIndex: 1,
+        quotedText: "First excerpt",
+        comment: "Check A",
+      },
+      {
+        id: "q-2",
+        kind: "quote" as const,
+        displayName: "Turn 2: Second excerpt",
+        sourceSessionId: "sess-1",
+        sourceEntryId: "a-2",
+        turnIndex: 2,
+        quotedText: "Second excerpt",
+      },
+    ];
+
+    const { container } = render(
+      <ControlledComposer
+        onSubmit={onSubmit}
+        onStop={vi.fn()}
+        busy={false}
+        providerId="gemini"
+        model="gemini-4-hydrogen"
+        modePreference="auto"
+        enableGoogleSearch={false}
+        onSelectProvider={vi.fn()}
+        onSelectModel={vi.fn()}
+        onSelectMode={vi.fn()}
+        onToggleGoogleSearch={vi.fn()}
+        incomingAttachments={quotes}
+        onConsumeIncomingAttachments={onConsume}
+        onJumpToQuote={onJumpToQuote}
+        messages={MESSAGES.en}
+        locale="en"
+      />,
+    );
+
+    await waitFor(() => {
+      expect(onConsume).toHaveBeenCalledTimes(1);
+      expect(screen.getByText("Turn 1: First excerpt")).toBeInTheDocument();
+      expect(screen.getByText("Turn 2: Second excerpt")).toBeInTheDocument();
+    });
+
+    // Clicking the quote excerpt jumps to its source entry.
+    fireEvent.click(screen.getByRole("button", { name: "Turn 1: First excerpt" }));
+    expect(onJumpToQuote).toHaveBeenCalledWith(expect.objectContaining({ id: "q-1", sourceEntryId: "a-1" }));
+
+    // Edit bound comment inline on quote #2 right inside ComposerQuoteCommentList.
+    const commentInput1 = screen.getByLabelText("Comment: Turn 1: First excerpt") as HTMLInputElement;
+    const commentInput2 = screen.getByLabelText("Comment: Turn 2: Second excerpt") as HTMLInputElement;
+    expect(commentInput1.value).toBe("Check A");
+    expect(commentInput2.value).toBe("");
+    fireEvent.change(commentInput2, { target: { value: "  Check B  " } });
+
+    // Open Focus Modal and verify bound quote comments are editable there too.
+    fireEvent.click(screen.getByRole("button", { name: MESSAGES.en.focusModeOpen }));
+    const modalCommentInputs = await screen.findAllByLabelText("Comment: Turn 1: First excerpt");
+    expect(modalCommentInputs.length).toBeGreaterThanOrEqual(2);
+    fireEvent.change(modalCommentInputs[modalCommentInputs.length - 1], {
+      target: { value: "Check A updated" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: MESSAGES.en.focusModeClose }));
+
+    const textarea = container.querySelector("textarea")!;
+    fireEvent.keyDown(textarea, { key: "Enter" });
+
+    expect(onSubmit).toHaveBeenCalledTimes(1);
+    const submitted = onSubmit.mock.calls[0][0]!;
+    expect(submitted.attachments).toHaveLength(2);
+    expect(submitted.attachments[0]).toMatchObject({
+      kind: "quote",
+      quotedText: "First excerpt",
+      comment: "Check A updated",
+    });
+    expect(submitted.attachments[1]).toMatchObject({
+      kind: "quote",
+      quotedText: "Second excerpt",
+      comment: "Check B",
+    });
+  });
 });

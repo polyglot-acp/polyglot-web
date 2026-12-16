@@ -974,8 +974,15 @@ body.col-resizing .panel-resizer:active::after {
   color: var(--text-muted);
 }
 
-.turn-copy-btn {
+.turn-action-group {
   margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.turn-copy-btn,
+.turn-quote-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -987,15 +994,319 @@ body.col-resizing .panel-resizer:active::after {
   transition: opacity var(--dur-fast) var(--ease-out), background var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
 }
 
+.turn-user .turn-quote-btn {
+  margin-left: auto;
+}
+
 .turn-assistant:hover .turn-copy-btn,
+.turn-assistant:hover .turn-quote-btn,
+.turn-user:hover .turn-quote-btn,
 .turn-copy-btn:focus-visible,
+.turn-quote-btn:focus-visible,
 .turn-copy-btn.copied {
   opacity: 1;
 }
 
-.turn-copy-btn:hover {
+.turn-copy-btn:hover,
+.turn-quote-btn:hover {
   background: var(--bg-hover);
   color: var(--text-primary);
+}
+
+.transcript-entry-list-root {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.transcript-quote-popover {
+  position: fixed;
+  z-index: 60;
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 6px;
+  border-radius: 9px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
+}
+
+.transcript-quote-popover-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 6px;
+  font-size: 11.5px;
+  color: var(--text-primary);
+  background: transparent;
+  transition: background var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
+}
+
+.transcript-quote-popover-btn:hover {
+  background: var(--bg-hover);
+}
+
+.transcript-quote-popover-btn.is-primary {
+  background: var(--accent-primary);
+  color: #fff;
+}
+
+.transcript-quote-comment-form {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.transcript-quote-comment-input {
+  width: 200px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font-size: 12px;
+  outline: none;
+}
+
+.transcript-quote-comment-input:focus {
+  border-color: var(--accent-primary);
+}
+
+.prompt-quote-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.prompt-quote-chip-comment,
+.composer-attachment-comment-badge {
+  max-width: 140px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 0 5px;
+  border-radius: 4px;
+  font-size: 10.5px;
+  background: var(--bg-hover);
+  color: var(--text-secondary);
+}
+
+/* Composer 1:1 bound quote-comment cards */
+.composer-quote-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 220px;
+  overflow-y: auto;
+  margin-bottom: 8px;
+}
+
+.composer-quote-card {
+  display: flex;
+  align-items: stretch;
+  border-radius: 8px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  overflow: hidden;
+}
+
+.composer-quote-card-rail {
+  width: 3px;
+  flex-shrink: 0;
+  background: var(--accent-secondary, var(--accent-primary));
+  opacity: 0.78;
+}
+
+.composer-quote-card-body {
+  flex: 1;
+  min-width: 0;
+  padding: 6px 8px 6px 9px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.composer-quote-card-header {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.composer-quote-card-icon {
+  flex-shrink: 0;
+  color: var(--accent-secondary, var(--accent-primary));
+}
+
+.composer-quote-card-excerpt {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: left;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  background: transparent;
+  padding: 0;
+}
+
+.composer-quote-card-excerpt.clickable {
+  cursor: pointer;
+}
+
+.composer-quote-card-excerpt.clickable:hover {
+  color: var(--text-primary);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.composer-quote-card-remove {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 4px;
+  color: var(--text-muted);
+  transition: background var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
+}
+
+.composer-quote-card-remove:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.composer-quote-card-input {
+  width: 100%;
+  border: none;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 12.5px;
+  line-height: 1.4;
+  padding: 2px 0;
+  outline: none;
+}
+
+.composer-quote-card-input::placeholder {
+  color: var(--text-muted);
+  opacity: 0.78;
+}
+
+/* Sent user bubble rich quote cards */
+.prompt-quote-card-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+.prompt-quote-card {
+  display: flex;
+  align-items: stretch;
+  width: 100%;
+  text-align: left;
+  border-radius: 7px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  overflow: hidden;
+  padding: 0;
+  transition: border-color var(--dur-fast) var(--ease-out), background var(--dur-fast) var(--ease-out);
+}
+
+.prompt-quote-card.is-clickable {
+  cursor: pointer;
+}
+
+.prompt-quote-card.is-clickable:hover {
+  border-color: var(--accent-secondary, var(--accent-primary));
+  background: var(--bg-hover);
+}
+
+.prompt-quote-card-rail {
+  width: 3px;
+  flex-shrink: 0;
+  background: var(--accent-secondary, var(--accent-primary));
+  opacity: 0.78;
+}
+
+.prompt-quote-card-content {
+  flex: 1;
+  min-width: 0;
+  padding: 6px 9px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.prompt-quote-card-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 5px;
+  min-width: 0;
+}
+
+.prompt-quote-card-icon {
+  flex-shrink: 0;
+  margin-top: 2px;
+  color: var(--accent-secondary, var(--accent-primary));
+}
+
+.prompt-quote-card-turn {
+  flex-shrink: 0;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  line-height: 1.5;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: var(--bg-hover);
+  color: var(--text-secondary);
+}
+
+.prompt-quote-card-excerpt {
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--text-secondary);
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.prompt-quote-card-comment {
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--text-primary);
+  padding-top: 3px;
+  border-top: 1px dashed var(--border-subtle);
+}
+
+/* Source entry highlight pulse when jumping from a quote card */
+@keyframes quote-source-flash {
+  0% {
+    box-shadow: 0 0 0 2px var(--accent-secondary, var(--accent-primary));
+    background-color: color-mix(in srgb, var(--accent-primary) 12%, transparent);
+  }
+  100% {
+    box-shadow: 0 0 0 0 transparent;
+  }
+}
+
+.turn-user.is-quote-highlighted,
+.turn-assistant.is-quote-highlighted,
+.trace-thought.is-quote-highlighted,
+.tool-row.is-quote-highlighted {
+  border-radius: 10px;
+  animation: quote-source-flash 2.2s ease-out;
 }
 
 .track-divider {

@@ -218,6 +218,37 @@ export function App() {
 
   // Composer state
   const [composerText, setComposerText] = useState("");
+  const [pendingComposerAttachments, setPendingComposerAttachments] = useState<
+    import("./core/api/types").ComposerAttachment[]
+  >([]);
+  const [jumpToEntryRequest, setJumpToEntryRequest] = useState<{
+    entryId: string;
+    nonce: number;
+  } | null>(null);
+  const jumpEntryNonceRef = useRef(0);
+  const handleQuoteAttachment = useCallback(
+    (attachment: import("./core/api/types").ComposerAttachment) => {
+      setPendingComposerAttachments((prev) => [...prev, attachment]);
+      if (attachment.kind !== "quote" || Boolean(attachment.comment?.trim())) {
+        window.setTimeout(() => composerRef.current?.focus(), 0);
+      }
+    },
+    [],
+  );
+  const handleJumpToQuote = useCallback(
+    (attachment: import("./core/api/types").ComposerAttachment) => {
+      if (!attachment.sourceEntryId) return;
+      jumpEntryNonceRef.current += 1;
+      setJumpToEntryRequest({
+        entryId: attachment.sourceEntryId,
+        nonce: jumpEntryNonceRef.current,
+      });
+    },
+    [],
+  );
+  const consumePendingComposerAttachments = useCallback(() => {
+    setPendingComposerAttachments([]);
+  }, []);
   const [providerId, setProviderId] = useState("gemini");
   const [model, setModel] = useState("gemini-4-hydrogen");
   const [modePreference, setModePreference] = useState<ModePreference>("auto");
@@ -593,7 +624,12 @@ export function App() {
     const prefixParts: string[] = [];
     if (workflowModeName) prefixParts.push(`/${workflowModeName}`);
     for (const att of attachments) {
-      if (att.kind === "session") {
+      if (att.kind === "quote" && att.quotedText?.trim()) {
+        const quoteBlock = `<polyglot_quote>\n${att.quotedText.trim()}\n</polyglot_quote>`;
+        prefixParts.push(
+          att.comment?.trim() ? `${quoteBlock}\nComment: ${att.comment.trim()}` : quoteBlock,
+        );
+      } else if (att.kind === "session") {
         prefixParts.push(`[Referenced Session: ${att.displayName}]`);
       } else if (att.path || att.relativePath) {
         prefixParts.push(`@${att.path || att.relativePath}`);
@@ -1050,6 +1086,8 @@ export function App() {
                       onOpenLightbox={(src, alt, resolvedPath) =>
                         setLightboxImage({ src, alt, resolvedPath })
                       }
+                      onQuote={handleQuoteAttachment}
+                      jumpToEntryRequest={jumpToEntryRequest}
                       scrollElementRef={transcriptScrollRef}
                       onRetrySubscribe={c2c.retrySubscribeActiveSession}
                       onLoadEarlier={() => void c2c.loadOlderRemoteEntries()}
@@ -1093,6 +1131,9 @@ export function App() {
                     onSelectMode={setModePreference}
                     onToggleGoogleSearch={() => setEnableGoogleSearch((v) => !v)}
                     availableSessions={availableMentionSessions}
+                    incomingAttachments={pendingComposerAttachments}
+                    onConsumeIncomingAttachments={consumePendingComposerAttachments}
+                    onJumpToQuote={handleJumpToQuote}
                     onUniversalCommand={handleUniversalCommand}
                     locale={locale}
                     remoteContext={{
@@ -1154,6 +1195,8 @@ export function App() {
                       onOpenLightbox={(src, alt, resolvedPath) =>
                         setLightboxImage({ src, alt, resolvedPath })
                       }
+                      onQuote={handleQuoteAttachment}
+                      jumpToEntryRequest={jumpToEntryRequest}
                     />
                     <div ref={transcriptEndRef} />
                   </div>
@@ -1194,6 +1237,9 @@ export function App() {
                     onSelectMode={setModePreference}
                     onToggleGoogleSearch={() => setEnableGoogleSearch((v) => !v)}
                     availableSessions={availableMentionSessions}
+                    incomingAttachments={pendingComposerAttachments}
+                    onConsumeIncomingAttachments={consumePendingComposerAttachments}
+                    onJumpToQuote={handleJumpToQuote}
                     onUniversalCommand={handleUniversalCommand}
                     locale={locale}
                     lockSessionConfig

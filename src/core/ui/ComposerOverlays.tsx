@@ -89,6 +89,115 @@ function formatShortSize(bytes?: number): string | null {
 }
 
 /**
+ * Inline 1:1 bound quote-comment editor list rendered above the composer input,
+ * matching Desktop's `ComposerQuoteCommentList`. Each quoted excerpt owns a
+ * dedicated inline comment input and supports click-to-jump back to its source
+ * transcript entry.
+ */
+export function ComposerQuoteCommentList({
+  quotes,
+  messages,
+  onCommentChanged,
+  onRemove,
+  onJumpToQuote,
+  onSubmit,
+  autoFocusQuoteId,
+}: {
+  quotes: ComposerAttachment[];
+  messages: Messages;
+  onCommentChanged: (quoteId: string, comment: string) => void;
+  onRemove: (quoteId: string) => void;
+  onJumpToQuote?: (quote: ComposerAttachment) => void;
+  onSubmit?: () => void;
+  autoFocusQuoteId?: string | null;
+}) {
+  const inputRefs = useRef<Map<string, HTMLInputElement>>(new Map());
+  const lastFocusedIdRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (!autoFocusQuoteId || autoFocusQuoteId === lastFocusedIdRef.current) {
+      return;
+    }
+    const target = inputRefs.current.get(autoFocusQuoteId);
+    if (!target) return;
+    lastFocusedIdRef.current = autoFocusQuoteId;
+    window.requestAnimationFrame(() => {
+      target.focus();
+    });
+  }, [autoFocusQuoteId, quotes]);
+
+  if (quotes.length === 0) return null;
+
+  return (
+    <div className="composer-quote-list" role="list" aria-label={messages.quoteMessage}>
+      {quotes.map((att) => {
+        const fullExcerpt = att.quotedText?.trim() || att.displayName;
+        const canJump = Boolean(onJumpToQuote && att.sourceEntryId);
+        return (
+          <div
+            key={att.id}
+            role="listitem"
+            className="composer-quote-card"
+            data-quote-card-id={att.id}
+          >
+            <div className="composer-quote-card-rail" aria-hidden="true" />
+            <div className="composer-quote-card-body">
+              <div className="composer-quote-card-header">
+                <Quote size={12.5} className="composer-quote-card-icon" />
+                {canJump ? (
+                  <button
+                    type="button"
+                    className="composer-quote-card-excerpt clickable"
+                    title={`${fullExcerpt}\n(${messages.quoteJumpToSource})`}
+                    onClick={() => onJumpToQuote?.(att)}
+                  >
+                    {att.displayName}
+                  </button>
+                ) : (
+                  <span className="composer-quote-card-excerpt" title={fullExcerpt}>
+                    {att.displayName}
+                  </span>
+                )}
+                <button
+                  type="button"
+                  className="composer-quote-card-remove"
+                  aria-label={`Remove ${att.displayName}`}
+                  onClick={() => onRemove(att.id)}
+                >
+                  <X size={11.5} />
+                </button>
+              </div>
+              <input
+                ref={(el) => {
+                  if (el) {
+                    inputRefs.current.set(att.id, el);
+                  } else {
+                    inputRefs.current.delete(att.id);
+                  }
+                }}
+                type="text"
+                className="composer-quote-card-input"
+                value={att.comment ?? ""}
+                placeholder={messages.quoteCardCommentPlaceholder}
+                aria-label={`${messages.quoteComment}: ${att.displayName}`}
+                onChange={(e) => onCommentChanged(att.id, e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                  if (e.key === "Enter" && !e.shiftKey && onSubmit) {
+                    e.preventDefault();
+                    onSubmit();
+                  }
+                }}
+              />
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+/**
  * Uniform 28px single-line attachment strip matching Desktop's
  * `ComposerAttachmentStrip` with automatic `+N more` overflow collapse.
  */
@@ -140,7 +249,11 @@ export function ComposerAttachmentStrip({
             Boolean(onClickAttachment && (att.path || att.relativePath));
           const titleText = isError
             ? att.uploadError || messages.uploadFailedShort
-            : att.path || att.relativePath || att.displayName;
+            : att.kind === "quote"
+              ? [att.quotedText || att.displayName, att.comment ? `Comment: ${att.comment}` : ""]
+                  .filter(Boolean)
+                  .join("\n")
+              : att.path || att.relativePath || att.displayName;
           return (
             <div
               key={att.id}
@@ -152,6 +265,11 @@ export function ComposerAttachmentStrip({
             >
               <AttachmentKindIcon attachment={att} />
               <span className="composer-attachment-name">{att.displayName}</span>
+              {att.kind === "quote" && att.comment?.trim() && (
+                <span className="composer-attachment-comment-badge">
+                  {att.comment.trim()}
+                </span>
+              )}
               {att.kind === "session" && att.sourceNodeId && (
                 <span className="composer-attachment-remote-badge">
                   {att.sourceNodeName || att.sourceNodeId}
