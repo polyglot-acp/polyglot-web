@@ -46,6 +46,7 @@ import {
   extractHeaderConfigSummary,
   hasDeltaSeqGap,
   hydrateNodesWithAgentCache,
+  isPlaceholderTitle,
   isPreviewableImageFile,
   mergeNodeInventoryIntoSessionState,
   mergeNodePresence,
@@ -2285,10 +2286,9 @@ export function useC2CRemote({
           modelId: input.modelId,
           thoughtLevel: input.thoughtLevel,
           modeId: input.modeId,
-          title,
           select: false,
         });
-        const header: RemoteSessionHeader = created.session ?? {
+        const baseHeader: RemoteSessionHeader = created.session ?? {
           id: created.sessionId,
           nodeId: input.nodeId,
           title: title || created.sessionId,
@@ -2297,6 +2297,10 @@ export function useC2CRemote({
           agentId: input.agentId,
           status: "idle",
         };
+        const header: RemoteSessionHeader =
+          title && isPlaceholderTitle(baseHeader.title, created.sessionId)
+            ? { ...baseHeader, title }
+            : baseHeader;
         setNodes((prev) => upsertNodeSessionHeader(prev, input.nodeId, header));
         selectRemoteSession(input.nodeId, created.sessionId);
         recordPendingSentImages(input.nodeId, created.sessionId, input.attachments);

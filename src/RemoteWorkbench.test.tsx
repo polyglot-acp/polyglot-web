@@ -638,9 +638,10 @@ describe("C2C Desktop WebSocket Remote Workbench", () => {
       projectId: "proj_alpha",
       workspacePath: "/workspace/polyglot-web",
       agentId: "codex",
-      title: "Audit WS auth",
       select: false,
     });
+    // Hero prompt launch omits `title` on session.create so host/agent auto-title is not locked as customTitle.
+    expect(createFrame?.payload?.title).toBeUndefined();
 
     // Node replies with correlated ack returning the newly created session
     act(() => {

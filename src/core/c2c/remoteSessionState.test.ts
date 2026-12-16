@@ -10,6 +10,7 @@ import {
   createInitialRemoteSessionState,
   hasDeltaSeqGap,
   hydrateNodesWithAgentCache,
+  isPlaceholderTitle,
   mergeNodeInventoryIntoSessionState,
   projectAgentConfigOptions,
   resolveRemoteConfigSlots,
@@ -401,5 +402,67 @@ describe("remoteSessionState capability caching and pagination preservation", ()
     });
     expect(updated.steerPhase).toBe("cancelling");
     expect(updated.backgroundTasks[0]?.status).toBe("completed");
+  });
+
+  it("treats Desktop 'Untitled session' as placeholder, derives fallback title on first prompt, and prevents stale inventory overwrite", () => {
+    expect(isPlaceholderTitle("Untitled session", "sess-t1")).toBe(true);
+    expect(isPlaceholderTitle("Untitled", "sess-t1")).toBe(true);
+    expect(isPlaceholderTitle("New Desktop Session", "sess-t1")).toBe(true);
+    expect(isPlaceholderTitle("新建会话", "sess-t1")).toBe(true);
+
+    const initial = createInitialRemoteSessionState("node-1", "sess-t1", {
+      id: "sess-t1",
+      nodeId: "node-1",
+      title: "Untitled session",
+      status: "idle",
+    });
+
+    const afterPrompt = applySessionDelta(initial, {
+      sessionId: "sess-t1",
+      seq: 1,
+      ops: [
+        {
+          op: "entry_append",
+          entry: {
+            type: "user_prompt",
+            id: "u-1",
+            text: "Fix remote session title sync",
+          },
+        },
+      ],
+    });
+    expect(afterPrompt.header.title).toBe("Fix remote session title sync");
+
+    // Stale inventory with "Untitled session" must not clobber the derived title.
+    const afterStaleInventory = mergeNodeInventoryIntoSessionState(afterPrompt, {
+      id: "sess-t1",
+      nodeId: "node-1",
+      title: "Untitled session",
+      status: "running",
+    });
+    expect(afterStaleInventory.header.title).toBe("Fix remote session title sync");
+
+    // Sidebar node inventory merge also preserves optimistic/derived title against stale placeholder.
+    const nodesWithTitle: HubNodeInfo[] = [
+      {
+        nodeId: "node-1",
+        name: "Desktop",
+        online: true,
+        sessions: [{ id: "sess-t1", nodeId: "node-1", title: "Fix remote session title sync" }],
+      },
+    ];
+    const mergedNodes = applyNodeInventory(nodesWithTitle, {
+      nodeId: "node-1",
+      sessions: [{ id: "sess-t1", nodeId: "node-1", title: "Untitled session" }],
+    });
+    expect(mergedNodes[0].sessions?.[0].title).toBe("Fix remote session title sync");
+
+    // Subsequent Agent title_update upgrades the title cleanly.
+    const afterAutoTitle = applySessionDelta(afterStaleInventory, {
+      sessionId: "sess-t1",
+      seq: 2,
+      ops: [{ op: "title_update", title: "Remote Title Sync Fix" }],
+    });
+    expect(afterAutoTitle.header.title).toBe("Remote Title Sync Fix");
   });
 });
