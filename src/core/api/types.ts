@@ -244,6 +244,8 @@ export interface SideBranchRecord {
   worktreePath?: string | null;
   summaryEntryId?: string | null;
   detachedAtEpoch?: number | null;
+  pinned?: boolean;
+  tags?: string[];
   createdAt: string;
   updatedAt?: string | null;
 }
