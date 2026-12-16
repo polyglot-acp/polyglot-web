@@ -140,7 +140,11 @@ export function ComposerAttachmentStrip({
             Boolean(onClickAttachment && (att.path || att.relativePath));
           const titleText = isError
             ? att.uploadError || messages.uploadFailedShort
-            : att.path || att.relativePath || att.displayName;
+            : att.kind === "quote"
+              ? [att.quotedText || att.displayName, att.comment ? `Comment: ${att.comment}` : ""]
+                  .filter(Boolean)
+                  .join("\n")
+              : att.path || att.relativePath || att.displayName;
           return (
             <div
               key={att.id}
@@ -152,6 +156,11 @@ export function ComposerAttachmentStrip({
             >
               <AttachmentKindIcon attachment={att} />
               <span className="composer-attachment-name">{att.displayName}</span>
+              {att.kind === "quote" && att.comment?.trim() && (
+                <span className="composer-attachment-comment-badge">
+                  {att.comment.trim()}
+                </span>
+              )}
               {att.kind === "session" && att.sourceNodeId && (
                 <span className="composer-attachment-remote-badge">
                   {att.sourceNodeName || att.sourceNodeId}

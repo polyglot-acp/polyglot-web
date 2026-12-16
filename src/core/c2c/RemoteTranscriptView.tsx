@@ -6,6 +6,7 @@ import { FileSearch, GitBranch, RefreshCw, Satellite, ShieldAlert } from "lucide
 import type { HubSocketStatus } from "../api/hubSocket";
 import type {
   ApprovalOutcome,
+  ComposerAttachment,
   HubNodeInfo,
   RemoteApprovalRequest,
   RemoteSessionState,
@@ -27,6 +28,7 @@ export interface RemoteTranscriptViewProps {
   onOpenFile?: (path: string, line?: number) => void;
   imageResolver?: RemoteImageResolver;
   onOpenLightbox?: (src: string, alt: string, resolvedPath?: string) => void;
+  onQuote?: (attachment: ComposerAttachment) => void;
   scrollElementRef?: RefObject<HTMLDivElement | null>;
   onRetrySubscribe?: () => void;
   onLoadEarlier?: () => void;
@@ -254,6 +256,7 @@ export function RemoteTranscriptView({
   onOpenFile,
   imageResolver,
   onOpenLightbox,
+  onQuote,
   scrollElementRef,
   onRetrySubscribe,
   onLoadEarlier,
@@ -404,6 +407,7 @@ export function RemoteTranscriptView({
         </div>
       ) : (
         <TranscriptEntryList
+          sessionId={session.sessionId}
           sessionKey={`${session.nodeId}:${session.sessionId}`}
           workspacePath={header.workspacePath}
           sessionSettled={status === "idle" || status === "error"}
@@ -415,6 +419,7 @@ export function RemoteTranscriptView({
           onOpenFile={onOpenFile}
           imageResolver={imageResolver}
           onOpenLightbox={onOpenLightbox}
+          onQuote={onQuote}
           scrollElementRef={scrollElementRef}
           hasMoreBefore={session.hasMoreBefore}
           totalEntryCount={session.totalEntryCount}

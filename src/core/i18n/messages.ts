@@ -135,6 +135,11 @@ export interface Messages {
   copyPath: string;
   pathCopied: string;
   copyMessage: string;
+  quoteMessage: string;
+  quoteComment: string;
+  quoteCommentPlaceholder: string;
+  quoteAddAction: string;
+  quoteTurnLabel: (start: number, end?: number) => string;
   download: string;
   zoomActual: string;
   zoomFit: string;
@@ -316,6 +321,12 @@ export const MESSAGES: Record<Locale, Messages> = {
     copyPath: "复制路径",
     pathCopied: "已复制路径",
     copyMessage: "复制回复",
+    quoteMessage: "引用",
+    quoteComment: "批注",
+    quoteCommentPlaceholder: "输入批注，回车添加到输入框…",
+    quoteAddAction: "添加",
+    quoteTurnLabel: (start, end) =>
+      end && end > start ? `第 ${start}–${end} 轮` : `第 ${start} 轮`,
     download: "下载原图",
     zoomActual: "1:1 原尺寸",
     zoomFit: "适应窗口",
@@ -495,6 +506,12 @@ export const MESSAGES: Record<Locale, Messages> = {
     copyPath: "Copy path",
     pathCopied: "Path copied",
     copyMessage: "Copy message",
+    quoteMessage: "Quote",
+    quoteComment: "Comment",
+    quoteCommentPlaceholder: "Add comment, press Enter…",
+    quoteAddAction: "Add",
+    quoteTurnLabel: (start, end) =>
+      end && end > start ? `Turns ${start}–${end}` : `Turn ${start}`,
     download: "Download image",
     zoomActual: "Actual size (1:1)",
     zoomFit: "Fit to view",

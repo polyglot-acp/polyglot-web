@@ -1,7 +1,11 @@
 import type { RefObject } from "react";
 import { ArrowUpRight, Globe } from "lucide-react";
 
-import type { CloudSessionRecord, SessionTelemetry } from "../../core/api/types";
+import type {
+  CloudSessionRecord,
+  ComposerAttachment,
+  SessionTelemetry,
+} from "../../core/api/types";
 import type { Messages } from "../../core/i18n/messages";
 import { MarkdownView } from "../../core/ui/MarkdownView";
 import { TranscriptEntryList } from "../../core/ui/TranscriptEntryList";
@@ -17,6 +21,7 @@ export interface CloudTranscriptViewProps {
   loadingOlderEntries?: boolean;
   onLoadEarlier?: () => void;
   onOpenLightbox?: (src: string, alt: string, resolvedPath?: string) => void;
+  onQuote?: (attachment: ComposerAttachment) => void;
 }
 
 export function CloudTranscriptView({
@@ -30,10 +35,12 @@ export function CloudTranscriptView({
   loadingOlderEntries = false,
   onLoadEarlier,
   onOpenLightbox,
+  onQuote,
 }: CloudTranscriptViewProps) {
   return (
     <>
       <TranscriptEntryList
+        sessionId={session.id}
         sessionKey={session.id}
         entries={session.entries}
         fallbackAgentId={session.providerId}
@@ -46,6 +53,7 @@ export function CloudTranscriptView({
         loadingMoreBefore={loadingOlderEntries}
         onLoadEarlier={onLoadEarlier}
         onOpenLightbox={onOpenLightbox}
+        onQuote={onQuote}
       />
 
       {streaming && (

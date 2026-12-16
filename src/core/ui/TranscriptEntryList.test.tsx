@@ -575,4 +575,89 @@ describe("TranscriptEntryList virtualizer layout & overlap regression", () => {
       expect(historyBtn.querySelector("img")).not.toBeNull();
     });
   });
+
+  it("emits structured quote attachments from message quote button and selection popover with bound comment", () => {
+    const onQuote = vi.fn();
+
+    const { container } = render(
+      <TranscriptEntryList
+        sessionId="sess-web-quote-1"
+        entries={[
+          {
+            type: "user_prompt",
+            id: "u-1",
+            text: "Explain the architecture",
+          },
+          {
+            type: "assistant_message",
+            id: "a-1",
+            text: "Compute and storage are cleanly separated across crates.",
+            agentId: "agy",
+          },
+        ]}
+        messages={MESSAGES.en}
+        onQuote={onQuote}
+      />,
+    );
+
+    // 1. Whole-message Quote button on assistant message emits structured quote attachment.
+    const quoteButtons = screen.getAllByRole("button", { name: "Quote" });
+    expect(quoteButtons.length).toBeGreaterThanOrEqual(2);
+    fireEvent.click(quoteButtons[1]);
+    expect(onQuote).toHaveBeenCalledTimes(1);
+    expect(onQuote.mock.calls[0][0]).toMatchObject({
+      kind: "quote",
+      sourceSessionId: "sess-web-quote-1",
+      sourceEntryId: "a-1",
+      turnIndex: 1,
+      agentId: "agy",
+      quotedText: "Compute and storage are cleanly separated across crates.",
+    });
+
+    // 2. Text selection inside transcript shows floating Quote + Comment bar and emits bound comment.
+    const assistantNode = container.querySelector('[data-quote-entry-id="a-1"]')!;
+    const range = document.createRange();
+    range.selectNodeContents(assistantNode);
+    Object.defineProperty(range, "getBoundingClientRect", {
+      value: () => ({
+        top: 120,
+        left: 200,
+        width: 140,
+        height: 20,
+        right: 340,
+        bottom: 140,
+      }),
+    });
+    const fakeSelection = {
+      isCollapsed: false,
+      rangeCount: 1,
+      toString: () => "cleanly separated",
+      getRangeAt: () => range,
+      removeAllRanges: vi.fn(),
+    } as unknown as Selection;
+    const getSelSpy = vi.spyOn(window, "getSelection").mockReturnValue(fakeSelection);
+
+    try {
+      fireEvent.mouseUp(container.querySelector(".transcript-entry-list-root")!);
+      expect(screen.getByRole("toolbar", { name: "Quote" })).toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole("button", { name: "Comment" }));
+      const commentInput = screen.getByPlaceholderText("Add comment, press Enter…");
+      fireEvent.change(commentInput, { target: { value: "Verify this invariant" } });
+      fireEvent.submit(commentInput.closest("form")!);
+
+      expect(onQuote).toHaveBeenCalledTimes(2);
+      expect(onQuote.mock.calls[1][0]).toMatchObject({
+        kind: "quote",
+        sourceSessionId: "sess-web-quote-1",
+        sourceEntryId: "a-1",
+        turnIndex: 1,
+        agentId: "agy",
+        quotedText: "cleanly separated",
+        comment: "Verify this invariant",
+      });
+    } finally {
+      getSelSpy.mockRestore();
+    }
+  });
 });

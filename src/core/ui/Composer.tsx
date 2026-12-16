@@ -143,6 +143,8 @@ export interface ComposerProps {
   lockSessionConfig?: boolean;
   remoteContext?: ComposerRemoteContext | null;
   availableSessions?: SessionReferenceOption[];
+  incomingAttachments?: ComposerAttachment[];
+  onConsumeIncomingAttachments?: () => void;
   onUniversalCommand?: (actionId: UniversalCommandActionId) => void;
   textareaRef?: React.RefObject<HTMLTextAreaElement | null>;
   locale?: Locale;
@@ -277,6 +279,8 @@ export function Composer({
   lockSessionConfig = false,
   remoteContext = null,
   availableSessions = [],
+  incomingAttachments,
+  onConsumeIncomingAttachments,
   onUniversalCommand,
   textareaRef,
   locale = "zh",
@@ -603,15 +607,31 @@ export function Composer({
 
   const addAttachment = useCallback((next: ComposerAttachment) => {
     setAttachments((prev) => {
-      const dup = prev.some(
-        (a) =>
-          a.kind === next.kind &&
-          ((a.sourceSessionId && a.sourceSessionId === next.sourceSessionId) ||
-            (a.path && a.path === next.path)),
-      );
+      const dup = prev.some((a) => {
+        if (a.kind !== next.kind) return false;
+        if (next.kind === "quote") {
+          return (
+            a.sourceEntryId === next.sourceEntryId &&
+            a.quotedText === next.quotedText &&
+            (a.comment ?? "") === (next.comment ?? "")
+          );
+        }
+        return (
+          (Boolean(a.sourceSessionId) && a.sourceSessionId === next.sourceSessionId) ||
+          (Boolean(a.path) && a.path === next.path)
+        );
+      });
       return dup ? prev : [...prev, next];
     });
   }, []);
+
+  useEffect(() => {
+    if (!incomingAttachments || incomingAttachments.length === 0) return;
+    for (const att of incomingAttachments) {
+      addAttachment(att);
+    }
+    onConsumeIncomingAttachments?.();
+  }, [incomingAttachments, addAttachment, onConsumeIncomingAttachments]);
 
   const onUploadFile = remoteContext?.onUploadFile;
   const onAbortFileTransfer = remoteContext?.onAbortFileTransfer;
