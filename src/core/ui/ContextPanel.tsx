@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { ArrowUpRight, Cpu, Globe, Layers, Monitor, Zap } from "lucide-react";
+import { ArrowUpRight, Cpu, GitBranch, Globe, Layers, Monitor, Zap } from "lucide-react";
 
 import type {
   CloudSessionRecord,
@@ -9,6 +9,7 @@ import type {
   SessionTelemetry,
 } from "../api/types";
 import type { Messages } from "../i18n/messages";
+import { TurnGraphD3 } from "./TurnGraphD3";
 
 export interface ContextPanelProps {
   open: boolean;
@@ -25,6 +26,11 @@ export interface ContextPanelProps {
   onStartResize?: (e: React.PointerEvent<HTMLDivElement>) => void;
   onResetWidth?: () => void;
   onSwitchTrack: (target: ExecutionTrack, nodeId?: string) => void;
+  onForkBranch?: (anchorEntryId: string) => void;
+  onLandBranch?: (branchId: string) => void;
+  onPruneBranch?: (branchId: string) => void;
+  onResetMainline?: (anchorEntryId: string) => void;
+  onUndoMainlineReset?: () => void;
 }
 
 export function ContextPanel({
@@ -42,8 +48,13 @@ export function ContextPanel({
   onStartResize,
   onResetWidth,
   onSwitchTrack,
+  onForkBranch,
+  onLandBranch,
+  onPruneBranch,
+  onResetMainline,
+  onUndoMainlineReset,
 }: ContextPanelProps) {
-  const [tab, setTab] = useState<"session" | "nodes" | "telemetry">("session");
+  const [tab, setTab] = useState<"session" | "graph" | "nodes" | "telemetry">("session");
 
   return (
     <aside
@@ -71,6 +82,17 @@ export function ContextPanel({
           >
             {messages.contextTabSession}
           </button>
+          {remoteSession && (
+            <button
+              type="button"
+              className={`tab-btn ${tab === "graph" ? "active" : ""}`}
+              onClick={() => setTab("graph")}
+              title="Turn Graph"
+            >
+              <GitBranch size={11} style={{ marginRight: 3, verticalAlign: -1 }} />
+              Graph
+            </button>
+          )}
           <button
             type="button"
             className={`tab-btn ${tab === "nodes" ? "active" : ""}`}
@@ -88,6 +110,20 @@ export function ContextPanel({
         </div>
 
         <div className="context-body">
+          {tab === "graph" && remoteSession && (
+            <TurnGraphD3
+              entries={remoteSession.entries}
+              sideBranches={remoteSession.sideBranches ?? []}
+              mainlineEpoch={
+                remoteSession.mainlineEpoch ?? remoteSession.header.mainlineEpoch ?? 0
+              }
+              onFork={onForkBranch}
+              onLand={onLandBranch}
+              onPrune={onPruneBranch}
+              onResetMainline={onResetMainline}
+              onUndoReset={onUndoMainlineReset}
+            />
+          )}
           {tab === "session" &&
             (remoteSession ? (
               <>

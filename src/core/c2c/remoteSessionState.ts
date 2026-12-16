@@ -1014,6 +1014,9 @@ export function createInitialRemoteSessionState(
     steerPhase: "idle",
     steerBuffer: [],
     backgroundTasks: [],
+    mainlineEpoch: seedHeader?.mainlineEpoch ?? 0,
+    sideBranches: [],
+    branchHandles: [],
     plan: [],
     loading: true,
   };
@@ -1161,6 +1164,16 @@ export function applySessionSnapshot(
     steerPhase,
     steerBuffer,
     backgroundTasks,
+    mainlineEpoch:
+      typeof mergedHeader.mainlineEpoch === "number"
+        ? mergedHeader.mainlineEpoch
+        : current?.mainlineEpoch ?? 0,
+    sideBranches: Array.isArray(snapshot.sideBranches)
+      ? snapshot.sideBranches
+      : current?.sideBranches ?? [],
+    branchHandles: Array.isArray(snapshot.branchHandles)
+      ? snapshot.branchHandles
+      : current?.branchHandles ?? [],
     plan: Array.isArray(snapshot.plan) ? snapshot.plan : current?.plan ?? [],
     usage: snapshot.usage ?? current?.usage,
     error: snapshot.error ?? null,
@@ -1457,6 +1470,60 @@ function applySingleDeltaOp(state: RemoteSessionState, op: DeltaOp): RemoteSessi
       return {
         ...state,
         backgroundTasks: normalizeBackgroundTasks(op.tasks),
+      };
+    }
+
+    case "side_branches_replace": {
+      return {
+        ...state,
+        sideBranches: Array.isArray(op.sideBranches) ? op.sideBranches : state.sideBranches ?? [],
+      };
+    }
+
+    case "branch_handles_replace": {
+      return {
+        ...state,
+        branchHandles: Array.isArray(op.branchHandles)
+          ? op.branchHandles
+          : state.branchHandles ?? [],
+      };
+    }
+
+    case "mainline_reset": {
+      const nextEpoch = typeof op.mainlineEpoch === "number" ? op.mainlineEpoch : state.mainlineEpoch ?? 0;
+      const detachedEntries = new Set(op.detachedEntryIds ?? []);
+      const detachedBranches = new Set(op.detachedBranchIds ?? []);
+      return {
+        ...state,
+        mainlineEpoch: nextEpoch,
+        header: { ...state.header, mainlineEpoch: nextEpoch },
+        entries: state.entries.map((e) =>
+          detachedEntries.has(e.id) ? { ...e, detached: true, detachedAtEpoch: nextEpoch } : e,
+        ),
+        sideBranches: (state.sideBranches ?? []).map((b) =>
+          detachedBranches.has(b.branchId)
+            ? { ...b, status: "detached" as const, detachedAtEpoch: nextEpoch }
+            : b,
+        ),
+      };
+    }
+
+    case "mainline_undo_reset": {
+      const nextEpoch = typeof op.mainlineEpoch === "number" ? op.mainlineEpoch : state.mainlineEpoch ?? 0;
+      const restoredEntries = new Set(op.restoredEntryIds ?? []);
+      const restoredBranches = new Set(op.restoredBranchIds ?? []);
+      return {
+        ...state,
+        mainlineEpoch: nextEpoch,
+        header: { ...state.header, mainlineEpoch: nextEpoch },
+        entries: state.entries.map((e) =>
+          restoredEntries.has(e.id) ? { ...e, detached: false, detachedAtEpoch: null } : e,
+        ),
+        sideBranches: (state.sideBranches ?? []).map((b) =>
+          restoredBranches.has(b.branchId)
+            ? { ...b, status: "active" as const, detachedAtEpoch: null }
+            : b,
+        ),
       };
     }
 
