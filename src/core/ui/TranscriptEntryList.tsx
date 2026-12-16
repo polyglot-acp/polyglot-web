@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { RefObject } from "react";
 import Anser from "anser";
 import { useVirtualizer } from "@tanstack/react-virtual";
@@ -77,6 +77,7 @@ export interface TranscriptEntryListProps {
   hasMoreBefore?: boolean;
   totalEntryCount?: number;
   loadingMoreBefore?: boolean;
+  loadMoreError?: string | null;
   onLoadEarlier?: () => void;
   /** Test-only escape hatch to exercise virtualization inside jsdom. */
   forceVirtualize?: boolean;
@@ -1323,7 +1324,87 @@ function renderTranscriptBlock(block: TranscriptBlock, opts: RenderBlockOptions)
   }
 }
 
+function areTraceItemsEqual(a: TraceItem[], b: TraceItem[]): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    const ai = a[i];
+    const bi = b[i];
+    if (ai.kind !== bi.kind || ai.key !== bi.key) return false;
+    if (ai.kind === "thought" && bi.kind === "thought") {
+      if (ai.entry !== bi.entry) return false;
+    } else if (ai.kind === "tool_run" && bi.kind === "tool_run") {
+      if (ai.entries.length !== bi.entries.length) return false;
+      for (let j = 0; j < ai.entries.length; j += 1) {
+        if (ai.entries[j] !== bi.entries[j]) return false;
+      }
+    }
+  }
+  return true;
+}
+
+function areTranscriptBlocksEqual(a: TranscriptBlock, b: TranscriptBlock): boolean {
+  if (a === b) return true;
+  if (a.kind !== b.kind || a.key !== b.key) return false;
+  if (a.kind === "entry" && b.kind === "entry") {
+    return a.entry === b.entry;
+  }
+  if (a.kind === "trace" && b.kind === "trace") {
+    return areTraceItemsEqual(a.items, b.items);
+  }
+  return false;
+}
+
+function blockContainsEntryId(block: TranscriptBlock, entryId?: string | null): boolean {
+  if (!entryId) return false;
+  if (block.kind === "entry") {
+    return block.entry.id === entryId;
+  }
+  for (const item of block.items) {
+    if (item.kind === "thought") {
+      if (item.entry.id === entryId) return true;
+    } else {
+      for (const e of item.entries) {
+        if (e.id === entryId) return true;
+      }
+    }
+  }
+  return false;
+}
+
+const MemoTranscriptBlock = memo(
+  function MemoTranscriptBlock({
+    block,
+    opts,
+  }: {
+    block: TranscriptBlock;
+    opts: RenderBlockOptions;
+  }) {
+    return <>{renderTranscriptBlock(block, opts)}</>;
+  },
+  (prev, next) =>
+    areTranscriptBlocksEqual(prev.block, next.block) &&
+    prev.opts.sessionId === next.opts.sessionId &&
+    prev.opts.workspacePath === next.opts.workspacePath &&
+    prev.opts.sessionSettled === next.opts.sessionSettled &&
+    prev.opts.fallbackAgentId === next.opts.fallbackAgentId &&
+    prev.opts.fallbackModel === next.opts.fallbackModel &&
+    prev.opts.trackLabel === next.opts.trackLabel &&
+    prev.opts.messages === next.opts.messages &&
+    prev.opts.turnByEntryId === next.opts.turnByEntryId &&
+    (prev.opts.highlightedEntryId === next.opts.highlightedEntryId ||
+      (!blockContainsEntryId(prev.block, prev.opts.highlightedEntryId) &&
+        !blockContainsEntryId(next.block, next.opts.highlightedEntryId))) &&
+    prev.opts.onJumpToEntry === next.opts.onJumpToEntry &&
+    prev.opts.onOpenFile === next.opts.onOpenFile &&
+    prev.opts.imageResolver === next.opts.imageResolver &&
+    prev.opts.onOpenLightbox === next.opts.onOpenLightbox &&
+    prev.opts.onQuote === next.opts.onQuote,
+);
+
 const VIRTUAL_BLOCK_GAP_PX = 18;
+const AUTO_LOAD_TOP_THRESHOLD_PX = 320;
+const AUTO_LOAD_COOLDOWN_MS = 180;
 
 function VirtualizedTranscriptBlocks({
   blocks,
@@ -1442,7 +1523,7 @@ function VirtualizedTranscriptBlocks({
               transform: `translateY(${vItem.start - offsetOrigin}px)`,
             }}
           >
-            {renderTranscriptBlock(block, renderOpts)}
+            <MemoTranscriptBlock block={block} opts={renderOpts} />
           </div>
         );
       })}
@@ -1500,6 +1581,7 @@ export function TranscriptEntryList({
   hasMoreBefore = false,
   totalEntryCount,
   loadingMoreBefore = false,
+  loadMoreError = null,
   onLoadEarlier,
   forceVirtualize = false,
 }: TranscriptEntryListProps) {
@@ -1584,6 +1666,7 @@ export function TranscriptEntryList({
     if (!jumpToEntryRequest?.entryId) return;
     handleJumpToEntry(jumpToEntryRequest.entryId);
   }, [handleJumpToEntry, jumpToEntryRequest]);
+
   const turnByEntryId = useMemo(() => {
     const map = new Map<string, number>();
     let turn = 0;
@@ -1717,22 +1800,138 @@ export function TranscriptEntryList({
     [dismissSelectionPopover, messages, onQuote, selectionQuote, sessionId],
   );
 
-  const renderOpts: RenderBlockOptions = {
-    sessionId,
-    workspacePath,
-    sessionSettled,
-    fallbackAgentId,
-    fallbackModel,
-    trackLabel,
-    messages,
-    turnByEntryId,
-    highlightedEntryId,
-    onJumpToEntry: handleJumpToEntry,
-    onOpenFile,
-    imageResolver,
-    onOpenLightbox,
-    onQuote,
-  };
+  const topSentinelRef = useRef<HTMLDivElement | null>(null);
+  const prependAnchorRef = useRef<{
+    firstEntryId: string | undefined;
+    scrollHeight: number;
+    scrollTop: number;
+  } | null>(null);
+  const lastAutoTriggerMsRef = useRef(0);
+  const autoLoadArmedRef = useRef(false);
+
+  // Reset auto-load arming when switching sessions so initial scroll-to-bottom
+  // settles before the top sentinel begins auto-fetching earlier pages.
+  useEffect(() => {
+    autoLoadArmedRef.current = false;
+    prependAnchorRef.current = null;
+    const rafId = window.requestAnimationFrame(() => {
+      autoLoadArmedRef.current = true;
+    });
+    return () => window.cancelAnimationFrame(rafId);
+  }, [sessionKey]);
+
+  const triggerLoadEarlier = useCallback(() => {
+    if (!hasMoreBefore || loadingMoreBefore || !onLoadEarlier) return;
+    const scrollEl = scrollElementRef?.current;
+    if (scrollEl) {
+      prependAnchorRef.current = {
+        firstEntryId: entries[0]?.id,
+        scrollHeight: scrollEl.scrollHeight,
+        scrollTop: scrollEl.scrollTop,
+      };
+    }
+    lastAutoTriggerMsRef.current = Date.now();
+    onLoadEarlier();
+  }, [entries, hasMoreBefore, loadingMoreBefore, onLoadEarlier, scrollElementRef]);
+
+  // Preserve reading position across prepended older pages (works for both
+  // flat lists and `@tanstack/react-virtual` spacers).
+  useLayoutEffect(() => {
+    const anchor = prependAnchorRef.current;
+    const scrollEl = scrollElementRef?.current;
+    if (!anchor || !scrollEl) return;
+    const currentFirstId = entries[0]?.id;
+    if (currentFirstId && currentFirstId !== anchor.firstEntryId) {
+      const delta = scrollEl.scrollHeight - anchor.scrollHeight;
+      if (delta > 0) {
+        scrollEl.scrollTop = anchor.scrollTop + delta;
+      }
+      prependAnchorRef.current = null;
+    } else if (!loadingMoreBefore) {
+      prependAnchorRef.current = null;
+    }
+  }, [entries, loadingMoreBefore, scrollElementRef]);
+
+  // Seamless scroll-up auto-load via IntersectionObserver + passive scroll fallback.
+  useEffect(() => {
+    if (!hasMoreBefore || loadingMoreBefore || loadMoreError || !onLoadEarlier) {
+      return;
+    }
+    const scrollEl = scrollElementRef?.current ?? null;
+    const sentinel = topSentinelRef.current;
+
+    const maybeAutoTrigger = () => {
+      if (!autoLoadArmedRef.current) return;
+      if (Date.now() - lastAutoTriggerMsRef.current < AUTO_LOAD_COOLDOWN_MS) return;
+      if (scrollEl && scrollEl.scrollHeight > scrollEl.clientHeight) {
+        if (scrollEl.scrollTop > AUTO_LOAD_TOP_THRESHOLD_PX) return;
+      }
+      triggerLoadEarlier();
+    };
+
+    const onScroll = () => {
+      autoLoadArmedRef.current = true;
+      maybeAutoTrigger();
+    };
+    scrollEl?.addEventListener("scroll", onScroll, { passive: true });
+
+    let observer: IntersectionObserver | null = null;
+    if (sentinel && typeof IntersectionObserver !== "undefined") {
+      observer = new IntersectionObserver(
+        (obsEntries) => {
+          if (obsEntries.some((item) => item.isIntersecting)) {
+            maybeAutoTrigger();
+          }
+        },
+        {
+          root: scrollEl,
+          rootMargin: `${AUTO_LOAD_TOP_THRESHOLD_PX}px 0px 0px 0px`,
+          threshold: 0,
+        },
+      );
+      observer.observe(sentinel);
+    }
+
+    return () => {
+      scrollEl?.removeEventListener("scroll", onScroll);
+      observer?.disconnect();
+    };
+  }, [hasMoreBefore, loadMoreError, loadingMoreBefore, onLoadEarlier, scrollElementRef, triggerLoadEarlier]);
+
+  const renderOpts: RenderBlockOptions = useMemo(
+    () => ({
+      sessionId,
+      workspacePath,
+      sessionSettled,
+      fallbackAgentId,
+      fallbackModel,
+      trackLabel,
+      messages,
+      turnByEntryId,
+      highlightedEntryId,
+      onJumpToEntry: handleJumpToEntry,
+      onOpenFile,
+      imageResolver,
+      onOpenLightbox,
+      onQuote,
+    }),
+    [
+      sessionId,
+      workspacePath,
+      sessionSettled,
+      fallbackAgentId,
+      fallbackModel,
+      trackLabel,
+      messages,
+      turnByEntryId,
+      highlightedEntryId,
+      handleJumpToEntry,
+      onOpenFile,
+      imageResolver,
+      onOpenLightbox,
+      onQuote,
+    ],
+  );
 
   const remainingOlder =
     typeof totalEntryCount === "number" && totalEntryCount > entries.length
@@ -1753,12 +1952,12 @@ export function TranscriptEntryList({
       onKeyUp={onQuote ? captureCurrentSelection : undefined}
     >
       {hasMoreBefore && onLoadEarlier && (
-        <div className="flex justify-center pb-1">
+        <div ref={topSentinelRef} className="flex justify-center pb-1">
           <button
             type="button"
             className="load-earlier-pill"
             disabled={loadingMoreBefore}
-            onClick={() => onLoadEarlier()}
+            onClick={() => triggerLoadEarlier()}
           >
             {loadingMoreBefore ? (
               <Loader2 size={12} className="spin-icon" />
@@ -1768,9 +1967,11 @@ export function TranscriptEntryList({
             <span>
               {loadingMoreBefore
                 ? "Loading earlier messages…"
-                : remainingOlder !== null
-                  ? `Load earlier messages (${remainingOlder} more)`
-                  : "Load earlier messages"}
+                : loadMoreError
+                  ? "Failed to load earlier messages · Retry"
+                  : remainingOlder !== null
+                    ? `Load earlier messages (${remainingOlder} more)`
+                    : "Load earlier messages"}
             </span>
           </button>
         </div>
@@ -1787,7 +1988,9 @@ export function TranscriptEntryList({
         />
       ) : (
         blocks.map((block) => (
-          <div key={block.key}>{renderTranscriptBlock(block, renderOpts)}</div>
+          <div key={block.key}>
+            <MemoTranscriptBlock block={block} opts={renderOpts} />
+          </div>
         ))
       )}
 

@@ -709,7 +709,7 @@ export function useC2CRemote({
     setRemoteSessionsByKey((prev) => {
       const latest = prev[key];
       if (!latest) return prev;
-      return { ...prev, [key]: { ...latest, loadingMoreBefore: true } };
+      return { ...prev, [key]: { ...latest, loadingMoreBefore: true, loadMoreError: null } };
     });
     try {
       const page = await socket.fetchSessionEntriesPage({
@@ -724,14 +724,16 @@ export function useC2CRemote({
         return { ...prev, [key]: prependRemoteEntriesPage(latest, page) };
       });
     } catch (err) {
+      const msg = err instanceof Error ? err.message : "Failed to load earlier messages";
       setRemoteSessionsByKey((prev) => {
         const latest = prev[key];
         if (!latest) return prev;
-        return { ...prev, [key]: { ...latest, loadingMoreBefore: false } };
+        return {
+          ...prev,
+          [key]: { ...latest, loadingMoreBefore: false, loadMoreError: msg },
+        };
       });
-      onErrorRef.current(
-        err instanceof Error ? err.message : "Failed to load earlier messages",
-      );
+      onErrorRef.current(msg);
     }
   }, [connection]);
 

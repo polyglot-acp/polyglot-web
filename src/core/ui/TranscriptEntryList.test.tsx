@@ -764,4 +764,90 @@ describe("TranscriptEntryList virtualizer layout & overlap regression", () => {
       getSelSpy.mockRestore();
     }
   });
+
+  it("auto-loads earlier entries when scrolled near top, compensates scrollTop on prepend, and pauses auto-trigger on error", () => {
+    const onLoadEarlier = vi.fn();
+    const scrollEl = document.createElement("div");
+    let scrollHeightValue = 1600;
+    let scrollTopValue = 900;
+    Object.defineProperty(scrollEl, "clientHeight", { value: 600, configurable: true });
+    Object.defineProperty(scrollEl, "scrollHeight", {
+      get: () => scrollHeightValue,
+      configurable: true,
+    });
+    Object.defineProperty(scrollEl, "scrollTop", {
+      get: () => scrollTopValue,
+      set: (v: number) => {
+        scrollTopValue = v;
+      },
+      configurable: true,
+    });
+    const scrollRef = { current: scrollEl };
+
+    const initialEntries = [
+      { type: "user_prompt" as const, id: "e-50", text: "Turn 50" },
+      { type: "assistant_message" as const, id: "e-51", text: "Reply 51" },
+    ];
+
+    const { rerender } = render(
+      <TranscriptEntryList
+        sessionKey="sess-auto-1"
+        entries={initialEntries}
+        messages={MESSAGES.en}
+        scrollElementRef={scrollRef}
+        hasMoreBefore
+        totalEntryCount={100}
+        onLoadEarlier={onLoadEarlier}
+      />,
+    );
+
+    // Scrolling far from top should not trigger auto-load.
+    scrollTopValue = 800;
+    fireEvent.scroll(scrollEl);
+    expect(onLoadEarlier).not.toHaveBeenCalled();
+
+    // Scrolling within top threshold auto-triggers onLoadEarlier once.
+    scrollTopValue = 120;
+    fireEvent.scroll(scrollEl);
+    expect(onLoadEarlier).toHaveBeenCalledTimes(1);
+
+    // Simulate older page prepended and scrollHeight growing by 450px -> scrollTop shifts +450px.
+    scrollHeightValue = 2050;
+    rerender(
+      <TranscriptEntryList
+        sessionKey="sess-auto-1"
+        entries={[
+          { type: "user_prompt", id: "e-48", text: "Turn 48" },
+          { type: "assistant_message", id: "e-49", text: "Reply 49" },
+          ...initialEntries,
+        ]}
+        messages={MESSAGES.en}
+        scrollElementRef={scrollRef}
+        hasMoreBefore
+        totalEntryCount={100}
+        onLoadEarlier={onLoadEarlier}
+      />,
+    );
+    expect(scrollTopValue).toBe(570);
+
+    // When loadMoreError is present, scrolling near top does NOT auto-loop, and retry pill is clickable.
+    rerender(
+      <TranscriptEntryList
+        sessionKey="sess-auto-1"
+        entries={initialEntries}
+        messages={MESSAGES.en}
+        scrollElementRef={scrollRef}
+        hasMoreBefore
+        totalEntryCount={100}
+        loadMoreError="network timeout"
+        onLoadEarlier={onLoadEarlier}
+      />,
+    );
+    scrollTopValue = 40;
+    fireEvent.scroll(scrollEl);
+    expect(onLoadEarlier).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole("button", { name: /Retry/i }));
+    expect(onLoadEarlier).toHaveBeenCalledTimes(2);
+  });
 });

@@ -617,6 +617,7 @@ export interface RemoteSessionState {
   hasMoreBefore?: boolean;
   oldestSeq?: number | null;
   loadingMoreBefore?: boolean;
+  loadMoreError?: string | null;
   configOptions: RemoteConfigOption[];
   pendingApprovals: RemoteApprovalRequest[];
   queuedPrompts: QueuedPromptItem[];
