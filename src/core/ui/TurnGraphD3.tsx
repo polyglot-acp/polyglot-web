@@ -368,8 +368,8 @@ export function TurnGraphD3({
   const leftPad = expanded ? LEFT_PAD_EXPANDED : LEFT_PAD_COMPACT;
   const laneSpacing = expanded ? LANE_SPACING_EXPANDED : LANE_SPACING_COMPACT;
   const railWidth = Math.max(
-    36,
-    leftPad * 2 + Math.max(0, layout.laneCount - 1) * laneSpacing + 8,
+    34,
+    leftPad * 2 + Math.max(0, layout.laneCount - 1) * laneSpacing + 4,
   );
   const totalHeight = Math.max(ROW_HEIGHT, layout.nodes.length * ROW_HEIGHT);
 
@@ -855,15 +855,6 @@ export function TurnGraphD3({
                 node.anchorEntryId != null &&
                 landedAnchors.has(node.anchorEntryId) &&
                 node.status !== "landed";
-              const hasPrimaryAction =
-                node.kind === "side_branch" &&
-                Boolean(node.branchId) &&
-                Boolean(
-                  (node.isStreaming && onCancelBranch) ||
-                    (node.status === "active" && onLand) ||
-                    (node.status === "landed" && node.hasUnlandedUpdates && onLand) ||
-                    (node.status === "detached" && onRestoreBranch),
-                );
               const isSelected = Boolean(
                 node.branchId && selectedBranchIds.has(node.branchId),
               );
@@ -886,7 +877,7 @@ export function TurnGraphD3({
                   role="button"
                   tabIndex={0}
                   aria-selected={isCheckedOut || isSelected}
-                  className={`tg-row ${hasPrimaryAction ? "tg-row-has-primary" : ""} ${
+                  className={`tg-row ${
                     isCheckedOut ? "active-branch" : ""
                   } ${node.detached ? "detached" : ""} ${isDimmed ? "dimmed" : ""}`}
                   style={{ height: ROW_HEIGHT }}
