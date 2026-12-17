@@ -652,4 +652,129 @@ describe("HubSocket", () => {
     expect(disposedEvents).toEqual([{ nodeId: "node-a", branchId: "br-agent-auto" }]);
     sock.close();
   });
+
+  it("forwards ADR 0007 v2 mergeGroupId, skipSummarization, summarized, includeAnchor, unlandedBranchIds, and noOp", async () => {
+    const mockClient = {
+      baseUrl: "http://localhost:8787",
+      issueWSTicket: vi.fn(async () => ({
+        ok: true,
+        ticket: "pgtkt_v2",
+        expiresAt: new Date(Date.now() + 30_000).toISOString(),
+        ttlSeconds: 30,
+      })),
+    };
+    const sock = new HubSocket(
+      mockClient,
+      {},
+      { WebSocketImpl: FakeWebSocket as unknown as typeof WebSocket },
+    );
+    sock.connect();
+    await Promise.resolve();
+    const ws = FakeWebSocket.instances[0];
+    ws.simulateOpen();
+
+    // 1. session.branch.land with mergeGroupId + skipSummarization -> returns mergeGroupId + summarized
+    const landPromise = sock.landBranch({
+      nodeId: "node-a",
+      sessionId: "sess-1",
+      branchId: "br-1",
+      mergeGroupId: "mg-42",
+      skipSummarization: false,
+    });
+    const landEnv = ws.parsedSent()[0];
+    expect(landEnv.payload).toMatchObject({
+      branchId: "br-1",
+      mergeGroupId: "mg-42",
+      skipSummarization: false,
+    });
+    ws.simulateMessage({
+      type: "session.branch.land.result",
+      nodeId: "node-a",
+      correlationId: landEnv.id,
+      payload: {
+        sessionId: "sess-1",
+        branchId: "br-1",
+        summaryEntryId: "sum-1",
+        mergeGroupId: "mg-42",
+        mainlineEpoch: 1,
+        directInserted: false,
+        summarized: true,
+        disposedUpstream: true,
+      },
+    });
+    const landRes = await landPromise;
+    expect(landRes.mergeGroupId).toBe("mg-42");
+    expect(landRes.summarized).toBe(true);
+
+    // 2. session.branch.land_batch with mergeGroupId + skipSummarization
+    const batchPromise = sock.landBranchesBatch({
+      nodeId: "node-a",
+      sessionId: "sess-1",
+      branchIds: ["br-1", "br-2"],
+      mergeGroupId: "mg-99",
+      skipSummarization: true,
+    });
+    const batchEnv = ws.parsedSent()[1];
+    expect(batchEnv.payload).toMatchObject({
+      branchIds: ["br-1", "br-2"],
+      mergeGroupId: "mg-99",
+      skipSummarization: true,
+    });
+    ws.simulateMessage({
+      type: "session.branch.land_batch.result",
+      nodeId: "node-a",
+      correlationId: batchEnv.id,
+      payload: {
+        sessionId: "sess-1",
+        mainlineEpoch: 1,
+        mergeGroupId: "mg-99",
+        items: [
+          {
+            branchId: "br-1",
+            summaryEntryId: "sum-1",
+            mergeGroupId: "mg-99",
+            directInserted: true,
+            summarized: false,
+            disposedUpstream: true,
+          },
+        ],
+      },
+    });
+    const batchRes = await batchPromise;
+    expect(batchRes.mergeGroupId).toBe("mg-99");
+    expect(batchRes.items[0]?.summarized).toBe(false);
+
+    // 3. session.mainline.reset with includeAnchor -> returns unlandedBranchIds + noOp
+    const resetPromise = sock.resetMainline({
+      nodeId: "node-a",
+      sessionId: "sess-1",
+      anchorEntryId: "u2",
+      includeAnchor: true,
+    });
+    const resetEnv = ws.parsedSent()[2];
+    expect(resetEnv.payload).toMatchObject({
+      anchorEntryId: "u2",
+      includeAnchor: true,
+    });
+    ws.simulateMessage({
+      type: "session.mainline.reset.result",
+      nodeId: "node-a",
+      correlationId: resetEnv.id,
+      payload: {
+        sessionId: "sess-1",
+        anchorEntryId: "u2",
+        previousEpoch: 1,
+        mainlineEpoch: 2,
+        detachedEntryIds: ["u2", "land-1"],
+        detachedBranchIds: [],
+        unlandedBranchIds: ["br-early"],
+        invalidatedHandleKeys: [],
+        noOp: false,
+      },
+    });
+    const resetRes = await resetPromise;
+    expect(resetRes.unlandedBranchIds).toEqual(["br-early"]);
+    expect(resetRes.noOp).toBe(false);
+    sock.close();
+  });
 });

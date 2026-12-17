@@ -11,7 +11,11 @@ import type {
 } from "../api/types";
 import type { Messages } from "../i18n/messages";
 import type { RemoteImageResolver } from "./MarkdownView";
-import { TurnGraphD3, type BranchMetadataUpdate } from "./TurnGraphD3";
+import {
+  TurnGraphD3,
+  type BranchMetadataUpdate,
+  type MainlineResetTriggerOptions,
+} from "./TurnGraphD3";
 
 export type ContextPanelTab = "session" | "graph" | "nodes" | "telemetry";
 
@@ -28,6 +32,7 @@ export interface ContextPanelProps {
   switching: boolean;
   messages: Messages;
   tabOverride?: { tab: ContextPanelTab; seq: number } | null;
+  focusedBranchId?: string | null;
   streamingBranchIds?: ReadonlySet<string>;
   landingBranchIds?: ReadonlySet<string>;
   onStartResize?: (e: React.PointerEvent<HTMLDivElement>) => void;
@@ -45,10 +50,14 @@ export interface ContextPanelProps {
   onSendBranchPrompt?: (branchId: string, prompt: string) => void;
   onCancelBranch?: (branchId: string) => void;
   onPeekBranch?: (branchId: string) => Promise<BranchPeekResult | null>;
-  onResetMainline?: (anchorEntryId: string) => void;
+  onResetMainline?: (
+    anchorEntryId: string,
+    options?: MainlineResetTriggerOptions,
+  ) => void;
   onUndoMainlineReset?: () => void;
   onSelectEntry?: (entryId: string) => void;
   onInspectBranch?: (branchId: string) => void;
+  onOpenTurnGraph?: (sessionId?: string, branchId?: string) => void;
   onLoadEarlier?: () => void;
   onOpenFile?: (path: string, line?: number) => void;
   imageResolver?: RemoteImageResolver;
@@ -68,6 +77,7 @@ export function ContextPanel({
   switching,
   messages,
   tabOverride = null,
+  focusedBranchId = null,
   streamingBranchIds,
   landingBranchIds,
   onStartResize,
@@ -86,6 +96,7 @@ export function ContextPanel({
   onUndoMainlineReset,
   onSelectEntry,
   onInspectBranch,
+  onOpenTurnGraph,
   onLoadEarlier,
   onOpenFile,
   imageResolver,
@@ -167,6 +178,7 @@ export function ContextPanel({
               agents={remoteNode?.agents}
               streamingBranchIds={streamingBranchIds}
               landingBranchIds={landingBranchIds}
+              focusedBranchId={focusedBranchId}
               messages={messages}
               onFork={onForkBranch}
               onLand={onLandBranch}
@@ -181,6 +193,7 @@ export function ContextPanel({
               onUndoReset={onUndoMainlineReset}
               onSelectEntry={onSelectEntry}
               onInspectBranch={onInspectBranch}
+              onOpenTurnGraph={onOpenTurnGraph}
               onLoadEarlier={onLoadEarlier}
               onOpenFile={onOpenFile}
               imageResolver={imageResolver}

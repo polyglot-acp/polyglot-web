@@ -1,42 +1,51 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Check,
-  ChevronDown,
-  ChevronRight,
   Columns2,
   Eye,
   FolderGit2,
   GitBranch,
   GitMerge,
-  LayoutList,
   Loader2,
+  Lock,
   Maximize2,
   MoreHorizontal,
   Pin,
   RefreshCw,
+  RotateCcw,
   Square,
+  SquareSplitHorizontal,
   Trash2,
-  Wrench,
 } from "lucide-react";
 
-import type { SideBranchRecord, TranscriptEntry } from "../api/types";
+import type {
+  ComposerAttachment,
+  SideBranchRecord,
+  TranscriptEntry,
+} from "../api/types";
 import type { Messages } from "../i18n/messages";
 import {
+  isBranchMultiTurnOrLong,
   resolveAgentDisplayName,
   resolveBranchDisplayLabel,
 } from "./branchHelpers";
-import { MarkdownView, type RemoteImageResolver } from "./MarkdownView";
+import type { RemoteImageResolver } from "./MarkdownView";
 import { ProviderGlyph } from "./ProviderGlyph";
+import { groupTranscriptBlocks } from "./transcriptBlocks";
+import { BranchThreadBlocksView } from "./TranscriptTracePrimitives";
 
 export interface AnchorSideBranchesStripProps {
   anchorEntryId: string;
   branches: SideBranchRecord[];
   entries: TranscriptEntry[];
+  sessionId?: string;
+  workspacePath?: string;
   agentNameById?: ReadonlyMap<string, string>;
   streamingBranchIds?: ReadonlySet<string>;
   landingBranchIds?: ReadonlySet<string>;
   messages: Messages;
   onInspectBranch: (branchId: string) => void;
+  onReopenBranch?: (branchId: string) => void;
   onLandBranch?: (branchId: string, options?: { switchAdopted?: boolean }) => void;
   onLandBranches?: (
     branchIds: string[],
@@ -49,12 +58,16 @@ export interface AnchorSideBranchesStripProps {
   onSelectEntry?: (entryId: string) => void;
   onOpenFile?: (path: string, line?: number) => void;
   imageResolver?: RemoteImageResolver;
-  onOpenLightbox?: (src: string, alt: string) => void;
+  onOpenLightbox?: (src: string, alt: string, resolvedPath?: string) => void;
+  onQuote?: (attachment: ComposerAttachment) => void;
+  onOpenTurnGraph?: (sessionId?: string, branchId?: string) => void;
 }
 
 function InlineBranchCard({
   branch,
   entries,
+  sessionId,
+  workspacePath,
   hasLandedSibling,
   selected,
   isStreaming,
@@ -63,6 +76,7 @@ function InlineBranchCard({
   messages,
   onToggleSelect,
   onInspect,
+  onReopen,
   onLand,
   onPrune,
   onTogglePin,
@@ -72,9 +86,13 @@ function InlineBranchCard({
   onOpenFile,
   imageResolver,
   onOpenLightbox,
+  onQuote,
+  onOpenTurnGraph,
 }: {
   branch: SideBranchRecord;
   entries: TranscriptEntry[];
+  sessionId?: string;
+  workspacePath?: string;
   hasLandedSibling: boolean;
   selected: boolean;
   isStreaming: boolean;
@@ -83,6 +101,7 @@ function InlineBranchCard({
   messages: Messages;
   onToggleSelect: () => void;
   onInspect: () => void;
+  onReopen?: () => void;
   onLand?: (options?: { switchAdopted?: boolean }) => void;
   onPrune?: () => void;
   onTogglePin?: () => void;
@@ -91,9 +110,10 @@ function InlineBranchCard({
   onSelectEntry?: (entryId: string) => void;
   onOpenFile?: (path: string, line?: number) => void;
   imageResolver?: RemoteImageResolver;
-  onOpenLightbox?: (src: string, alt: string) => void;
+  onOpenLightbox?: (src: string, alt: string, resolvedPath?: string) => void;
+  onQuote?: (attachment: ComposerAttachment) => void;
+  onOpenTurnGraph?: (sessionId?: string, branchId?: string) => void;
 }) {
-  const [thoughtOpen, setThoughtOpen] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [confirmReplace, setConfirmReplace] = useState(false);
   const menuRef = useRef<HTMLDivElement | null>(null);
@@ -110,41 +130,31 @@ function InlineBranchCard({
     return () => document.removeEventListener("mousedown", onDocDown);
   }, [menuOpen]);
 
-  const branchEntries = useMemo(
-    () =>
-      entries.filter((e) => e.branchId === branch.branchId && !e.detached),
+  const branchBlocks = useMemo(
+    () => groupTranscriptBlocks(entries, { branchId: branch.branchId }),
     [branch.branchId, entries],
   );
 
-  const latestThought = useMemo(() => {
-    for (let i = branchEntries.length - 1; i >= 0; i -= 1) {
-      const e = branchEntries[i];
-      if (e.type === "thought" && e.text.trim()) return e;
-    }
-    return null;
-  }, [branchEntries]);
-
-  const latestAssistant = useMemo(() => {
-    for (let i = branchEntries.length - 1; i >= 0; i -= 1) {
-      const e = branchEntries[i];
-      if (e.type === "assistant_message") return e;
-    }
-    return null;
-  }, [branchEntries]);
-
-  const toolCallCount = useMemo(
-    () => branchEntries.filter((e) => e.type === "tool_call").length,
-    [branchEntries],
+  const willSummarize = useMemo(
+    () => isBranchMultiTurnOrLong(entries, branch.branchId),
+    [branch.branchId, entries],
   );
 
   const label = resolveBranchDisplayLabel(branch, agentNameById, messages);
   const agentName = resolveAgentDisplayName(branch.agentProfileId, agentNameById);
   const policyBadge =
-    branch.returnPolicy === "agent_decided"
-      ? messages.branchCardPolicyAgentDecided
-      : branch.returnPolicy === "direct"
-        ? messages.branchCardPolicyDirect
-        : null;
+    branch.returnPolicy === "direct" ? messages.branchCardPolicyDirect : null;
+
+  const isReadOnlyLanded =
+    branch.status === "landed" && !branch.hasUnlandedUpdates;
+
+  const hasOverflowItems = Boolean(
+    onPrune ||
+      onTogglePin ||
+      onPeek ||
+      (onReopen && isReadOnlyLanded) ||
+      (onLand && hasLandedSibling && branch.status === "active"),
+  );
 
   return (
     <article
@@ -179,7 +189,9 @@ function InlineBranchCard({
             <button
               type="button"
               className="tg-status-chip landed"
-              style={{ cursor: branch.summaryEntryId && onSelectEntry ? "pointer" : "default" }}
+              style={{
+                cursor: branch.summaryEntryId && onSelectEntry ? "pointer" : "default",
+              }}
               onClick={() => {
                 if (branch.summaryEntryId && onSelectEntry) {
                   onSelectEntry(branch.summaryEntryId);
@@ -191,6 +203,11 @@ function InlineBranchCard({
             </button>
           ) : null}
 
+          {isReadOnlyLanded && (
+            <span className="tg-status-chip" title={messages.branchReadOnlyArchiveBadge}>
+              <Lock size={9} />
+            </span>
+          )}
           {branch.landedBy === "agent" && (
             <span className="tg-status-chip agent-returned">
               {messages.branchCardReturnedByAgent}
@@ -216,43 +233,22 @@ function InlineBranchCard({
       </div>
 
       <div className="branch-card-body">
-        {latestThought && (
-          <div className="branch-card-thought">
-            <button
-              type="button"
-              className="branch-card-thought-toggle"
-              aria-expanded={thoughtOpen}
-              onClick={() => setThoughtOpen((v) => !v)}
-            >
-              {thoughtOpen ? <ChevronDown size={11} /> : <ChevronRight size={11} />}
-              <span>
-                {!latestThought.completedAt
-                  ? messages.thinkingLabel
-                  : messages.thoughtLabel}
-              </span>
-            </button>
-            {thoughtOpen && (
-              <div className="branch-card-thought-body">{latestThought.text}</div>
-            )}
-          </div>
-        )}
-
-        {toolCallCount > 0 && (
-          <div className="branch-card-tools-note">
-            <Wrench size={11} />
-            <span>{messages.toolStepsSummary(toolCallCount)}</span>
-          </div>
-        )}
-
-        {latestAssistant && latestAssistant.text.trim().length > 0 ? (
-          <MarkdownView
-            content={latestAssistant.text}
-            streaming={Boolean(latestAssistant.isStreaming)}
-            copyLabel={messages.copyCode}
-            copiedLabel={messages.copied}
+        {branchBlocks.length > 0 ? (
+          <BranchThreadBlocksView
+            blocks={branchBlocks}
+            fallbackAgentId={branch.agentProfileId}
+            agentNameById={agentNameById}
+            sessionId={sessionId}
+            workspacePath={workspacePath}
+            sessionSettled={!isStreaming}
+            compact
+            messages={messages}
             onOpenFile={onOpenFile}
             imageResolver={imageResolver}
             onOpenLightbox={onOpenLightbox}
+            onQuote={onQuote}
+            onInspectBranch={onInspect ? () => onInspect() : undefined}
+            onOpenTurnGraph={onOpenTurnGraph}
           />
         ) : (
           <div className="branch-card-empty">
@@ -296,9 +292,13 @@ function InlineBranchCard({
                 <GitMerge size={11} />
               )}
               <span>
-                {hasLandedSibling
-                  ? messages.turnGraphAlsoLandAction
-                  : messages.turnGraphAdoptAction}
+                {isLanding
+                  ? willSummarize
+                    ? messages.branchSummarizingLand
+                    : messages.branchLandingProgress
+                  : hasLandedSibling
+                    ? messages.turnGraphAlsoLandAction
+                    : messages.turnGraphAdoptAction}
               </span>
             </button>
           )}
@@ -309,12 +309,22 @@ function InlineBranchCard({
               disabled={isLanding}
               onClick={() => onLand({ switchAdopted: false })}
             >
-              <RefreshCw size={11} />
-              <span>{messages.turnGraphRelandAction}</span>
+              {isLanding ? (
+                <Loader2 size={11} className="spin-icon" />
+              ) : (
+                <RefreshCw size={11} />
+              )}
+              <span>
+                {isLanding
+                  ? willSummarize
+                    ? messages.branchSummarizingLand
+                    : messages.branchLandingProgress
+                  : messages.turnGraphRelandAction}
+              </span>
             </button>
           )}
 
-          {(onPrune || onTogglePin || onPeek || (onLand && hasLandedSibling && branch.status === "active")) && (
+          {hasOverflowItems && (
             <button
               type="button"
               className="tg-icon-btn"
@@ -332,6 +342,21 @@ function InlineBranchCard({
 
         {menuOpen && (
           <div className="branch-overflow-menu" role="menu">
+            {onReopen && isReadOnlyLanded && (
+              <button
+                type="button"
+                className="branch-overflow-item"
+                role="menuitem"
+                data-testid={`branch-card-reopen-${branch.branchId}`}
+                onClick={() => {
+                  onReopen();
+                  setMenuOpen(false);
+                }}
+              >
+                <RotateCcw size={12} />
+                <span>{messages.branchReopenAction}</span>
+              </button>
+            )}
             {onLand && branch.status === "active" && hasLandedSibling && (
               confirmReplace ? (
                 <div style={{ padding: 6, display: "flex", flexDirection: "column", gap: 6 }}>
@@ -428,11 +453,14 @@ export function AnchorSideBranchesStrip({
   anchorEntryId,
   branches,
   entries,
+  sessionId,
+  workspacePath,
   agentNameById,
   streamingBranchIds,
   landingBranchIds,
   messages,
   onInspectBranch,
+  onReopenBranch,
   onLandBranch,
   onLandBranches,
   onPruneBranch,
@@ -443,13 +471,22 @@ export function AnchorSideBranchesStrip({
   onOpenFile,
   imageResolver,
   onOpenLightbox,
+  onQuote,
+  onOpenTurnGraph,
 }: AnchorSideBranchesStripProps) {
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
-  const [compactMode, setCompactMode] = useState(false);
+  const [compareTwo, setCompareTwo] = useState(true);
+  const [primaryBranchId, setPrimaryBranchId] = useState<string | null>(null);
+  const [secondaryBranchId, setSecondaryBranchId] = useState<string | null>(null);
 
   const visibleBranches = useMemo(
     () => branches.filter((b) => b.status !== "detached"),
     [branches],
+  );
+
+  const activeBranches = useMemo(
+    () => visibleBranches.filter((b) => b.status === "active"),
+    [visibleBranches],
   );
 
   // Prune stale selections if branches change
@@ -471,9 +508,55 @@ export function AnchorSideBranchesStrip({
     [visibleBranches],
   );
 
-  const activeBranches = useMemo(
-    () => visibleBranches.filter((b) => b.status === "active"),
-    [visibleBranches],
+  // Resolve primary + optional secondary branches cleanly for 1..10 models (#3)
+  const resolvedPair = useMemo(() => {
+    if (visibleBranches.length === 0) return { primary: null, secondary: null };
+    const byId = new Map(visibleBranches.map((b) => [b.branchId, b]));
+    const defaultPrimary = activeBranches[0] ?? visibleBranches[0];
+    const primary =
+      (primaryBranchId ? byId.get(primaryBranchId) : null) ?? defaultPrimary;
+    if (!compareTwo || visibleBranches.length < 2) {
+      return { primary, secondary: null };
+    }
+    const secondaryCandidate =
+      secondaryBranchId && secondaryBranchId !== primary.branchId
+        ? byId.get(secondaryBranchId) ?? null
+        : null;
+    const secondary =
+      secondaryCandidate ??
+      activeBranches.find((b) => b.branchId !== primary.branchId) ??
+      visibleBranches.find((b) => b.branchId !== primary.branchId) ??
+      null;
+    return { primary, secondary };
+  }, [activeBranches, compareTwo, primaryBranchId, secondaryBranchId, visibleBranches]);
+
+  const displayedBranches = useMemo(() => {
+    const out: SideBranchRecord[] = [];
+    if (resolvedPair.primary) out.push(resolvedPair.primary);
+    if (resolvedPair.secondary) out.push(resolvedPair.secondary);
+    return out;
+  }, [resolvedPair]);
+
+  const displayedIdSet = useMemo(
+    () => new Set(displayedBranches.map((b) => b.branchId)),
+    [displayedBranches],
+  );
+
+  const handleSelectTab = useCallback(
+    (branchId: string) => {
+      if (!compareTwo || visibleBranches.length < 2) {
+        setPrimaryBranchId(branchId);
+        return;
+      }
+      const curPrimary = resolvedPair.primary?.branchId ?? null;
+      const curSecondary = resolvedPair.secondary?.branchId ?? null;
+      if (branchId === curPrimary || branchId === curSecondary) {
+        return;
+      }
+      setPrimaryBranchId(branchId);
+      setSecondaryBranchId(curPrimary);
+    },
+    [compareTwo, resolvedPair.primary?.branchId, resolvedPair.secondary?.branchId, visibleBranches.length],
   );
 
   const toggleSelect = useCallback((branchId: string) => {
@@ -513,9 +596,13 @@ export function AnchorSideBranchesStrip({
     setSelectedIds(new Set());
   }, [activeBranches, onLandBranch, onLandBranches]);
 
-  if (visibleBranches.length === 0) return null;
+  // #4: Auto-hide strip completely when ALL visible branches at this anchor are landed (0 active)
+  if (visibleBranches.length === 0 || activeBranches.length === 0) {
+    return null;
+  }
 
   const hasLandedSibling = adoptedCount > 0;
+  const isComparingTwo = displayedBranches.length >= 2;
 
   return (
     <section
@@ -568,31 +655,96 @@ export function AnchorSideBranchesStrip({
           {visibleBranches.length >= 2 && (
             <button
               type="button"
-              className="tg-icon-btn"
+              data-testid="strip-compare-toggle"
+              className={`tg-action-btn ${compareTwo ? "active" : ""}`}
               title={
-                compactMode
-                  ? messages.branchStripCompareView
-                  : messages.branchStripCompactView
+                compareTwo
+                  ? messages.branchStripSingleView
+                  : messages.branchStripCompareTwoView
               }
-              aria-label={
-                compactMode
-                  ? messages.branchStripCompareView
-                  : messages.branchStripCompactView
-              }
-              onClick={() => setCompactMode((v) => !v)}
+              aria-pressed={compareTwo}
+              onClick={() => setCompareTwo((v) => !v)}
             >
-              {compactMode ? <Columns2 size={13} /> : <LayoutList size={13} />}
+              {compareTwo ? (
+                <Columns2 size={11.5} />
+              ) : (
+                <SquareSplitHorizontal size={11.5} />
+              )}
+              <span>
+                {compareTwo
+                  ? messages.branchStripCompareTwoView
+                  : messages.branchStripSingleView}
+              </span>
             </button>
           )}
         </div>
       </div>
 
-      <div className={`branch-grid ${compactMode ? "compact" : ""}`}>
-        {visibleBranches.map((branch) => (
+      {/* #3: Scalable single horizontally scrollable Model Tab bar (supports up to 10 models cleanly) */}
+      <div
+        className="branch-tab-bar"
+        role="tablist"
+        aria-label={messages.branchStripTitle(visibleBranches.length, adoptedCount)}
+      >
+        {visibleBranches.map((branch) => {
+          const tabLabel = resolveBranchDisplayLabel(branch, agentNameById, messages);
+          const isStreaming = Boolean(streamingBranchIds?.has(branch.branchId));
+          const isDisplayed = displayedIdSet.has(branch.branchId);
+          const isSelected = selectedIds.has(branch.branchId);
+          const dotState = isStreaming
+            ? "streaming"
+            : branch.status === "landed"
+              ? "landed"
+              : "active";
+
+          return (
+            <div
+              key={branch.branchId}
+              className={`branch-tab-pill ${isDisplayed ? "is-active" : ""} ${
+                branch.status === "landed" ? "is-landed" : ""
+              }`}
+              data-testid={`branch-tab-${branch.branchId}`}
+            >
+              <button
+                type="button"
+                className={`tg-check ${isSelected ? "checked" : ""}`}
+                role="checkbox"
+                aria-checked={isSelected}
+                aria-label={messages.turnGraphSelectBranchAria(tabLabel)}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  toggleSelect(branch.branchId);
+                }}
+              >
+                {isSelected && <Check size={9.5} strokeWidth={3} />}
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={isDisplayed}
+                className="branch-tab-trigger"
+                onClick={() => handleSelectTab(branch.branchId)}
+              >
+                <ProviderGlyph agentId={branch.agentProfileId} size={12.5} branded />
+                <span className="branch-tab-label">{tabLabel}</span>
+                <span className={`branch-tab-dot is-${dotState}`} />
+              </button>
+            </div>
+          );
+        })}
+      </div>
+
+      <div
+        className={`branch-compare-grid ${isComparingTwo ? "" : "is-single"}`}
+        data-testid="branch-compare-grid"
+      >
+        {displayedBranches.map((branch) => (
           <InlineBranchCard
             key={branch.branchId}
             branch={branch}
             entries={entries}
+            sessionId={sessionId}
+            workspacePath={workspacePath}
             hasLandedSibling={hasLandedSibling && branch.status !== "landed"}
             selected={selectedIds.has(branch.branchId)}
             isStreaming={Boolean(streamingBranchIds?.has(branch.branchId))}
@@ -601,6 +753,9 @@ export function AnchorSideBranchesStrip({
             messages={messages}
             onToggleSelect={() => toggleSelect(branch.branchId)}
             onInspect={() => onInspectBranch(branch.branchId)}
+            onReopen={
+              onReopenBranch ? () => onReopenBranch(branch.branchId) : undefined
+            }
             onLand={
               onLandBranch
                 ? (opts) => onLandBranch(branch.branchId, opts)
@@ -624,6 +779,8 @@ export function AnchorSideBranchesStrip({
             onOpenFile={onOpenFile}
             imageResolver={imageResolver}
             onOpenLightbox={onOpenLightbox}
+            onQuote={onQuote}
+            onOpenTurnGraph={onOpenTurnGraph}
           />
         ))}
       </div>

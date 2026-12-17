@@ -672,4 +672,182 @@ describe("Composer ! / @ / / capabilities", () => {
       comment: "Check B",
     });
   });
+
+  it("supports Model+Effort slot picker (#3, #5a, #5b), 2-mode simplification (#9), savedBroadcastTargets persistence, and unified Fork Context Strip (#10)", () => {
+    const onSubmit = vi.fn<(payload?: ComposerSubmitPayload) => void>();
+    const onChangeSavedBroadcastTargets = vi.fn();
+    const onDismissForkContext = vi.fn();
+
+    const agents = [
+      {
+        id: "codex",
+        name: "Codex CLI",
+        installed: true,
+        configOptions: [
+          {
+            id: "model",
+            name: "Model",
+            category: "model",
+            currentValue: "gpt-5-codex",
+            options: [
+              { value: "gpt-5-codex", name: "gpt-5-codex" },
+              { value: "gpt-5-mini", name: "gpt-5-mini" },
+            ],
+          },
+          {
+            id: "thought_level",
+            name: "Reasoning Effort",
+            category: "thought_level",
+            currentValue: "high",
+            options: [
+              { value: "low", name: "Low" },
+              { value: "high", name: "High" },
+            ],
+          },
+        ],
+      },
+      {
+        id: "antigravity",
+        name: "Antigravity ACP",
+        installed: true,
+        configOptions: [
+          {
+            id: "model",
+            name: "Model",
+            category: "model",
+            currentValue: "gemini-4-hydrogen",
+            options: [
+              { value: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen" },
+              { value: "gemini-4-neon", name: "Gemini 4 Neon" },
+            ],
+          },
+        ],
+      },
+      {
+        id: "grok",
+        name: "Grok CLI",
+        installed: false,
+      },
+    ];
+
+    const { container, rerender } = render(
+      <ControlledComposer
+        onSubmit={onSubmit}
+        onStop={vi.fn()}
+        busy={false}
+        providerId="codex"
+        model="gpt-5-codex"
+        modePreference="c2c"
+        enableGoogleSearch={false}
+        onSelectProvider={vi.fn()}
+        onSelectModel={vi.fn()}
+        onSelectMode={vi.fn()}
+        onToggleGoogleSearch={vi.fn()}
+        messages={MESSAGES.en}
+        locale="en"
+        remoteContext={{
+          nodeName: "Home Desktop",
+          agentId: "codex",
+          agents,
+          savedBroadcastTargets: [
+            { agentId: "codex", modelId: "gpt-5-codex", thoughtLevel: "high" },
+            { agentId: "codex", modelId: "gpt-5-mini", thoughtLevel: "low" },
+          ],
+          onChangeSavedBroadcastTargets,
+        }}
+      />,
+    );
+
+    // 1. Open Broadcast strip -> restores savedBroadcastTargets (multiple models on same provider!)
+    fireEvent.click(screen.getByTestId("composer-broadcast-toggle"));
+    expect(screen.getByTestId("broadcast-slot-0")).toBeInTheDocument();
+    expect(screen.getByTestId("broadcast-slot-1")).toBeInTheDocument();
+
+    // 2. #5b: Uninstalled `grok` is strictly excluded from provider picker options
+    fireEvent.click(screen.getByRole("combobox", { name: "Select agent #1" }));
+    expect(screen.queryByRole("option", { name: /Grok CLI/i })).toBeNull();
+    fireEvent.keyDown(document, { key: "Escape" });
+
+    // 3. #9: Exactly 2 dispatch modes (Direct (1-round) vs Side branches)
+    expect(screen.getByRole("button", { name: "Direct (1-round)" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Side branches" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Agent-decided" })).toBeNull();
+
+    // 4. #3: Add slots up to 5 -> triggers Kapton-gold high-concurrency hint & persists via callback
+    fireEvent.click(screen.getByTestId("broadcast-add-slot"));
+    fireEvent.click(screen.getByTestId("broadcast-add-slot"));
+    fireEvent.click(screen.getByTestId("broadcast-add-slot"));
+    expect(screen.getByTestId("broadcast-concurrency-hint")).toBeInTheDocument();
+    expect(onChangeSavedBroadcastTargets).toHaveBeenCalled();
+
+    // 5. #5a: Submit forwards per-slot configOverrides (`model` + `thought_level`)
+    const textarea = container.querySelector("textarea")!;
+    fireEvent.change(textarea, { target: { value: "Compare 5 model slots" } });
+    fireEvent.keyDown(textarea, { key: "Enter" });
+    expect(onSubmit).toHaveBeenCalledWith(
+      expect.objectContaining({
+        text: "Compare 5 model slots",
+        broadcast: expect.objectContaining({
+          returnPolicy: "direct",
+          autoLand: true,
+          targets: expect.arrayContaining([
+            expect.objectContaining({
+              agentProfileId: "codex",
+              configOverrides: { model: "gpt-5-codex", thought_level: "high" },
+            }),
+            expect.objectContaining({
+              agentProfileId: "codex",
+              configOverrides: { model: "gpt-5-mini", thought_level: "low" },
+            }),
+          ]),
+        }),
+      }),
+    );
+
+    // 6. #10: Unified Fork Context Strip opens with anchorEntryId & submits anchorEntryId
+    rerender(
+      <ControlledComposer
+        onSubmit={onSubmit}
+        onStop={vi.fn()}
+        busy={false}
+        providerId="codex"
+        model="gpt-5-codex"
+        modePreference="c2c"
+        enableGoogleSearch={false}
+        onSelectProvider={vi.fn()}
+        onSelectModel={vi.fn()}
+        onSelectMode={vi.fn()}
+        onToggleGoogleSearch={vi.fn()}
+        messages={MESSAGES.en}
+        locale="en"
+        remoteContext={{
+          nodeName: "Home Desktop",
+          agentId: "codex",
+          agents,
+          forkContext: {
+            anchorEntryId: "u-turn-2",
+            turnIndex: 2,
+            snippet: "Audit concurrent ticket replay",
+          },
+          onDismissForkContext,
+        }}
+      />,
+    );
+
+    expect(screen.getByTestId("composer-fork-strip")).toBeInTheDocument();
+    expect(screen.getByText(/Fork from Turn 2/)).toBeInTheDocument();
+    fireEvent.change(textarea, { target: { value: "Explore alternate rate limit" } });
+    fireEvent.keyDown(textarea, { key: "Enter" });
+    expect(onSubmit).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        text: "Explore alternate rate limit",
+        broadcast: expect.objectContaining({
+          anchorEntryId: "u-turn-2",
+          returnPolicy: "manual",
+          autoLand: false,
+        }),
+      }),
+    );
+    expect(onDismissForkContext).toHaveBeenCalledTimes(1);
+  });
 });

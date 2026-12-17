@@ -2,40 +2,41 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   Check,
-  ChevronDown,
-  ChevronRight,
   Eye,
   FolderGit2,
-  GitBranch,
   GitMerge,
   Loader2,
+  Lock,
+  MoreHorizontal,
   Pin,
   RefreshCw,
+  RotateCcw,
   Send,
   Square,
   Tag,
   Trash2,
   Undo2,
-  Wrench,
   X,
 } from "lucide-react";
 
 import type {
   BranchPeekResult,
+  ComposerAttachment,
   SideBranchRecord,
   TranscriptEntry,
 } from "../api/types";
 import type { Messages } from "../i18n/messages";
 import {
   countMainlineTurnsAfterAnchor,
-  describeBranchMcpTool,
+  isBranchMultiTurnOrLong,
   isImeComposing,
   resolveAgentDisplayName,
   resolveBranchDisplayLabel,
 } from "./branchHelpers";
-import { MarkdownView, type RemoteImageResolver } from "./MarkdownView";
+import type { RemoteImageResolver } from "./MarkdownView";
 import { ProviderGlyph } from "./ProviderGlyph";
 import { groupTranscriptBlocks } from "./transcriptBlocks";
+import { BranchThreadBlocksView } from "./TranscriptTracePrimitives";
 
 export interface BranchMetadataUpdate {
   title?: string;
@@ -46,10 +47,13 @@ export interface BranchMetadataUpdate {
 export interface BranchInspectorDrawerProps {
   branch: SideBranchRecord | null;
   entries: TranscriptEntry[];
+  sessionId?: string;
+  workspacePath?: string;
   siblingBranches?: SideBranchRecord[];
   agentNameById?: ReadonlyMap<string, string>;
   isStreaming?: boolean;
   isLanding?: boolean;
+  initialReopened?: boolean;
   messages: Messages;
   onClose: () => void;
   onLand?: (branchId: string, options?: { switchAdopted?: boolean }) => void;
@@ -61,44 +65,23 @@ export interface BranchInspectorDrawerProps {
   onPeekBranch?: (branchId: string) => Promise<BranchPeekResult | null>;
   onSelectBranch?: (branchId: string) => void;
   onSelectEntry?: (entryId: string) => void;
+  onOpenTurnGraph?: (sessionId?: string, branchId?: string) => void;
+  onQuote?: (attachment: ComposerAttachment) => void;
   onOpenFile?: (path: string, line?: number) => void;
   imageResolver?: RemoteImageResolver;
-  onOpenLightbox?: (src: string, alt: string) => void;
-}
-
-function CollapsibleBranchThought({
-  text,
-  streaming,
-  messages,
-}: {
-  text: string;
-  streaming: boolean;
-  messages: Messages;
-}) {
-  const [open, setOpen] = useState(false);
-  return (
-    <div className="branch-card-thought">
-      <button
-        type="button"
-        className="branch-card-thought-toggle"
-        aria-expanded={open}
-        onClick={() => setOpen((v) => !v)}
-      >
-        {open ? <ChevronDown size={11} /> : <ChevronRight size={11} />}
-        <span>{streaming ? messages.thinkingLabel : messages.thoughtLabel}</span>
-      </button>
-      {open && <div className="branch-card-thought-body">{text}</div>}
-    </div>
-  );
+  onOpenLightbox?: (src: string, alt: string, resolvedPath?: string) => void;
 }
 
 export function BranchInspectorDrawer({
   branch,
   entries,
+  sessionId,
+  workspacePath,
   siblingBranches = [],
   agentNameById,
   isStreaming = false,
   isLanding = false,
+  initialReopened = false,
   messages,
   onClose,
   onLand,
@@ -110,6 +93,8 @@ export function BranchInspectorDrawer({
   onPeekBranch,
   onSelectBranch,
   onSelectEntry,
+  onOpenTurnGraph,
+  onQuote,
   onOpenFile,
   imageResolver,
   onOpenLightbox,
@@ -121,7 +106,11 @@ export function BranchInspectorDrawer({
   const [confirmReplace, setConfirmReplace] = useState(false);
   const [peekLoading, setPeekLoading] = useState(false);
   const [peekResult, setPeekResult] = useState<BranchPeekResult | null>(null);
+  const [reopened, setReopened] = useState(Boolean(initialReopened));
+  const [moreMenuOpen, setMoreMenuOpen] = useState(false);
   const bodyRef = useRef<HTMLDivElement | null>(null);
+  const followupInputRef = useRef<HTMLTextAreaElement | null>(null);
+  const moreMenuRef = useRef<HTMLDivElement | null>(null);
 
   const branchId = branch?.branchId ?? null;
 
@@ -130,13 +119,28 @@ export function BranchInspectorDrawer({
     setEditingMeta(false);
     setConfirmReplace(false);
     setPeekResult(null);
-  }, [branchId]);
+    setMoreMenuOpen(false);
+    setReopened(Boolean(initialReopened));
+  }, [branchId, initialReopened]);
+
+  useEffect(() => {
+    if (!moreMenuOpen) return;
+    const onDocDown = (e: MouseEvent) => {
+      if (moreMenuRef.current && !moreMenuRef.current.contains(e.target as Node)) {
+        setMoreMenuOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", onDocDown);
+    return () => document.removeEventListener("mousedown", onDocDown);
+  }, [moreMenuOpen]);
 
   useEffect(() => {
     if (!branch) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
-        if (editingMeta) {
+        if (moreMenuOpen) {
+          setMoreMenuOpen(false);
+        } else if (editingMeta) {
           setEditingMeta(false);
         } else if (confirmReplace) {
           setConfirmReplace(false);
@@ -147,7 +151,7 @@ export function BranchInspectorDrawer({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [branch, confirmReplace, editingMeta, onClose]);
+  }, [branch, confirmReplace, editingMeta, moreMenuOpen, onClose]);
 
   const branchBlocks = useMemo(() => {
     if (!branch) return [];
@@ -164,6 +168,11 @@ export function BranchInspectorDrawer({
         e.branchId === branch.branchId &&
         (branch.status === "detached" || !e.detached),
     ).length;
+  }, [branch, entries]);
+
+  const willSummarize = useMemo(() => {
+    if (!branch) return false;
+    return isBranchMultiTurnOrLong(entries, branch.branchId);
   }, [branch, entries]);
 
   const mainlineTurnsSinceFork = useMemo(() => {
@@ -186,6 +195,7 @@ export function BranchInspectorDrawer({
     setTitleDraft(branch.title ?? "");
     setTagsDraft((branch.tags ?? []).join(", "));
     setEditingMeta(true);
+    setMoreMenuOpen(false);
   }, [branch]);
 
   const commitMetaEdit = useCallback(() => {
@@ -220,17 +230,31 @@ export function BranchInspectorDrawer({
     }
   }, [branch, onPeekBranch]);
 
+  const handleReopen = useCallback(() => {
+    setReopened(true);
+    setMoreMenuOpen(false);
+    window.setTimeout(() => followupInputRef.current?.focus(), 0);
+  }, []);
+
   if (!branch) return null;
 
   const displayLabel = resolveBranchDisplayLabel(branch, agentNameById, messages);
   const policyLabel =
     branch.returnPolicy === "direct"
       ? messages.branchCardPolicyDirect
-      : branch.returnPolicy === "agent_decided"
-        ? messages.branchCardPolicyAgentDecided
-        : branch.returnPolicy === "manual"
-          ? messages.branchCardPolicyManual
-          : null;
+      : branch.returnPolicy === "manual" || branch.returnPolicy === "agent_decided"
+        ? messages.branchCardPolicyManual
+        : null;
+
+  // #2: Landed branches default to read-only archive until explicitly reopened
+  const isReadOnlyLanded =
+    branch.status === "landed" && !reopened && !branch.hasUnlandedUpdates;
+
+  const hasOverflowActions = Boolean(
+    (isReadOnlyLanded && onSendBranchPrompt) ||
+      (onLand && branch.status === "active" && hasLandedSibling) ||
+      (onPrune && branch.status === "active"),
+  );
 
   const drawerNode = (
     <div
@@ -322,7 +346,7 @@ export function BranchInspectorDrawer({
               ))}
             </div>
 
-            <div className="branch-drawer-actions">
+            <div className="branch-drawer-actions" ref={moreMenuRef}>
               {onPeekBranch && branch.status !== "detached" && (
                 <button
                   type="button"
@@ -399,20 +423,14 @@ export function BranchInspectorDrawer({
                     <GitMerge size={12} />
                   )}
                   <span>
-                    {hasLandedSibling
-                      ? messages.turnGraphAlsoLandAction
-                      : messages.turnGraphAdoptAction}
+                    {isLanding
+                      ? willSummarize
+                        ? messages.branchSummarizingLand
+                        : messages.branchLandingProgress
+                      : hasLandedSibling
+                        ? messages.turnGraphAlsoLandAction
+                        : messages.turnGraphAdoptAction}
                   </span>
-                </button>
-              )}
-              {onLand && branch.status === "active" && hasLandedSibling && (
-                <button
-                  type="button"
-                  className="tg-action-btn"
-                  disabled={isLanding}
-                  onClick={() => setConfirmReplace(true)}
-                >
-                  <span>{messages.turnGraphReplaceAdoptedAction}</span>
                 </button>
               )}
               {onLand &&
@@ -426,8 +444,18 @@ export function BranchInspectorDrawer({
                       onLand(branch.branchId, { switchAdopted: false })
                     }
                   >
-                    <RefreshCw size={12} />
-                    <span>{messages.turnGraphRelandAction}</span>
+                    {isLanding ? (
+                      <Loader2 size={12} className="spin-icon" />
+                    ) : (
+                      <RefreshCw size={12} />
+                    )}
+                    <span>
+                      {isLanding
+                        ? willSummarize
+                          ? messages.branchSummarizingLand
+                          : messages.branchLandingProgress
+                        : messages.turnGraphRelandAction}
+                    </span>
                   </button>
                 )}
               {branch.status === "landed" &&
@@ -445,17 +473,6 @@ export function BranchInspectorDrawer({
                     <span>{messages.quoteJumpToSource}</span>
                   </button>
                 )}
-              {onPrune && branch.status === "active" && (
-                <button
-                  type="button"
-                  className="tg-icon-btn danger"
-                  aria-label={messages.turnGraphPruneTooltip}
-                  title={messages.turnGraphPruneTooltip}
-                  onClick={() => onPrune(branch.branchId)}
-                >
-                  <Trash2 size={12} />
-                </button>
-              )}
               {onRestoreBranch && branch.status === "detached" && (
                 <button
                   type="button"
@@ -465,6 +482,64 @@ export function BranchInspectorDrawer({
                   <Undo2 size={12} />
                   <span>{messages.turnGraphRestoreTooltip}</span>
                 </button>
+              )}
+              {hasOverflowActions && (
+                <button
+                  type="button"
+                  className="tg-icon-btn"
+                  data-testid="branch-drawer-more-btn"
+                  aria-label={messages.branchCardMoreActions}
+                  title={messages.branchCardMoreActions}
+                  aria-expanded={moreMenuOpen}
+                  onClick={() => setMoreMenuOpen((v) => !v)}
+                >
+                  <MoreHorizontal size={13} />
+                </button>
+              )}
+
+              {moreMenuOpen && (
+                <div className="branch-overflow-menu drawer-menu" role="menu">
+                  {isReadOnlyLanded && onSendBranchPrompt && (
+                    <button
+                      type="button"
+                      className="branch-overflow-item"
+                      role="menuitem"
+                      data-testid="branch-reopen-btn"
+                      onClick={handleReopen}
+                    >
+                      <RotateCcw size={12} />
+                      <span>{messages.branchReopenAction}</span>
+                    </button>
+                  )}
+                  {onLand && branch.status === "active" && hasLandedSibling && (
+                    <button
+                      type="button"
+                      className="branch-overflow-item"
+                      role="menuitem"
+                      onClick={() => {
+                        setConfirmReplace(true);
+                        setMoreMenuOpen(false);
+                      }}
+                    >
+                      <GitMerge size={12} />
+                      <span>{messages.turnGraphReplaceAdoptedAction}</span>
+                    </button>
+                  )}
+                  {onPrune && branch.status === "active" && (
+                    <button
+                      type="button"
+                      className="branch-overflow-item danger"
+                      role="menuitem"
+                      onClick={() => {
+                        onPrune(branch.branchId);
+                        setMoreMenuOpen(false);
+                      }}
+                    >
+                      <Trash2 size={12} />
+                      <span>{messages.turnGraphPruneTooltip}</span>
+                    </button>
+                  )}
+                </div>
               )}
             </div>
           </div>
@@ -622,100 +697,21 @@ export function BranchInspectorDrawer({
           {branchBlocks.length === 0 ? (
             <div className="tg-empty">{messages.turnGraphStatusReady}</div>
           ) : (
-            branchBlocks.map((block) => {
-              if (block.kind === "trace") {
-                return (
-                  <div
-                    key={block.key}
-                    style={{ display: "flex", flexDirection: "column", gap: 6 }}
-                  >
-                    {block.items.map((item) => {
-                      if (item.kind === "thought") {
-                        return (
-                          <CollapsibleBranchThought
-                            key={item.key}
-                            text={item.entry.text}
-                            streaming={!item.entry.completedAt}
-                            messages={messages}
-                          />
-                        );
-                      }
-                      return (
-                        <div
-                          key={item.key}
-                          style={{ display: "flex", flexDirection: "column", gap: 4 }}
-                        >
-                          {item.entries.map((tc) => {
-                            const branchTool = describeBranchMcpTool(tc, messages);
-                            return (
-                              <div key={tc.id} className="branch-drawer-tool-row">
-                                {branchTool ? (
-                                  <GitBranch size={11.5} />
-                                ) : (
-                                  <Wrench size={11.5} />
-                                )}
-                                <span style={{ flex: 1, minWidth: 0 }}>
-                                  {branchTool ? branchTool.summary : tc.title}
-                                </span>
-                                <span className="tg-status-chip">{tc.status}</span>
-                              </div>
-                            );
-                          })}
-                        </div>
-                      );
-                    })}
-                  </div>
-                );
-              }
-
-              const entry = block.entry;
-              if (entry.type === "user_prompt") {
-                return (
-                  <div key={block.key} className="branch-drawer-user-msg">
-                    {entry.text}
-                  </div>
-                );
-              }
-              if (entry.type === "assistant_message") {
-                return (
-                  <div key={block.key} className="branch-drawer-assistant-msg">
-                    <div className="branch-drawer-assistant-head">
-                      <ProviderGlyph
-                        agentId={entry.agentId || branch.agentProfileId}
-                        size={13}
-                        branded
-                      />
-                      <span>
-                        {resolveAgentDisplayName(
-                          entry.agentId || branch.agentProfileId,
-                          agentNameById,
-                        )}
-                      </span>
-                      {entry.modelLabel && (
-                        <span className="tg-tag">{entry.modelLabel}</span>
-                      )}
-                    </div>
-                    <MarkdownView
-                      content={entry.text}
-                      streaming={Boolean(entry.isStreaming)}
-                      copyLabel={messages.copyCode}
-                      copiedLabel={messages.copied}
-                      onOpenFile={onOpenFile}
-                      imageResolver={imageResolver}
-                      onOpenLightbox={onOpenLightbox}
-                    />
-                  </div>
-                );
-              }
-              if (entry.type === "local_shell") {
-                return (
-                  <div key={block.key} className="branch-drawer-tool-row">
-                    <span>$ {entry.command}</span>
-                  </div>
-                );
-              }
-              return null;
-            })
+            <BranchThreadBlocksView
+              blocks={branchBlocks}
+              fallbackAgentId={branch.agentProfileId}
+              agentNameById={agentNameById}
+              sessionId={sessionId}
+              workspacePath={workspacePath}
+              sessionSettled={!isStreaming}
+              messages={messages}
+              onOpenFile={onOpenFile}
+              imageResolver={imageResolver}
+              onOpenLightbox={onOpenLightbox}
+              onQuote={onQuote}
+              onInspectBranch={onSelectBranch}
+              onOpenTurnGraph={onOpenTurnGraph}
+            />
           )}
         </div>
 
@@ -734,10 +730,19 @@ export function BranchInspectorDrawer({
                 </button>
               )}
             </div>
+          ) : isReadOnlyLanded ? (
+            <div
+              className="branch-drawer-readonly-bar"
+              data-testid="branch-readonly-archive-bar"
+            >
+              <Lock size={12.5} />
+              <span>{messages.branchReadOnlyArchiveBadge}</span>
+            </div>
           ) : (
             onSendBranchPrompt && (
               <div className="branch-drawer-compose">
                 <textarea
+                  ref={followupInputRef}
                   className="branch-drawer-textarea"
                   rows={2}
                   aria-label={messages.turnGraphFollowupAria}

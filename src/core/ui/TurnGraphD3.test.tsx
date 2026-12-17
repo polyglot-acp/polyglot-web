@@ -248,10 +248,10 @@ describe("TurnGraphD3 & AnchorSideBranchesStrip (ADR 0007)", () => {
     fireEvent.keyDown(followupInput, { key: "Enter", keyCode: 13 });
     expect(onSend).toHaveBeenCalledWith("br-agy", "测试中文输入法");
 
-    // Explicit secondary Replace Adopted triggers confirmation, then sends `switchAdopted: true`
+    // Explicit secondary Replace Adopted lives inside the `···` overflow menu, triggers confirmation, then sends `switchAdopted: true`
+    fireEvent.click(screen.getByTestId("branch-drawer-more-btn"));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Replace adopted" }));
     fireEvent.click(screen.getByRole("button", { name: "Replace adopted" }));
-    const confirmBtns = screen.getAllByRole("button", { name: "Replace adopted" });
-    fireEvent.click(confirmBtns[confirmBtns.length - 1]);
     expect(onLand).toHaveBeenCalledWith("br-agy", { switchAdopted: true });
 
     // Close drawer via Escape
@@ -263,15 +263,21 @@ describe("TurnGraphD3 & AnchorSideBranchesStrip (ADR 0007)", () => {
     fireEvent.click(screen.getByTitle("Restore pruned side branch"));
     expect(onRestore).toHaveBeenCalledWith("br-pruned");
 
-    // 6. Fork, Prune, Reset with confirmation, and Undo Reset
+    // 6. Fork, Prune, Reset with confirmation (#16: hidden on u1 Turn 1, available on u2 with includeAnchor + prefillText), and Undo Reset
     fireEvent.click(screen.getAllByTitle("Fork a side branch from this turn")[0]);
     expect(onFork).toHaveBeenCalledWith("u1");
     fireEvent.click(screen.getByTitle("Prune side branch (move to detached)"));
     expect(onPrune).toHaveBeenCalledWith("br-agy");
-    fireEvent.click(screen.getAllByTitle("Reset mainline to this anchor (undoable)")[0]);
+    const u1Row = screen.getByTestId("tg-row-u1");
+    expect(u1Row.querySelector('[title="Reset mainline to this anchor (undoable)"]')).toBeNull();
+    const u2Row = screen.getByTestId("tg-row-u2");
+    fireEvent.click(u2Row.querySelector('[title="Reset mainline to this anchor (undoable)"]')!);
     expect(onReset).not.toHaveBeenCalled();
     fireEvent.click(screen.getByTestId("tg-reset-confirm-btn"));
-    expect(onReset).toHaveBeenCalledWith("u1");
+    expect(onReset).toHaveBeenCalledWith("u2", {
+      includeAnchor: true,
+      prefillText: "Unbranched mainline follow-up turn",
+    });
     fireEvent.click(screen.getByRole("button", { name: "Undo reset" }));
     expect(onUndo).toHaveBeenCalledTimes(1);
   });
@@ -347,5 +353,222 @@ describe("TurnGraphD3 & AnchorSideBranchesStrip (ADR 0007)", () => {
     expect(onLandBranches).toHaveBeenCalledWith(["br-1", "br-2"], {
       switchAdopted: false,
     });
+  });
+
+  it("collapses shared mergeGroupId into ONE Lane 0 node (#1), emits filtered mainlineBreak (#8), and hides Reset on U_1 & tail (#15, #16)", () => {
+    const v2Entries: TranscriptEntry[] = [
+      { type: "user_prompt", id: "u1", text: "Turn 1 prompt" },
+      {
+        type: "assistant_message",
+        id: "land-a",
+        agentId: "codex",
+        summaryOfBranchId: "br-a",
+        mergeGroupId: "mg-1",
+        text: "Codex landed summary",
+      },
+      {
+        type: "assistant_message",
+        id: "land-b",
+        agentId: "agy",
+        summaryOfBranchId: "br-b",
+        mergeGroupId: "mg-1",
+        text: "Agy landed summary",
+      },
+      { type: "user_prompt", id: "u2", text: "Middle unbranched turn" },
+      { type: "assistant_message", id: "a2", agentId: "codex", text: "Middle reply" },
+      { type: "user_prompt", id: "u3", text: "Turn 3 prompt" },
+      { type: "assistant_message", id: "a3", agentId: "codex", text: "Tail mainline reply" },
+    ];
+    const v2Branches: SideBranchRecord[] = [
+      {
+        branchId: "br-a",
+        anchorEntryId: "u1",
+        agentProfileId: "codex",
+        status: "landed",
+        mainlineEpoch: 1,
+        summaryEntryId: "land-a",
+        mergeGroupId: "mg-1",
+        createdAt: "2026-12-17T00:00:00Z",
+      },
+      {
+        branchId: "br-b",
+        anchorEntryId: "u1",
+        agentProfileId: "agy",
+        status: "landed",
+        mainlineEpoch: 1,
+        summaryEntryId: "land-b",
+        mergeGroupId: "mg-1",
+        createdAt: "2026-12-17T00:00:01Z",
+      },
+      {
+        branchId: "br-c",
+        anchorEntryId: "u3",
+        agentProfileId: "agy",
+        status: "active",
+        mainlineEpoch: 1,
+        createdAt: "2026-12-17T00:00:02Z",
+      },
+    ];
+
+    // #1: Single converged Lane 0 merge node with BOTH dashed land arcs targeting it
+    const fullLayout = computeTurnGraphLayout(v2Entries, v2Branches);
+    const mergedNode = fullLayout.nodes.find((n) => n.id === "merge:mg-1");
+    expect(mergedNode).toBeDefined();
+    expect(mergedNode?.lane).toBe(0);
+    expect(mergedNode?.mergedBranchIds).toEqual(["br-a", "br-b"]);
+    const landEdges = fullLayout.edges.filter(
+      (e) => e.kind === "land" && e.toRow === mergedNode?.row && e.toLane === 0,
+    );
+    expect(landEdges).toHaveLength(2);
+
+    // #8: Filtering by "agy" hides u2/a2 between merge:mg-1 and u3 -> emits mainlineBreak!
+    const filteredLayout = computeTurnGraphLayout(v2Entries, v2Branches, {
+      providerFilter: "agy",
+    });
+    const breakEdge = filteredLayout.edges.find((e) => e.kind === "mainlineBreak");
+    expect(breakEdge).toBeDefined();
+    expect(breakEdge?.skippedTurns).toBe(2);
+
+    // Render and verify Reset hidden on u1 (#16) and tail a3 (#15), plus break pill on filter
+    render(
+      <TurnGraphD3
+        entries={v2Entries}
+        sideBranches={v2Branches}
+        mainlineEpoch={1}
+        messages={MESSAGES.en}
+        onResetMainline={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByTestId("tg-row-merge:mg-1")).toBeInTheDocument();
+    expect(
+      screen.getByTestId("tg-row-u1").querySelector('[title="Reset mainline to this anchor (undoable)"]'),
+    ).toBeNull();
+    expect(
+      screen.getByTestId("tg-row-a3").querySelector('[title="Reset mainline to this anchor (undoable)"]'),
+    ).toBeNull();
+    expect(
+      screen.getByTestId("tg-row-u2").querySelector('[title="Reset mainline to this anchor (undoable)"]'),
+    ).not.toBeNull();
+
+    // Filter to Agy via provider filter -> renders `tg-mainline-break`
+    fireEvent.click(screen.getByRole("combobox", { name: "Filter branches by agent" }));
+    fireEvent.click(screen.getByRole("option", { name: /agy/i }));
+    expect(screen.getByTestId("tg-mainline-break")).toHaveTextContent(/2 turns hidden/);
+  });
+
+  it("auto-hides strip when all branches landed (#4), caps 10-model tab strip to <=2 cards (#3), enforces read-only landed archive (#2), and shows summarizing spinner + mainline-parity trace (#12, #13)", () => {
+    // 1. #4: Auto-hide strip completely when 0 active branches remain
+    const { container: allLandedContainer } = render(
+      <AnchorSideBranchesStrip
+        anchorEntryId="u1"
+        branches={[
+          {
+            branchId: "br-landed-only",
+            anchorEntryId: "u1",
+            agentProfileId: "codex",
+            status: "landed",
+            mainlineEpoch: 1,
+            summaryEntryId: "land-1",
+            createdAt: "2026-12-17T00:00:00Z",
+          },
+        ]}
+        entries={entries}
+        messages={MESSAGES.en}
+        onInspectBranch={vi.fn()}
+      />,
+    );
+    expect(allLandedContainer.firstChild).toBeNull();
+
+    // 2. #3 + #12 + #13: 6 active models render scrollable tab bar + at most 2 cards simultaneously + real TraceCluster & telemetry + summarizing spinner
+    const sixBranches: SideBranchRecord[] = Array.from({ length: 6 }, (_, i) => ({
+      branchId: `br-slot-${i}`,
+      anchorEntryId: "u1",
+      agentProfileId: i % 2 === 0 ? "codex" : "agy",
+      status: "active",
+      mainlineEpoch: 1,
+      title: `Model Slot ${i + 1}`,
+      createdAt: `2026-12-17T00:00:0${i}Z`,
+    }));
+    const sixEntries: TranscriptEntry[] = [
+      { type: "user_prompt", id: "u1", text: "Bench 6 models" },
+      {
+        type: "thought",
+        id: "th-s0",
+        branchId: "br-slot-0",
+        text: "Reasoning with **Markdown** inside branch.",
+        startedAt: "2026-12-17T00:00:00Z",
+        completedAt: "2026-12-17T00:00:02Z",
+      },
+      {
+        type: "assistant_message",
+        id: "a-s0-1",
+        branchId: "br-slot-0",
+        agentId: "codex",
+        modelLabel: "gpt-5-codex",
+        turnDurationMs: 1200,
+        turnUsage: { totalTokens: 640 },
+        text: "Turn 1 reply from slot 1.",
+      },
+      { type: "user_prompt", id: "u-s0-2", branchId: "br-slot-0", text: "Second turn" },
+      {
+        type: "assistant_message",
+        id: "a-s0-2",
+        branchId: "br-slot-0",
+        agentId: "codex",
+        modelLabel: "gpt-5-codex",
+        text: "Turn 2 reply from slot 1.",
+      },
+    ];
+
+    const { unmount } = render(
+      <AnchorSideBranchesStrip
+        anchorEntryId="u1"
+        branches={sixBranches}
+        entries={sixEntries}
+        landingBranchIds={new Set(["br-slot-0"])}
+        messages={MESSAGES.en}
+        onInspectBranch={vi.fn()}
+        onLandBranch={vi.fn()}
+      />,
+    );
+    expect(screen.getAllByRole("tab")).toHaveLength(6);
+    expect(screen.getByTestId("branch-compare-grid").querySelectorAll("article.branch-card")).toHaveLength(2);
+    // #12: Multi-turn branch shows Summarizing… while landing
+    expect(screen.getByText("Summarizing…")).toBeInTheDocument();
+    // #13: Real mainline TraceCluster (duration 2.0s + Markdown thought + telemetry 640 tok)
+    expect(screen.getByText("2.0s")).toBeInTheDocument();
+    expect(screen.getByText("640 tok")).toBeInTheDocument();
+
+    // Switching tab swaps active card without exceeding 2 cards
+    fireEvent.click(screen.getByRole("tab", { name: /Model Slot 5/ }));
+    expect(screen.getByTestId("branch-card-br-slot-4")).toBeInTheDocument();
+    expect(screen.getByTestId("branch-compare-grid").querySelectorAll("article.branch-card")).toHaveLength(2);
+    unmount();
+
+    // 3. #2: Landed branch in BranchInspectorDrawer is read-only archive until explicitly reopened via `···` -> Reopen branch
+    const onSend = vi.fn();
+    render(
+      <TurnGraphD3
+        entries={entries}
+        sideBranches={branches}
+        mainlineEpoch={1}
+        messages={MESSAGES.en}
+        onSendBranchPrompt={onSend}
+      />,
+    );
+    fireEvent.click(screen.getByTestId("tg-row-branch:br-codex"));
+    expect(screen.getByTestId("branch-readonly-archive-bar")).toHaveTextContent(
+      "Landed to mainline · Read-only archive",
+    );
+    expect(screen.queryByLabelText("Branch follow-up prompt")).toBeNull();
+
+    // Reopen via overflow `···` menu unlocks the follow-up composer
+    fireEvent.click(screen.getByTestId("branch-drawer-more-btn"));
+    fireEvent.click(screen.getByTestId("branch-reopen-btn"));
+    const reopenedInput = screen.getByLabelText("Branch follow-up prompt");
+    fireEvent.change(reopenedInput, { target: { value: "Reopened follow-up" } });
+    fireEvent.keyDown(reopenedInput, { key: "Enter", keyCode: 13 });
+    expect(onSend).toHaveBeenCalledWith("br-codex", "Reopened follow-up");
   });
 });

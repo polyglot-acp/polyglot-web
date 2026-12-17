@@ -1551,14 +1551,50 @@ function applySingleDeltaOp(state: RemoteSessionState, op: DeltaOp): RemoteSessi
     }
 
     case "mainline_reset": {
-      const nextEpoch = typeof op.mainlineEpoch === "number" ? op.mainlineEpoch : state.mainlineEpoch ?? 0;
+      const prevEpoch = state.mainlineEpoch ?? 0;
+      const nextEpoch = typeof op.mainlineEpoch === "number" ? op.mainlineEpoch : prevEpoch;
       const detachedEntries = new Set(op.detachedEntryIds ?? []);
       const detachedBranches = new Set(op.detachedBranchIds ?? []);
-      const nextBranches = (state.sideBranches ?? []).map((b) =>
-        detachedBranches.has(b.branchId)
-          ? { ...b, status: "detached" as const, detachedAtEpoch: nextEpoch }
-          : b,
-      );
+      const unlandedBranches = new Set(op.unlandedBranchIds ?? []);
+
+      // #14: Defensively catch any surviving landed branch whose summaryEntryId was detached
+      for (const b of state.sideBranches ?? []) {
+        if (
+          !detachedBranches.has(b.branchId) &&
+          b.status === "landed" &&
+          b.summaryEntryId &&
+          detachedEntries.has(b.summaryEntryId)
+        ) {
+          unlandedBranches.add(b.branchId);
+        }
+      }
+
+      // #15: Clean no-op guard
+      if (
+        detachedEntries.size === 0 &&
+        detachedBranches.size === 0 &&
+        unlandedBranches.size === 0 &&
+        nextEpoch === prevEpoch
+      ) {
+        return state;
+      }
+
+      const nextBranches = (state.sideBranches ?? []).map((b) => {
+        if (detachedBranches.has(b.branchId)) {
+          return { ...b, status: "detached" as const, detachedAtEpoch: nextEpoch };
+        }
+        if (unlandedBranches.has(b.branchId)) {
+          return {
+            ...b,
+            status: "active" as const,
+            summaryEntryId: null,
+            mergeGroupId: null,
+            landedBy: undefined,
+            hasUnlandedUpdates: false,
+          };
+        }
+        return b;
+      });
       const nextHandles = (state.branchHandles ?? []).map((h) =>
         h.status === "active" &&
         (h.mainlineEpoch < nextEpoch || detachedBranches.has(h.branchId))
@@ -1585,15 +1621,47 @@ function applySingleDeltaOp(state: RemoteSessionState, op: DeltaOp): RemoteSessi
       const nextEpoch = typeof op.mainlineEpoch === "number" ? op.mainlineEpoch : state.mainlineEpoch ?? 0;
       const restoredEntries = new Set(op.restoredEntryIds ?? []);
       const restoredBranches = new Set(op.restoredBranchIds ?? []);
-      const nextBranches = (state.sideBranches ?? []).map((b) =>
-        restoredBranches.has(b.branchId)
-          ? {
-              ...b,
-              status: b.summaryEntryId ? ("landed" as const) : ("active" as const),
-              detachedAtEpoch: null,
-            }
-          : b,
+      const nextEntries = state.entries.map((e) =>
+        restoredEntries.has(e.id) ? { ...e, detached: false, detachedAtEpoch: null } : e,
       );
+
+      // #14: Re-link any surviving active branch whose mainline landed summary was just restored
+      const restoredSummaryByBranchId = new Map<
+        string,
+        Extract<TranscriptEntry, { type: "assistant_message" }>
+      >();
+      for (const e of nextEntries) {
+        if (
+          restoredEntries.has(e.id) &&
+          !e.branchId &&
+          !e.detached &&
+          e.type === "assistant_message" &&
+          e.summaryOfBranchId
+        ) {
+          restoredSummaryByBranchId.set(e.summaryOfBranchId, e);
+        }
+      }
+
+      const nextBranches = (state.sideBranches ?? []).map((b) => {
+        if (restoredBranches.has(b.branchId)) {
+          return {
+            ...b,
+            status: b.summaryEntryId ? ("landed" as const) : ("active" as const),
+            detachedAtEpoch: null,
+          };
+        }
+        const restoredSummary = restoredSummaryByBranchId.get(b.branchId);
+        if (b.status === "active" && restoredSummary) {
+          return {
+            ...b,
+            status: "landed" as const,
+            summaryEntryId: restoredSummary.id,
+            mergeGroupId: restoredSummary.mergeGroupId ?? b.mergeGroupId ?? null,
+            landedBy: restoredSummary.landedBy ?? b.landedBy,
+          };
+        }
+        return b;
+      });
       return {
         ...state,
         mainlineEpoch: nextEpoch,
@@ -1602,9 +1670,7 @@ function applySingleDeltaOp(state: RemoteSessionState, op: DeltaOp): RemoteSessi
           mainlineEpoch: nextEpoch,
           activeBranchCount: countActiveBranches(nextBranches),
         },
-        entries: state.entries.map((e) =>
-          restoredEntries.has(e.id) ? { ...e, detached: false, detachedAtEpoch: null } : e,
-        ),
+        entries: nextEntries,
         sideBranches: nextBranches,
       };
     }

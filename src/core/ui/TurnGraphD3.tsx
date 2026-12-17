@@ -1,12 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import * as d3 from "d3";
+import { select } from "d3-selection";
+import { easeCubicOut } from "d3-ease";
+import "d3-transition";
 import {
   Check,
   Eye,
   FolderGit2,
   GitBranch,
   GitMerge,
+  Loader2,
   Maximize2,
   Pin,
   RefreshCw,
@@ -45,6 +48,11 @@ import {
 
 export type { BranchMetadataUpdate };
 
+export interface MainlineResetTriggerOptions {
+  includeAnchor?: boolean;
+  prefillText?: string;
+}
+
 export interface TurnGraphD3Props {
   entries: TranscriptEntry[];
   sideBranches: SideBranchRecord[];
@@ -52,6 +60,7 @@ export interface TurnGraphD3Props {
   agents?: HubNodeAgent[];
   streamingBranchIds?: ReadonlySet<string>;
   landingBranchIds?: ReadonlySet<string>;
+  focusedBranchId?: string | null;
   messages?: Messages;
   expanded?: boolean;
   onFork?: (anchorEntryId: string) => void;
@@ -66,10 +75,14 @@ export interface TurnGraphD3Props {
   onSendBranchPrompt?: (branchId: string, prompt: string) => void;
   onCancelBranch?: (branchId: string) => void;
   onPeekBranch?: (branchId: string) => Promise<BranchPeekResult | null>;
-  onResetMainline?: (anchorEntryId: string) => void;
+  onResetMainline?: (
+    anchorEntryId: string,
+    options?: MainlineResetTriggerOptions,
+  ) => void;
   onUndoReset?: () => void;
   onSelectEntry?: (entryId: string) => void;
   onInspectBranch?: (branchId: string) => void;
+  onOpenTurnGraph?: (sessionId?: string, branchId?: string) => void;
   onLoadEarlier?: () => void;
   onOpenFile?: (path: string, line?: number) => void;
   imageResolver?: RemoteImageResolver;
@@ -167,6 +180,7 @@ export function TurnGraphD3({
   agents,
   streamingBranchIds,
   landingBranchIds,
+  focusedBranchId = null,
   messages: providedMessages,
   expanded = false,
   onFork,
@@ -182,6 +196,7 @@ export function TurnGraphD3({
   onUndoReset,
   onSelectEntry,
   onInspectBranch,
+  onOpenTurnGraph,
   onLoadEarlier,
   onOpenFile,
   imageResolver,
@@ -201,13 +216,14 @@ export function TurnGraphD3({
   const [editingBranchId, setEditingBranchId] = useState<string | null>(null);
   const [titleDraft, setTitleDraft] = useState("");
   const [tagsDraft, setTagsDraft] = useState("");
-  const [pendingResetAnchorId, setPendingResetAnchorId] = useState<string | null>(
+  const [pendingResetNode, setPendingResetNode] = useState<TurnGraphNode | null>(
     null,
   );
   const [expandedModalOpen, setExpandedModalOpen] = useState(false);
   const [themeRevision, setThemeRevision] = useState(0);
 
   const svgRef = useRef<SVGSVGElement | null>(null);
+  const rowsRef = useRef<HTMLDivElement | null>(null);
 
   // Re-read CSS custom properties whenever user switches theme or accent preset.
   useEffect(() => {
@@ -326,7 +342,33 @@ export function TurnGraphD3({
     [layout.nodes],
   );
 
-  // Ancestry highlight sets for hover interaction (ADR 0007 §6.1)
+  // Scroll to focusedBranchId when routed from polyglot_branch_peek (#11)
+  useEffect(() => {
+    if (!focusedBranchId || !rowsRef.current) return;
+    const targetId = `branch:${focusedBranchId}`;
+    const escaped =
+      typeof CSS !== "undefined" && typeof CSS.escape === "function"
+        ? CSS.escape(targetId)
+        : targetId.replaceAll('"', '\\"');
+    const el = rowsRef.current.querySelector<HTMLElement>(
+      `[data-testid="tg-row-${escaped}"]`,
+    );
+    if (el && typeof el.scrollIntoView === "function") {
+      el.scrollIntoView({ behavior: "smooth", block: "center" });
+    }
+  }, [focusedBranchId, layout.nodes.length]);
+
+  const breakBeforeRow = useMemo(() => {
+    const map = new Map<number, number>();
+    for (const edge of layout.edges) {
+      if (edge.kind === "mainlineBreak" && (edge.skippedTurns ?? 0) > 0) {
+        map.set(edge.toRow, edge.skippedTurns!);
+      }
+    }
+    return map;
+  }, [layout.edges]);
+
+  // Ancestry highlight sets for hover interaction (ADR 0007 §6.1 + v2 merge groups)
   const hoverHighlight = useMemo(() => {
     if (!hoveredNodeId) return null;
     const node = layout.nodes.find((n) => n.id === hoveredNodeId);
@@ -337,23 +379,34 @@ export function TurnGraphD3({
 
     if (node.kind === "side_branch" && node.branchId) {
       if (node.anchorEntryId) nodeIds.add(node.anchorEntryId);
+      if (node.mergeGroupId) nodeIds.add(`merge:${node.mergeGroupId}`);
       if (node.summaryEntryId) nodeIds.add(node.summaryEntryId);
       for (const e of layout.edges) {
         if (e.branchId === node.branchId) edgeIds.add(e.id);
       }
-    } else if (node.kind === "mainline_landed" && node.branchId) {
-      const bNode = layout.nodes.find((n) => n.id === `branch:${node.branchId}`);
-      if (bNode) {
-        nodeIds.add(bNode.id);
-        if (bNode.anchorEntryId) nodeIds.add(bNode.anchorEntryId);
+    } else if (node.kind === "mainline_landed") {
+      const targetBranchIds =
+        node.mergedBranchIds && node.mergedBranchIds.length > 0
+          ? node.mergedBranchIds
+          : node.branchId
+            ? [node.branchId]
+            : [];
+      const bIdSet = new Set(targetBranchIds);
+      for (const bId of targetBranchIds) {
+        const bNode = layout.nodes.find((n) => n.id === `branch:${bId}`);
+        if (bNode) {
+          nodeIds.add(bNode.id);
+          if (bNode.anchorEntryId) nodeIds.add(bNode.anchorEntryId);
+        }
       }
       for (const e of layout.edges) {
-        if (e.branchId === node.branchId) edgeIds.add(e.id);
+        if (e.branchId && bIdSet.has(e.branchId)) edgeIds.add(e.id);
       }
     } else if (node.entryId) {
       for (const other of layout.nodes) {
         if (other.kind === "side_branch" && other.anchorEntryId === node.entryId) {
           nodeIds.add(other.id);
+          if (other.mergeGroupId) nodeIds.add(`merge:${other.mergeGroupId}`);
           if (other.summaryEntryId) nodeIds.add(other.summaryEntryId);
         }
       }
@@ -373,12 +426,12 @@ export function TurnGraphD3({
   );
   const totalHeight = Math.max(ROW_HEIGHT, layout.nodes.length * ROW_HEIGHT);
 
-  // D3 SVG rendering with theme tokens, rounded-elbow paths, transitions, and hover dimming
+  // D3 SVG rendering with explicit modular imports (d3-selection + d3-ease + d3-transition)
   useEffect(() => {
     const svgEl = svgRef.current;
     if (!svgEl) return;
 
-    const svg = d3.select(svgEl);
+    const svg = select(svgEl);
     svg.attr("width", railWidth).attr("height", totalHeight);
 
     const isJsdom =
@@ -387,10 +440,7 @@ export function TurnGraphD3({
       typeof window !== "undefined" &&
       typeof window.matchMedia === "function" &&
       window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    // Reference d3.transition directly so Rollup does not tree-shake d3-transition's
-    // selection.prototype.transition registration (d3 marks sideEffects: false).
-    const hasD3Transition =
-      typeof d3.transition === "function" && typeof svg.transition === "function";
+    const hasD3Transition = typeof svg.transition === "function";
     const useTransition = !isJsdom && !prefersReduced && hasD3Transition;
 
     const laneColor = (lane: number) =>
@@ -422,25 +472,35 @@ export function TurnGraphD3({
       );
 
     const edgeTargetOpacity = (d: TurnGraphEdge) => {
+      if (d.kind === "mainlineBreak") return hoverHighlight ? 0.35 : 0.72;
       if (!hoverHighlight) return d.kind === "mainline" ? 0.85 : 0.95;
       return hoverHighlight.edgeIds.has(d.id) ? 1 : 0.22;
     };
 
     const edgeStrokeWidth = (d: TurnGraphEdge) =>
-      hoverHighlight?.edgeIds.has(d.id)
-        ? 2.5
-        : d.kind === "mainline"
-          ? 2
-          : 1.75;
-    const edgeDash = (d: TurnGraphEdge) => (d.kind === "land" ? "4 3" : null);
+      d.kind === "mainlineBreak"
+        ? 1.5
+        : hoverHighlight?.edgeIds.has(d.id)
+          ? 2.5
+          : d.kind === "mainline"
+            ? 2
+            : 1.75;
+    const edgeDash = (d: TurnGraphEdge) =>
+      d.kind === "land"
+        ? "4 3"
+        : d.kind === "mainlineBreak"
+          ? "3 4"
+          : null;
     const edgeStroke = (d: TurnGraphEdge) =>
-      laneColor(Math.max(d.fromLane, d.toLane));
+      d.kind === "mainlineBreak"
+        ? themeTokens.muted
+        : laneColor(Math.max(d.fromLane, d.toLane));
 
     if (useTransition) {
       edgePaths
         .transition()
         .duration(180)
-        .ease(d3.easeCubicOut)
+        .ease(easeCubicOut)
         .attr("stroke-width", edgeStrokeWidth)
         .attr("stroke-dasharray", edgeDash)
         .attr("stroke", edgeStroke)
@@ -497,7 +557,13 @@ export function TurnGraphD3({
     };
 
     const nodeRadius = (d: TurnGraphNode) =>
-      d.kind === "mainline_landed" ? 5.25 : d.lane === 0 ? 4.75 : 4.5;
+      d.kind === "mainline_landed"
+        ? d.mergedBranchIds && d.mergedBranchIds.length >= 2
+          ? 5.8
+          : 5.25
+        : d.lane === 0
+          ? 4.75
+          : 4.5;
     const nodeStrokeWidth = (d: TurnGraphNode) =>
       d.detached || d.pinned ? 2 : 1.75;
     const nodeDash = (d: TurnGraphNode) => (d.detached ? "2 2" : null);
@@ -506,7 +572,7 @@ export function TurnGraphD3({
       circles
         .transition()
         .duration(180)
-        .ease(d3.easeCubicOut)
+        .ease(easeCubicOut)
         .attr("cx", (d) => laneX(d.lane, leftPad, laneSpacing))
         .attr("cy", (d) => rowY(d.row))
         .attr("r", nodeRadius)
@@ -751,19 +817,21 @@ export function TurnGraphD3({
         )}
 
       {/* Mainline Reset Confirmation Banner */}
-      {pendingResetAnchorId && onResetMainline && (
+      {pendingResetNode && onResetMainline && (
         <div className="tg-confirm-banner" data-testid="tg-reset-confirm">
           <div className="tg-confirm-title">
             {messages.turnGraphResetConfirmTitle}
           </div>
           <div className="tg-confirm-body">
-            {messages.turnGraphResetConfirmBody}
+            {pendingResetNode.kind === "mainline_user"
+              ? messages.turnGraphResetUserConfirmBody
+              : messages.turnGraphResetConfirmBody}
           </div>
           <div className="tg-confirm-actions">
             <button
               type="button"
               className="tg-action-btn"
-              onClick={() => setPendingResetAnchorId(null)}
+              onClick={() => setPendingResetNode(null)}
             >
               {messages.cancel}
             </button>
@@ -772,8 +840,17 @@ export function TurnGraphD3({
               data-testid="tg-reset-confirm-btn"
               className="tg-action-btn danger"
               onClick={() => {
-                onResetMainline(pendingResetAnchorId);
-                setPendingResetAnchorId(null);
+                const isUserPrompt = pendingResetNode.kind === "mainline_user";
+                const targetAnchorId = isUserPrompt
+                  ? pendingResetNode.entryId!
+                  : pendingResetNode.resetAnchorEntryId ?? pendingResetNode.entryId!;
+                onResetMainline(targetAnchorId, {
+                  includeAnchor: isUserPrompt,
+                  ...(isUserPrompt && pendingResetNode.userPromptText
+                    ? { prefillText: pendingResetNode.userPromptText }
+                    : {}),
+                });
+                setPendingResetNode(null);
               }}
             >
               {messages.turnGraphResetConfirmAction}
@@ -852,7 +929,7 @@ export function TurnGraphD3({
             className="tg-svg"
             aria-label={messages.turnGraphRailAria}
           />
-          <div className="tg-rows">
+          <div className="tg-rows" ref={rowsRef}>
             {layout.nodes.map((node) => {
               const hasAdoptedSibling =
                 node.kind === "side_branch" &&
@@ -863,7 +940,8 @@ export function TurnGraphD3({
                 node.branchId && selectedBranchIds.has(node.branchId),
               );
               const isCheckedOut = Boolean(
-                localCheckedOutId && localCheckedOutId === node.branchId,
+                (localCheckedOutId && localCheckedOutId === node.branchId) ||
+                  (focusedBranchId && focusedBranchId === node.branchId),
               );
               const isDimmed = Boolean(
                 hoverHighlight && !hoverHighlight.nodeIds.has(node.id),
@@ -873,6 +951,22 @@ export function TurnGraphD3({
               );
               const visibleTag = node.tags && node.tags.length > 0 ? node.tags[0] : null;
               const extraTagCount = node.tags && node.tags.length > 1 ? node.tags.length - 1 : 0;
+              const skippedTurnsBefore = breakBeforeRow.get(node.row) ?? 0;
+
+              // #15 / #16: Hide Reset on Turn 1 U_1 and on latest tail assistant/merged entry
+              const canResetNode = Boolean(
+                onResetMainline &&
+                  node.lane === 0 &&
+                  node.entryId &&
+                  !node.detached &&
+                  node.kind !== "earlier_anchor_group" &&
+                  !(node.kind === "mainline_user" && node.isFirstMainlineTurn) &&
+                  !(
+                    (node.kind === "mainline_assistant" ||
+                      node.kind === "mainline_landed") &&
+                    node.isLastMainlineEntry
+                  ),
+              );
 
               return (
                 <div
@@ -883,7 +977,9 @@ export function TurnGraphD3({
                   aria-selected={isCheckedOut || isSelected}
                   className={`tg-row ${
                     isCheckedOut ? "active-branch" : ""
-                  } ${node.detached ? "detached" : ""} ${isDimmed ? "dimmed" : ""}`}
+                  } ${node.detached ? "detached" : ""} ${isDimmed ? "dimmed" : ""} ${
+                    skippedTurnsBefore > 0 ? "has-break-before" : ""
+                  }`}
                   style={{ height: ROW_HEIGHT }}
                   onMouseEnter={() => setHoveredNodeId(node.id)}
                   onClick={() => handleRowActivate(node)}
@@ -894,6 +990,15 @@ export function TurnGraphD3({
                     }
                   }}
                 >
+                  {skippedTurnsBefore > 0 && (
+                    <span
+                      className="tg-mainline-break-pill"
+                      data-testid="tg-mainline-break"
+                      aria-label={messages.turnGraphHiddenTurns(skippedTurnsBefore)}
+                    >
+                      ··· {messages.turnGraphHiddenTurns(skippedTurnsBefore)}
+                    </span>
+                  )}
                   <div className="tg-row-left">
                     {node.kind === "side_branch" &&
                       node.branchId &&
@@ -916,8 +1021,18 @@ export function TurnGraphD3({
 
                     <div className="tg-row-content">
                       <div className="tg-row-headline">
-                        {node.agentId && (
-                          <ProviderGlyph agentId={node.agentId} size={12} branded />
+                        {node.mergedAgentIds && node.mergedAgentIds.length >= 2 ? (
+                          <span className="tg-merged-glyphs">
+                            {Array.from(new Set(node.mergedAgentIds))
+                              .slice(0, 3)
+                              .map((agId) => (
+                                <ProviderGlyph key={agId} agentId={agId} size={11.5} branded />
+                              ))}
+                          </span>
+                        ) : (
+                          node.agentId && (
+                            <ProviderGlyph agentId={node.agentId} size={12} branded />
+                          )
                         )}
                         <span className="tg-row-label" title={node.label}>
                           {node.label}
@@ -984,13 +1099,13 @@ export function TurnGraphD3({
                               <GitBranch size={11.5} />
                             </button>
                           )}
-                          {onResetMainline && (
+                          {canResetNode && (
                             <button
                               type="button"
                               className="tg-icon-btn danger"
                               aria-label={messages.turnGraphResetTooltip}
                               title={messages.turnGraphResetTooltip}
-                              onClick={() => setPendingResetAnchorId(node.entryId!)}
+                              onClick={() => setPendingResetNode(node)}
                             >
                               <RotateCcw size={11.5} />
                             </button>
@@ -1077,20 +1192,28 @@ export function TurnGraphD3({
                             className="tg-icon-btn accent"
                             disabled={isLanding}
                             aria-label={
-                              hasAdoptedSibling
-                                ? messages.turnGraphAlsoLandAction
-                                : messages.turnGraphAdoptAction
+                              isLanding
+                                ? messages.branchSummarizingLand
+                                : hasAdoptedSibling
+                                  ? messages.turnGraphAlsoLandAction
+                                  : messages.turnGraphAdoptAction
                             }
                             title={
-                              hasAdoptedSibling
-                                ? messages.turnGraphAlsoLandAction
-                                : messages.turnGraphAdoptAction
+                              isLanding
+                                ? messages.branchSummarizingLand
+                                : hasAdoptedSibling
+                                  ? messages.turnGraphAlsoLandAction
+                                  : messages.turnGraphAdoptAction
                             }
                             onClick={() =>
                               onLand(node.branchId!, { switchAdopted: false })
                             }
                           >
-                            <GitMerge size={11.5} />
+                            {isLanding ? (
+                              <Loader2 size={11.5} className="spin-icon" />
+                            ) : (
+                              <GitMerge size={11.5} />
+                            )}
                           </button>
                         )}
 
@@ -1156,6 +1279,7 @@ export function TurnGraphD3({
           onPeekBranch={onPeekBranch}
           onSelectBranch={(id) => setLocalCheckedOutId(id)}
           onSelectEntry={onSelectEntry}
+          onOpenTurnGraph={onOpenTurnGraph}
           onOpenFile={onOpenFile}
           imageResolver={imageResolver}
           onOpenLightbox={onOpenLightbox}
@@ -1221,6 +1345,8 @@ export function TurnGraphD3({
                     setExpandedModalOpen(false);
                   }}
                   onInspectBranch={onInspectBranch}
+                  onOpenTurnGraph={onOpenTurnGraph}
+                  focusedBranchId={focusedBranchId}
                   onLoadEarlier={onLoadEarlier}
                   onOpenFile={onOpenFile}
                   imageResolver={imageResolver}

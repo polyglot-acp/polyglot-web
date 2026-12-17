@@ -9,7 +9,7 @@ import {
 } from "lucide-react";
 
 import type {
-  BranchReturnPolicy,
+  BroadcastTargetSlot,
   ConnectionConfig,
   HealthResponse,
   HubNodeInfo,
@@ -20,6 +20,7 @@ import type {
   ShellCompletionItem,
   ShellCompletionResult,
   ShellHighlightResult,
+  UiBranchReturnPolicy,
 } from "../api/types";
 import type { HubSocketStatus } from "../api/hubSocket";
 import {
@@ -92,8 +93,10 @@ export interface HeroStageProps {
   runningRemoteShell?: boolean;
   remoteShellInfo?: { platform?: string; shellName?: string } | null;
   defaultSingleRoundDispatch?: boolean;
-  defaultBranchReturnPolicy?: BranchReturnPolicy;
+  defaultBranchReturnPolicy?: UiBranchReturnPolicy;
   agentAutonomousBranchingEnabled?: boolean;
+  savedBroadcastTargets?: BroadcastTargetSlot[];
+  onChangeSavedBroadcastTargets?: (slots: BroadcastTargetSlot[]) => void;
   broadcastToggleSeq?: number;
   onSubmitCloudPrompt: (payload: ComposerSubmitPayload) => void;
   onSubmitHeroRemotePrompt: (
@@ -175,6 +178,8 @@ export function HeroStage({
   defaultSingleRoundDispatch = true,
   defaultBranchReturnPolicy = "direct",
   agentAutonomousBranchingEnabled = true,
+  savedBroadcastTargets,
+  onChangeSavedBroadcastTargets,
   broadcastToggleSeq = 0,
   onSubmitCloudPrompt,
   onSubmitHeroRemotePrompt,
@@ -840,6 +845,8 @@ export function HeroStage({
                       defaultSingleRoundDispatch,
                       defaultBranchReturnPolicy,
                       agentAutonomousBranchingEnabled,
+                      savedBroadcastTargets,
+                      onChangeSavedBroadcastTargets,
                       broadcastToggleSeq,
                       onSetConfig: handleHeroSetConfig,
                       onSwitchProvider: setSelectedRemoteAgentId,

@@ -874,12 +874,16 @@ export class HubSocket {
       payload.disposeUpstream = input.disposeUpstream;
     }
     if (input.landedBy) payload.landedBy = input.landedBy;
+    if (input.mergeGroupId) payload.mergeGroupId = input.mergeGroupId;
+    if (typeof input.skipSummarization === "boolean") {
+      payload.skipSummarization = input.skipSummarization;
+    }
 
     const res = await this.sendRpc<Partial<BranchLandResult>>(
       "session.branch.land",
       payload,
       input.nodeId,
-      30_000,
+      45_000,
     );
     return {
       sessionId: res.sessionId ?? input.sessionId,
@@ -895,6 +899,12 @@ export class HubSocket {
         : {}),
       ...(typeof res.replacedExisting === "boolean"
         ? { replacedExisting: res.replacedExisting }
+        : {}),
+      ...(typeof res.mergeGroupId === "string" && res.mergeGroupId
+        ? { mergeGroupId: res.mergeGroupId }
+        : {}),
+      ...(typeof res.summarized === "boolean"
+        ? { summarized: res.summarized }
         : {}),
     };
   }
@@ -918,17 +928,24 @@ export class HubSocket {
       payload.disposeUpstream = input.disposeUpstream;
     }
     if (input.landedBy) payload.landedBy = input.landedBy;
+    if (input.mergeGroupId) payload.mergeGroupId = input.mergeGroupId;
+    if (typeof input.skipSummarization === "boolean") {
+      payload.skipSummarization = input.skipSummarization;
+    }
 
     const res = await this.sendRpc<Partial<BranchLandBatchResult>>(
       "session.branch.land_batch",
       payload,
       input.nodeId,
-      30_000,
+      60_000,
     );
     return {
       sessionId: res.sessionId ?? input.sessionId,
       ...(typeof res.mainlineEpoch === "number"
         ? { mainlineEpoch: res.mainlineEpoch }
+        : {}),
+      ...(typeof res.mergeGroupId === "string" && res.mergeGroupId
+        ? { mergeGroupId: res.mergeGroupId }
         : {}),
       items: Array.isArray(res.items) ? res.items : [],
     };
@@ -1044,6 +1061,9 @@ export class HubSocket {
       anchorEntryId: input.anchorEntryId,
     };
     if (input.reason) payload.reason = input.reason;
+    if (typeof input.includeAnchor === "boolean") {
+      payload.includeAnchor = input.includeAnchor;
+    }
 
     const res = await this.sendRpc<Partial<MainlineResetResult>>(
       "session.mainline.reset",
@@ -1058,9 +1078,13 @@ export class HubSocket {
       mainlineEpoch: typeof res.mainlineEpoch === "number" ? res.mainlineEpoch : 0,
       detachedEntryIds: Array.isArray(res.detachedEntryIds) ? res.detachedEntryIds : [],
       detachedBranchIds: Array.isArray(res.detachedBranchIds) ? res.detachedBranchIds : [],
+      ...(Array.isArray(res.unlandedBranchIds)
+        ? { unlandedBranchIds: res.unlandedBranchIds }
+        : {}),
       invalidatedHandleKeys: Array.isArray(res.invalidatedHandleKeys)
         ? res.invalidatedHandleKeys
         : [],
+      ...(typeof res.noOp === "boolean" ? { noOp: res.noOp } : {}),
     };
   }
 

@@ -1230,39 +1230,58 @@ describe("C2C Desktop WebSocket Remote Workbench", () => {
     });
   });
 
-  it("wires ADR 0007 inline side branches, provenance chip, Turn Graph, Composer 1-round broadcast, and Settings persistence in Demo Mode", async () => {
+  it("wires ADR 0007 v2 converged merge group, auto-hidden strip, read-only landed archive, Turn Graph breaks, Fork Context Strip, Broadcast slot persistence, and 2-mode Settings in Demo Mode", async () => {
     render(<App />);
     fireEvent.click(screen.getByRole("button", { name: /本地预览模式/ }));
 
     fireEvent.click(screen.getByRole("button", { name: /^Home Desktop \(C2C\)/ }));
     fireEvent.click(screen.getByRole("button", { name: /Verify Hub WS ticket auth/ }));
 
-    // 1. Inline AnchorSideBranchesStrip & Landed Provenance Chip render automatically
-    expect(await screen.findByTestId("anchor-branches-strip-demo_u1")).toBeInTheDocument();
-    expect(screen.getByTestId("branch-card-demo-br-agy")).toBeInTheDocument();
-    expect(screen.getByTestId("branch-card-demo-br-codex")).toBeInTheDocument();
+    // 1. #1 & #4: Turn 1 landed siblings render ONE converged MainlineMergeGroupCard and auto-hide strip at demo_u1!
+    expect(await screen.findByTestId("merge-group-demo-mg-1")).toBeInTheDocument();
+    expect(screen.queryByTestId("anchor-branches-strip-demo_u1")).toBeNull();
     expect(screen.getByTestId("branch-provenance-demo-br-codex")).toBeInTheDocument();
 
-    // 2. Clicking the Topbar active branches pill opens ContextPanel straight onto Turn Graph
-    fireEvent.click(screen.getByTestId("topbar-active-branches-pill"));
-    expect(await screen.findByTestId("turn-graph-d3")).toBeInTheDocument();
-    expect(screen.getByTestId("tg-row-branch:demo-br-agy")).toBeInTheDocument();
+    // Turn 2 active branch strip renders with real TraceCluster + polyglot_branch_peek jump
+    expect(screen.getByTestId("anchor-branches-strip-demo_u2")).toBeInTheDocument();
+    expect(screen.getByTestId("branch-card-demo-br-agy")).toBeInTheDocument();
+    expect(screen.getByTestId("branch-mcp-jump-demo_br_agy_peek")).toBeInTheDocument();
 
-    // 3. Clicking the provenance chip opens the unified Branch Inspector Drawer
+    // 2. #2: Clicking provenance link opens BranchInspectorDrawer in read-only archive mode
     fireEvent.click(screen.getByTestId("branch-provenance-demo-br-codex"));
     expect(await screen.findByTestId("tg-branch-checkout")).toBeInTheDocument();
+    expect(screen.getByTestId("branch-readonly-archive-bar")).toBeInTheDocument();
+    expect(screen.queryByLabelText("侧分支追问输入框")).toBeNull();
     fireEvent.keyDown(window, { key: "Escape" });
     await waitFor(() => {
       expect(screen.queryByTestId("tg-branch-checkout")).not.toBeInTheDocument();
     });
 
-    // 4. Composer Multi-Agent Broadcast toggles on, defaults to 1-round auto-exit, and dispatches new branches
+    // 3. #1 & #8 & #11: Clicking Topbar active branches pill opens Turn Graph with converged merge node & filtered break pill
+    fireEvent.click(screen.getByTestId("topbar-active-branches-pill"));
+    expect(await screen.findByTestId("turn-graph-d3")).toBeInTheDocument();
+    expect(screen.getByTestId("tg-row-merge:demo-mg-1")).toBeInTheDocument();
+    expect(screen.getByTestId("tg-row-branch:demo-br-agy")).toBeInTheDocument();
+
+    // 4. #10: Clicking Fork on a mainline turn opens the unified Fork Context Strip in the main Composer
+    const forkButtons = screen.getAllByTitle("从此轮分叉出侧分支");
+    fireEvent.click(forkButtons[0]);
+    expect(screen.getByTestId("composer-fork-strip")).toBeInTheDocument();
+    fireEvent.click(screen.getByTitle("退出分叉 (Esc)"));
+    expect(screen.queryByTestId("composer-fork-strip")).toBeNull();
+
+    // 5. #3, #5a, #5b, #9: Composer Multi-Model Broadcast filters out uninstalled Grok, persists slots, and auto-exits after 1 round
     fireEvent.click(screen.getByTestId("composer-broadcast-toggle"));
     expect(screen.getByTestId("composer-broadcast-strip")).toBeInTheDocument();
     expect(screen.getByTestId("composer-broadcast-oneround")).toHaveAttribute(
       "aria-pressed",
       "true",
     );
+    fireEvent.click(screen.getByRole("combobox", { name: "选择 Agent #1" }));
+    expect(screen.queryByRole("option", { name: /Grok CLI/i })).toBeNull();
+    fireEvent.keyDown(document, { key: "Escape" });
+
+    fireEvent.click(screen.getByTestId("broadcast-add-slot"));
 
     const textarea = screen.getByPlaceholderText(/并行派发指令/);
     fireEvent.change(textarea, { target: { value: "Compare retry backoff policies" } });
@@ -1276,12 +1295,13 @@ describe("C2C Desktop WebSocket Remote Workbench", () => {
       (await screen.findAllByText("Compare retry backoff policies")).length,
     ).toBeGreaterThanOrEqual(2);
 
-    // 5. Settings -> Branching & Dispatch persists single-round + returnPolicy preferences
+    // 6. #9: Settings -> Branching & Dispatch renders 2 clean modes and persists returnPolicy + savedBroadcastTargets
     fireEvent.click(screen.getByRole("button", { name: /偏好设置/ }));
     expect(await screen.findByTestId("settings-branching-card")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Agent 自主合入" })).toBeNull();
 
-    fireEvent.click(screen.getByRole("button", { name: "保持多 Agent 派发态" }));
-    fireEvent.click(screen.getByRole("button", { name: "Agent 自主合入" }));
+    fireEvent.click(screen.getByRole("button", { name: "保持多模型派发态" }));
+    fireEvent.click(screen.getByRole("button", { name: "侧分支" }));
     fireEvent.click(screen.getByRole("button", { name: "关闭" }));
 
     const saved = JSON.parse(localStorage.getItem("polyglot_web_prefs_v1") || "{}") as Record<
@@ -1289,7 +1309,9 @@ describe("C2C Desktop WebSocket Remote Workbench", () => {
       unknown
     >;
     expect(saved.defaultSingleRoundDispatch).toBe(false);
-    expect(saved.defaultBranchReturnPolicy).toBe("agent_decided");
+    expect(saved.defaultBranchReturnPolicy).toBe("manual");
     expect(saved.agentAutonomousBranchingEnabled).toBe(false);
+    expect(Array.isArray(saved.savedBroadcastTargets)).toBe(true);
+    expect((saved.savedBroadcastTargets as unknown[]).length).toBeGreaterThanOrEqual(3);
   });
 });

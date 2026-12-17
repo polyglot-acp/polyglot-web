@@ -26,27 +26,30 @@ import {
   Zap,
 } from "lucide-react";
 
-import type {
-  BackgroundTaskRecord,
-  BranchReturnPolicy,
-  BranchTargetSpec,
-  ComposerAttachment,
-  ComposerShellMode,
-  ComposerWorkflowModeId,
-  HubNodeAgent,
-  ModePreference,
-  NodeFileTransferResultFile,
-  PromptDispatchMode,
-  PromptQueueControlAction,
-  QueuedPromptItem,
-  RemoteCommandSummary,
-  RemoteConfigOption,
-  RemoteSkillSummary,
-  ShellCompletionItem,
-  ShellCompletionResult,
-  ShellHighlightResult,
-  ShellHighlightSpan,
-  SteerPhase,
+import {
+  MAX_BROADCAST_TARGETS,
+  type BackgroundTaskRecord,
+  type BranchReturnPolicy,
+  type BranchTargetSpec,
+  type BroadcastTargetSlot,
+  type ComposerAttachment,
+  type ComposerShellMode,
+  type ComposerWorkflowModeId,
+  type HubNodeAgent,
+  type ModePreference,
+  type NodeFileTransferResultFile,
+  type PromptDispatchMode,
+  type PromptQueueControlAction,
+  type QueuedPromptItem,
+  type RemoteCommandSummary,
+  type RemoteConfigOption,
+  type RemoteSkillSummary,
+  type ShellCompletionItem,
+  type ShellCompletionResult,
+  type ShellHighlightResult,
+  type ShellHighlightSpan,
+  type SteerPhase,
+  type UiBranchReturnPolicy,
 } from "../api/types";
 import {
   BYPASS_PERMISSIONS_MODE_ID,
@@ -56,6 +59,12 @@ import { generateTransferId } from "../c2c/fileTransfer";
 import type { Locale, Messages } from "../i18n/messages";
 import { PROVIDER_CATALOG } from "../theme/presets";
 import { AerospaceSelect, type AerospaceSelectOption } from "./AerospaceSelect";
+import { isAgentAvailable } from "./branchHelpers";
+import {
+  BroadcastSlotPicker,
+  sanitizeBroadcastSlots,
+  slotToBranchTargetSpec,
+} from "./BroadcastSlotPicker";
 import {
   buildShellHighlightedSegments,
   buildSlashCommandCatalog,
@@ -77,10 +86,17 @@ import { ComposerFocusModal } from "./ComposerFocusModal";
 import { LunarPhaseGlyph, lunarPhaseForChoice } from "./LunarPhaseGlyph";
 import { ProviderGlyph } from "./ProviderGlyph";
 
+export interface ComposerForkContext {
+  anchorEntryId: string;
+  turnIndex: number;
+  snippet: string;
+}
+
 export interface ComposerBroadcastSpec {
   targets: BranchTargetSpec[];
+  anchorEntryId?: string;
   autoLand: boolean;
-  returnPolicy: BranchReturnPolicy;
+  returnPolicy: UiBranchReturnPolicy;
   maxRounds?: number;
 }
 
@@ -118,6 +134,10 @@ export interface ComposerRemoteContext {
   defaultSingleRoundDispatch?: boolean;
   defaultBranchReturnPolicy?: BranchReturnPolicy;
   agentAutonomousBranchingEnabled?: boolean;
+  savedBroadcastTargets?: BroadcastTargetSlot[];
+  onChangeSavedBroadcastTargets?: (slots: BroadcastTargetSlot[]) => void;
+  forkContext?: ComposerForkContext | null;
+  onDismissForkContext?: () => void;
   onForceInterruptSteer?: () => void;
   onSetConfig?: (configId: string, value: string) => void;
   onSwitchProvider?: (targetAgentId: string) => void;
@@ -344,11 +364,12 @@ export function Composer({
   // Focused Prompt Editor modal state (mirrors Desktop ComposerFocusDialog)
   const [focusModalOpen, setFocusModalOpen] = useState(false);
 
-  // ADR 0007 Multi-Agent Broadcast state (synced with Settings defaults)
+  // ADR 0007 v2 Multi-Model Broadcast & Unified Fork Strip state
   const availableBroadcastAgents = useMemo(() => {
     const raw = remoteContext?.agents ?? [];
-    return raw.filter((a) => a.installed !== false);
+    return raw.filter(isAgentAvailable);
   }, [remoteContext?.agents]);
+  const forkContext = remoteContext?.forkContext ?? null;
   const canBroadcast = Boolean(
     remoteContext &&
       remoteContext.broadcastSupported !== false &&
@@ -356,24 +377,31 @@ export function Composer({
       shellMode === null,
   );
   const defaultSingleRound = remoteContext?.defaultSingleRoundDispatch ?? true;
-  const defaultReturnPolicy: BranchReturnPolicy =
-    remoteContext?.defaultBranchReturnPolicy ?? "direct";
-  const autonomousEnabled = remoteContext?.agentAutonomousBranchingEnabled ?? true;
+  const defaultReturnPolicy: UiBranchReturnPolicy =
+    remoteContext?.defaultBranchReturnPolicy === "manual" ||
+    remoteContext?.defaultBranchReturnPolicy === "agent_decided"
+      ? "manual"
+      : "direct";
 
   const [broadcastEnabled, setBroadcastEnabled] = useState(false);
-  const [broadcastTargetIds, setBroadcastTargetIds] = useState<string[]>([]);
+  const [broadcastSlots, setBroadcastSlots] = useState<BroadcastTargetSlot[]>([]);
   const [broadcastReturnPolicy, setBroadcastReturnPolicy] =
-    useState<BranchReturnPolicy>(defaultReturnPolicy);
+    useState<UiBranchReturnPolicy>(defaultReturnPolicy);
   const [broadcastOneRound, setBroadcastOneRound] = useState<boolean>(defaultSingleRound);
   const broadcastPolicyTouchedRef = useRef(false);
   const broadcastRoundTouchedRef = useRef(false);
   const lastBroadcastToggleSeqRef = useRef(remoteContext?.broadcastToggleSeq ?? 0);
+  const lastForkAnchorIdRef = useRef<string | null>(null);
+
+  const isMultiTargetPanelOpen = Boolean(
+    shellMode === null && canBroadcast && (broadcastEnabled || forkContext !== null),
+  );
 
   useEffect(() => {
-    if (!broadcastPolicyTouchedRef.current) {
+    if (!broadcastPolicyTouchedRef.current && !forkContext) {
       setBroadcastReturnPolicy(defaultReturnPolicy);
     }
-  }, [defaultReturnPolicy]);
+  }, [defaultReturnPolicy, forkContext]);
 
   useEffect(() => {
     if (!broadcastRoundTouchedRef.current) {
@@ -382,61 +410,100 @@ export function Composer({
   }, [defaultSingleRound]);
 
   useEffect(() => {
-    if (!autonomousEnabled && broadcastReturnPolicy === "agent_decided") {
-      setBroadcastReturnPolicy("manual");
-    }
-  }, [autonomousEnabled, broadcastReturnPolicy]);
-
-  useEffect(() => {
     if (!canBroadcast && broadcastEnabled) {
       setBroadcastEnabled(false);
     }
   }, [broadcastEnabled, canBroadcast]);
 
-  const ensureDefaultBroadcastTargets = useCallback(() => {
-    setBroadcastTargetIds((prev) => {
-      const validPrev = prev.filter((id) =>
-        availableBroadcastAgents.some((a) => a.id === id),
-      );
-      if (validPrev.length > 0) return validPrev;
-      const ordered: string[] = [];
-      if (
-        remoteContext?.agentId &&
-        availableBroadcastAgents.some((a) => a.id === remoteContext.agentId)
-      ) {
-        ordered.push(remoteContext.agentId);
+  const restoreBroadcastSlots = useCallback(() => {
+    const next = sanitizeBroadcastSlots(
+      remoteContext?.savedBroadcastTargets,
+      availableBroadcastAgents,
+      remoteContext?.agentId,
+    );
+    setBroadcastSlots(next);
+  }, [
+    availableBroadcastAgents,
+    remoteContext?.agentId,
+    remoteContext?.savedBroadcastTargets,
+  ]);
+
+  // Restore persisted slots whenever Fork Context opens on a turn
+  useEffect(() => {
+    const anchorId = forkContext?.anchorEntryId ?? null;
+    if (anchorId && anchorId !== lastForkAnchorIdRef.current) {
+      lastForkAnchorIdRef.current = anchorId;
+      restoreBroadcastSlots();
+      broadcastPolicyTouchedRef.current = false;
+      // Forking from a historical turn defaults naturally to interactive side branches
+      setBroadcastReturnPolicy("manual");
+      window.setTimeout(() => activeRef.current?.focus(), 0);
+    } else if (!anchorId) {
+      lastForkAnchorIdRef.current = null;
+    }
+  }, [activeRef, forkContext?.anchorEntryId, restoreBroadcastSlots]);
+
+  // Keep open slots valid if node inventory updates available agents
+  useEffect(() => {
+    if (!isMultiTargetPanelOpen) return;
+    setBroadcastSlots((prev) => {
+      if (prev.length === 0) {
+        return sanitizeBroadcastSlots(
+          remoteContext?.savedBroadcastTargets,
+          availableBroadcastAgents,
+          remoteContext?.agentId,
+        );
       }
-      for (const ag of availableBroadcastAgents) {
-        if (!ordered.includes(ag.id)) ordered.push(ag.id);
-        if (ordered.length >= 2) break;
-      }
-      return ordered;
+      const validIds = new Set(availableBroadcastAgents.map((a) => a.id));
+      const filtered = prev.filter((s) => validIds.has(s.agentId));
+      return filtered.length === prev.length
+        ? prev
+        : sanitizeBroadcastSlots(
+            filtered,
+            availableBroadcastAgents,
+            remoteContext?.agentId,
+          );
     });
-  }, [availableBroadcastAgents, remoteContext?.agentId]);
+  }, [
+    availableBroadcastAgents,
+    isMultiTargetPanelOpen,
+    remoteContext?.agentId,
+    remoteContext?.savedBroadcastTargets,
+  ]);
+
+  const handleChangeBroadcastSlots = useCallback(
+    (next: BroadcastTargetSlot[]) => {
+      const capped = next.slice(0, MAX_BROADCAST_TARGETS);
+      setBroadcastSlots(capped);
+      remoteContext?.onChangeSavedBroadcastTargets?.(capped);
+    },
+    [remoteContext],
+  );
 
   const toggleBroadcastMode = useCallback(() => {
     if (!canBroadcast) return;
+    if (forkContext) {
+      remoteContext?.onDismissForkContext?.();
+      return;
+    }
     setBroadcastEnabled((prev) => {
       const next = !prev;
       if (next) {
-        ensureDefaultBroadcastTargets();
+        restoreBroadcastSlots();
         broadcastPolicyTouchedRef.current = false;
         broadcastRoundTouchedRef.current = false;
-        setBroadcastReturnPolicy(
-          !autonomousEnabled && defaultReturnPolicy === "agent_decided"
-            ? "manual"
-            : defaultReturnPolicy,
-        );
+        setBroadcastReturnPolicy(defaultReturnPolicy);
         setBroadcastOneRound(defaultSingleRound);
       }
       return next;
     });
   }, [
-    autonomousEnabled,
     canBroadcast,
     defaultReturnPolicy,
     defaultSingleRound,
-    ensureDefaultBroadcastTargets,
+    forkContext,
+    remoteContext,
+    restoreBroadcastSlots,
   ]);
 
   useEffect(() => {
@@ -446,16 +513,6 @@ export function Composer({
       toggleBroadcastMode();
     }
   }, [remoteContext?.broadcastToggleSeq, toggleBroadcastMode]);
-
-  const toggleBroadcastTarget = useCallback((agentId: string) => {
-    setBroadcastTargetIds((prev) => {
-      if (prev.includes(agentId)) {
-        return prev.length > 1 ? prev.filter((id) => id !== agentId) : prev;
-      }
-      if (prev.length >= 4) return prev;
-      return [...prev, agentId];
-    });
-  }, []);
 
   const canUseShell = Boolean(remoteContext?.onRunShellCommand);
   const canUploadFiles = Boolean(
@@ -631,15 +688,17 @@ export function Composer({
       ? messages.shellPrivatePlaceholder
       : shellMode === "agentAware"
         ? messages.shellSharedPlaceholder
-        : broadcastEnabled && canBroadcast && broadcastTargetIds.length > 0
-          ? messages.composerBroadcastPlaceholder(broadcastTargetIds.length)
-          : workflowMode
-            ? workflowMode.hintText
-            : canDispatchWhileBusy
-              ? messages.remoteBusyPlaceholder
-              : remoteContext
-                ? messages.remoteComposerPlaceholder(remoteContext.nodeName)
-                : messages.composerPlaceholder;
+        : forkContext && canBroadcast && broadcastSlots.length > 0
+          ? messages.composerForkPlaceholder(broadcastSlots.length)
+          : broadcastEnabled && canBroadcast && broadcastSlots.length > 0
+            ? messages.composerBroadcastPlaceholder(broadcastSlots.length)
+            : workflowMode
+              ? workflowMode.hintText
+              : canDispatchWhileBusy
+                ? messages.remoteBusyPlaceholder
+                : remoteContext
+                  ? messages.remoteComposerPlaceholder(remoteContext.nodeName)
+                  : messages.composerPlaceholder;
 
   const isDisabledSend =
     shellMode !== null
@@ -1178,21 +1237,23 @@ export function Composer({
         const { comment: _unused, ...rest } = a;
         return rest;
       });
-      const effectiveBroadcastTargets =
-        broadcastEnabled && canBroadcast
-          ? broadcastTargetIds.filter((id) =>
-              availableBroadcastAgents.some((a) => a.id === id),
-            )
-          : [];
+      const effectiveBroadcastSlots = isMultiTargetPanelOpen
+        ? broadcastSlots
+            .filter((slot) => availableBroadcastAgents.some((a) => a.id === slot.agentId))
+            .slice(0, MAX_BROADCAST_TARGETS)
+        : [];
       const activeBroadcast: ComposerBroadcastSpec | undefined =
-        effectiveBroadcastTargets.length > 0
+        effectiveBroadcastSlots.length > 0
           ? {
-              targets: effectiveBroadcastTargets.slice(0, 4).map((agentProfileId) => ({
-                agentProfileId,
-              })),
+              targets: effectiveBroadcastSlots.map((slot) =>
+                slotToBranchTargetSpec(slot, availableBroadcastAgents),
+              ),
+              ...(forkContext ? { anchorEntryId: forkContext.anchorEntryId } : {}),
               autoLand: broadcastReturnPolicy === "direct",
               returnPolicy: broadcastReturnPolicy,
-              ...(broadcastOneRound ? { maxRounds: 1 } : {}),
+              ...(broadcastReturnPolicy === "direct" || broadcastOneRound
+                ? { maxRounds: 1 }
+                : {}),
             }
           : undefined;
 
@@ -1207,7 +1268,12 @@ export function Composer({
       setAttachments([]);
       setLatestAddedQuoteId(null);
       setWorkflowMode(null);
-      if (activeBroadcast && broadcastOneRound) {
+      if (forkContext) {
+        remoteContext?.onDismissForkContext?.();
+      } else if (
+        activeBroadcast &&
+        (broadcastOneRound || broadcastReturnPolicy === "direct")
+      ) {
         setBroadcastEnabled(false);
       }
       onSubmit(payload);
@@ -1215,14 +1281,14 @@ export function Composer({
     [
       attachments,
       availableBroadcastAgents,
-      broadcastEnabled,
       broadcastOneRound,
       broadcastReturnPolicy,
-      broadcastTargetIds,
+      broadcastSlots,
       busy,
-      canBroadcast,
       canDispatchWhileBusy,
+      forkContext,
       isDisabledSend,
+      isMultiTargetPanelOpen,
       onChange,
       onSubmit,
       remoteContext,
@@ -1432,6 +1498,13 @@ export function Composer({
       return;
     }
 
+    // 5a. Escape on empty draft dismisses Fork Context Strip
+    if (forkContext !== null && value.length === 0 && e.key === "Escape") {
+      e.preventDefault();
+      remoteContext?.onDismissForkContext?.();
+      return;
+    }
+
     // 5b. Ctrl/Cmd+Shift+E opens Focused Prompt Editor (mirrors Desktop)
     if (
       shellMode === null &&
@@ -1524,14 +1597,18 @@ export function Composer({
         disabled={isDisabledSend}
         onClick={() => handleDispatchSubmit()}
         title={
-          broadcastEnabled && canBroadcast && broadcastTargetIds.length > 0
-            ? messages.composerBroadcastSendAction(broadcastTargetIds.length)
-            : messages.send
+          forkContext && canBroadcast && broadcastSlots.length > 0
+            ? messages.composerForkSendAction(broadcastSlots.length)
+            : broadcastEnabled && canBroadcast && broadcastSlots.length > 0
+              ? messages.composerBroadcastSendAction(broadcastSlots.length)
+              : messages.send
         }
         aria-label={
-          broadcastEnabled && canBroadcast && broadcastTargetIds.length > 0
-            ? messages.composerBroadcastSendAction(broadcastTargetIds.length)
-            : messages.send
+          forkContext && canBroadcast && broadcastSlots.length > 0
+            ? messages.composerForkSendAction(broadcastSlots.length)
+            : broadcastEnabled && canBroadcast && broadcastSlots.length > 0
+              ? messages.composerBroadcastSendAction(broadcastSlots.length)
+              : messages.send
         }
       >
         <ArrowUp size={15} strokeWidth={2.25} />
@@ -1748,15 +1825,15 @@ export function Composer({
               <button
                 type="button"
                 data-testid="composer-broadcast-toggle"
-                className={`composer-ghost-toggle ${broadcastEnabled ? "active" : ""}`}
+                className={`composer-ghost-toggle ${isMultiTargetPanelOpen ? "active" : ""}`}
                 disabled={Boolean(remoteContext.offline)}
                 title={messages.composerBroadcastTooltip}
                 onClick={toggleBroadcastMode}
               >
                 <GitBranch size={12} />
                 <span>
-                  {broadcastEnabled && broadcastTargetIds.length > 0
-                    ? `${messages.composerBroadcastToggle} (${broadcastTargetIds.length})`
+                  {isMultiTargetPanelOpen && broadcastSlots.length > 0
+                    ? `${messages.composerBroadcastToggle} (${broadcastSlots.length})`
                     : messages.composerBroadcastToggle}
                 </span>
               </button>
@@ -1894,57 +1971,77 @@ export function Composer({
         </div>
       )}
 
-      {shellMode === null && broadcastEnabled && canBroadcast && (
-        <div className="composer-broadcast-strip" data-testid="composer-broadcast-strip">
+      {isMultiTargetPanelOpen && (
+        <div
+          className={`composer-broadcast-strip ${forkContext ? "is-fork-context" : ""}`}
+          data-testid={forkContext ? "composer-fork-strip" : "composer-broadcast-strip"}
+        >
+          {forkContext && (
+            <div className="composer-fork-header-row" data-testid="composer-fork-context-banner">
+              <span className="composer-fork-badge">
+                <GitBranch size={11.5} />
+                <span>{messages.composerForkStripTitle(forkContext.turnIndex)}</span>
+              </span>
+              {forkContext.snippet && (
+                <span className="composer-fork-snippet" title={forkContext.snippet}>
+                  · {forkContext.snippet}
+                </span>
+              )}
+              <button
+                type="button"
+                className="composer-mode-exit-btn"
+                title={messages.composerForkDismissTooltip}
+                aria-label={messages.composerForkDismissTooltip}
+                onClick={() => remoteContext?.onDismissForkContext?.()}
+              >
+                <X size={12} />
+              </button>
+            </div>
+          )}
+
           <div className="composer-broadcast-row">
             <span className="composer-broadcast-label">
-              <GitBranch size={11.5} />
+              {!forkContext && <GitBranch size={11.5} />}
               <span>{messages.composerBroadcastTargetsLabel}</span>
               <span className="composer-broadcast-meta mono">
-                {messages.composerBroadcastTargetsCount(broadcastTargetIds.length)} ·{" "}
+                {messages.composerBroadcastTargetsCount(broadcastSlots.length)} ·{" "}
                 {messages.composerBroadcastMaxTargetsHint}
               </span>
             </span>
-            <div className="composer-broadcast-chips">
-              {availableBroadcastAgents.map((ag) => {
-                const selected = broadcastTargetIds.includes(ag.id);
-                const maxed = !selected && broadcastTargetIds.length >= 4;
-                return (
-                  <button
-                    key={ag.id}
-                    type="button"
-                    className={`composer-broadcast-chip ${selected ? "selected" : ""}`}
-                    disabled={maxed}
-                    aria-pressed={selected}
-                    onClick={() => toggleBroadcastTarget(ag.id)}
-                  >
-                    <ProviderGlyph agentId={ag.id} size={12} branded />
-                    <span>{ag.name || ag.id}</span>
-                  </button>
-                );
-              })}
-            </div>
-            <button
-              type="button"
-              className="composer-mode-exit-btn"
-              aria-label={messages.cancel}
-              onClick={() => setBroadcastEnabled(false)}
-            >
-              <X size={12} />
-            </button>
+            {!forkContext && (
+              <button
+                type="button"
+                className="composer-mode-exit-btn"
+                style={{ marginLeft: "auto" }}
+                aria-label={messages.cancel}
+                onClick={() => setBroadcastEnabled(false)}
+              >
+                <X size={12} />
+              </button>
+            )}
           </div>
+
+          <BroadcastSlotPicker
+            agents={availableBroadcastAgents}
+            slots={broadcastSlots}
+            onChangeSlots={handleChangeBroadcastSlots}
+            disabled={Boolean(remoteContext?.offline)}
+            messages={messages}
+          />
+
           <div className="composer-broadcast-row composer-broadcast-policy-row">
             <span className="composer-broadcast-label">
               {messages.composerBroadcastPolicyLabel}
             </span>
-            <div className="composer-broadcast-segmented" role="group" aria-label={messages.composerBroadcastPolicyLabel}>
+            <div
+              className="composer-broadcast-segmented"
+              role="group"
+              aria-label={messages.composerBroadcastPolicyLabel}
+            >
               {(
                 [
                   { id: "direct", label: messages.composerBroadcastPolicyDirect },
                   { id: "manual", label: messages.composerBroadcastPolicyManual },
-                  ...(autonomousEnabled
-                    ? [{ id: "agent_decided" as const, label: messages.composerBroadcastPolicyAgent }]
-                    : []),
                 ] as const
               ).map((opt) => (
                 <button
@@ -1961,28 +2058,28 @@ export function Composer({
                 </button>
               ))}
             </div>
-            <button
-              type="button"
-              data-testid="composer-broadcast-oneround"
-              className={`composer-broadcast-chip mono ${broadcastOneRound ? "selected" : ""}`}
-              aria-pressed={broadcastOneRound}
-              onClick={() => {
-                broadcastRoundTouchedRef.current = true;
-                setBroadcastOneRound((v) => !v);
-              }}
-              title={messages.settingsSingleRoundHint}
-            >
-              {broadcastOneRound
-                ? messages.composerBroadcastOneRound
-                : messages.composerBroadcastStayInBroadcast}
-            </button>
+            {!forkContext && broadcastReturnPolicy === "direct" && (
+              <button
+                type="button"
+                data-testid="composer-broadcast-oneround"
+                className={`composer-broadcast-chip mono ${broadcastOneRound ? "selected" : ""}`}
+                aria-pressed={broadcastOneRound}
+                onClick={() => {
+                  broadcastRoundTouchedRef.current = true;
+                  setBroadcastOneRound((v) => !v);
+                }}
+                title={messages.settingsSingleRoundHint}
+              >
+                {broadcastOneRound
+                  ? messages.composerBroadcastOneRound
+                  : messages.composerBroadcastStayInBroadcast}
+              </button>
+            )}
           </div>
           <div className="composer-broadcast-hint">
             {broadcastReturnPolicy === "direct"
               ? messages.composerBroadcastHintDirect
-              : broadcastReturnPolicy === "agent_decided"
-                ? messages.composerBroadcastHintAgent
-                : messages.composerBroadcastHintManual}
+              : messages.composerBroadcastHintManual}
           </div>
         </div>
       )}

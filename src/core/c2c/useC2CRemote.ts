@@ -3,35 +3,36 @@ import type { Dispatch, SetStateAction } from "react";
 
 import type { PolyglotClient } from "../api/client";
 import { HubSocket, type HubSocketStatus } from "../api/hubSocket";
-import type {
-  ApprovalOutcome,
-  BranchBroadcastResult,
-  BranchLandBatchResult,
-  BranchLandResult,
-  BranchLandedBy,
-  BranchPeekResult,
-  BranchReturnPolicy,
-  BranchTargetSpec,
-  ComposerAttachment,
-  ConnectionConfig,
-  HubNodeInfo,
-  MainlineResetResult,
-  NodeFileTransferResultFile,
-  NodeSkillsListResult,
-  PromptAttachmentSummary,
-  PromptDispatchMode,
-  PromptQueueControlAction,
-  QueuedPromptItem,
-  RemoteApprovalRequest,
-  RemoteFileReadResult,
-  RemoteSessionHeader,
-  RemoteSessionRef,
-  RemoteSessionState,
-  ShellCompletionItem,
-  ShellCompletionResult,
-  ShellHighlightResult,
-  SideBranchRecord,
-  SideBranchSummaryIndex,
+import {
+  MAX_BROADCAST_TARGETS,
+  type ApprovalOutcome,
+  type BranchBroadcastResult,
+  type BranchLandBatchResult,
+  type BranchLandResult,
+  type BranchLandedBy,
+  type BranchPeekResult,
+  type BranchReturnPolicy,
+  type BranchTargetSpec,
+  type ComposerAttachment,
+  type ConnectionConfig,
+  type HubNodeInfo,
+  type MainlineResetResult,
+  type NodeFileTransferResultFile,
+  type NodeSkillsListResult,
+  type PromptAttachmentSummary,
+  type PromptDispatchMode,
+  type PromptQueueControlAction,
+  type QueuedPromptItem,
+  type RemoteApprovalRequest,
+  type RemoteFileReadResult,
+  type RemoteSessionHeader,
+  type RemoteSessionRef,
+  type RemoteSessionState,
+  type ShellCompletionItem,
+  type ShellCompletionResult,
+  type ShellHighlightResult,
+  type SideBranchRecord,
+  type SideBranchSummaryIndex,
 } from "../api/types";
 import {
   buildDemoConfigOptions,
@@ -218,6 +219,23 @@ export function useC2CRemote({
   }, [activeRemoteSession]);
 
   const [landingBranchIds, setLandingBranchIds] = useState<Set<string>>(() => new Set());
+  const demoResetUndoRef = useRef<
+    Map<
+      string,
+      {
+        previousEpoch: number;
+        nextEpoch: number;
+        detachedEntryIds: string[];
+        detachedBranchIds: string[];
+        unlandedBranches: Array<{
+          branchId: string;
+          summaryEntryId: string | null;
+          mergeGroupId: string | null;
+          landedBy?: BranchLandedBy;
+        }>;
+      }
+    >
+  >(new Map());
 
   // Realtime Hub WebSocket lifecycle (presence, inventory, snapshots, deltas, approvals)
   useEffect(() => {
@@ -2541,19 +2559,20 @@ export function useC2CRemote({
       const ref = activeRemoteRefCurrent.current;
       const trimmed = input.prompt.trim();
       if (!ref || !trimmed || input.targets.length === 0) return null;
-      const cappedTargets = input.targets.slice(0, 4);
+      const cappedTargets = input.targets.slice(0, MAX_BROADCAST_TARGETS);
       const returnPolicy: BranchReturnPolicy =
         input.returnPolicy ?? (input.autoLand ? "direct" : "manual");
       const autoLand =
         typeof input.autoLand === "boolean" ? input.autoLand : returnPolicy === "direct";
 
       if (connection?.demoMode) {
-        const nowIso = new Date().toISOString();
+        const nowMs = Date.now();
+        const nowIso = new Date(nowMs).toISOString();
         const key = remoteSessionKey(ref.nodeId, ref.sessionId);
         const cur = remoteSessionsRef.current[key];
         if (!cur) return null;
         const epoch = cur.mainlineEpoch ?? cur.header.mainlineEpoch ?? 0;
-        const anchorId = input.anchorEntryId || `demo-anchor-${Date.now()}`;
+        const anchorId = input.anchorEntryId || `demo-anchor-${nowMs}`;
         const createdBranches: SideBranchRecord[] = [];
         const newEntries: RemoteSessionState["entries"] = [];
 
@@ -2569,35 +2588,61 @@ export function useC2CRemote({
 
         const demoNode = nodesRef.current.find((n) => n.nodeId === ref.nodeId);
         const demoAgentNames = buildAgentNameMap(demoNode?.agents);
+        const sharedMergeGroupId =
+          autoLand && cappedTargets.length >= 2 ? `demo-mg-${nowMs}` : null;
+
         cappedTargets.forEach((target, idx) => {
-          const branchId = `demo-br-${Date.now()}-${idx}`;
-          const replyId = `demo-br-msg-${Date.now()}-${idx}`;
-          const summaryId = `demo-land-${Date.now()}-${idx}`;
+          const branchId = `demo-br-${nowMs}-${idx}`;
+          const replyId = `demo-br-msg-${nowMs}-${idx}`;
+          const summaryId = `demo-land-${nowMs}-${idx}`;
+          const modelId = target.configOverrides?.model || undefined;
+          const effort = target.configOverrides?.thought_level || undefined;
+          const agentObj = demoNode?.agents?.find((a) => a.id === target.agentProfileId);
+          const modelOpt = agentObj?.configOptions?.find((o) => o.category === "model" || o.id === "model");
+          const modelLabel =
+            (modelId && modelOpt?.options.find((c) => c.value === modelId)?.name) ||
+            modelId ||
+            modelOpt?.options.find((c) => c.value === modelOpt.currentValue)?.name ||
+            undefined;
           const displayAgent =
             target.title ||
+            modelLabel ||
             resolveAgentDisplayName(target.agentProfileId, demoAgentNames);
           const replyText =
             `### ${displayAgent} perspective\n\n` +
             `Evaluated **"${trimmed.slice(0, 80)}"** on isolated side branch \`${branchId}\`.\n\n` +
-            `- **Policy**: \`${returnPolicy}\`\n` +
+            `- **Policy**: \`${returnPolicy}\`${effort ? ` · **Effort**: \`${effort}\`` : ""}\n` +
             `- **Recommendation**: Keep mainline linear and adopt selectively or combine findings across peers.`;
+          const startedIso = new Date(nowMs - (1100 + idx * 240)).toISOString();
+          const turnDurationMs = 1100 + idx * 240;
+          const turnUsage = {
+            inputTokens: 480 + idx * 65,
+            outputTokens: 142 + idx * 18,
+            totalTokens: 622 + idx * 83,
+          };
 
           newEntries.push(
             {
               type: "thought",
-              id: `demo-br-th-${Date.now()}-${idx}`,
-              timestamp: nowIso,
-              startedAt: nowIso,
+              id: `demo-br-th-${nowMs}-${idx}`,
+              timestamp: startedIso,
+              startedAt: startedIso,
               completedAt: nowIso,
               agentId: target.agentProfileId,
+              modelId,
+              modelLabel,
               branchId,
-              text: `Inspecting workspace state for ${target.agentProfileId} before drafting side-branch recommendation.`,
+              text: `Inspecting workspace state for **${displayAgent}** before drafting side-branch recommendation.`,
             },
             {
               type: "assistant_message",
               id: replyId,
               timestamp: nowIso,
               agentId: target.agentProfileId,
+              modelId,
+              modelLabel,
+              turnDurationMs,
+              turnUsage,
               branchId,
               isStreaming: false,
               text: replyText,
@@ -2610,9 +2655,10 @@ export function useC2CRemote({
             agentProfileId: target.agentProfileId,
             status: autoLand ? "landed" : "active",
             mainlineEpoch: epoch,
-            title: target.title ?? null,
+            title: target.title ?? (modelLabel ? `${modelLabel}${effort ? ` · ${effort}` : ""}` : null),
             worktreePath: target.worktreePath ?? null,
             summaryEntryId: autoLand ? summaryId : null,
+            ...(sharedMergeGroupId ? { mergeGroupId: sharedMergeGroupId } : {}),
             returnPolicy,
             ...(autoLand ? { landedBy: "auto" as const } : {}),
             turnStatus: "idle",
@@ -2627,7 +2673,12 @@ export function useC2CRemote({
               id: summaryId,
               timestamp: nowIso,
               agentId: target.agentProfileId,
+              modelId,
+              modelLabel,
+              turnDurationMs,
+              turnUsage,
               summaryOfBranchId: branchId,
+              ...(sharedMergeGroupId ? { mergeGroupId: sharedMergeGroupId } : {}),
               landedBy: "auto",
               isStreaming: false,
               text: replyText,
@@ -2986,63 +3037,105 @@ export function useC2CRemote({
         switchAdopted?: boolean;
         summaryText?: string;
         landedBy?: BranchLandedBy;
+        mergeGroupId?: string | null;
+        skipSummarization?: boolean;
       },
     ): { next: RemoteSessionState; result: BranchLandResult } | null => {
       const branch = (session.sideBranches ?? []).find((b) => b.branchId === branchId);
       if (!branch) return null;
       const nowIso = new Date().toISOString();
-      const latestAssistant = [...session.entries]
-        .reverse()
-        .find(
-          (e) =>
-            e.branchId === branchId &&
-            !e.detached &&
-            e.type === "assistant_message" &&
-            e.text.trim().length > 0,
-        );
+      const assistantEntries = session.entries.filter(
+        (e): e is Extract<RemoteSessionState["entries"][number], { type: "assistant_message" }> =>
+          e.branchId === branchId &&
+          !e.detached &&
+          e.type === "assistant_message" &&
+          e.text.trim().length > 0,
+      );
+      const latestAssistant = assistantEntries[assistantEntries.length - 1] ?? null;
+      const shouldSummarize =
+        !options?.summaryText?.trim() &&
+        !options?.skipSummarization &&
+        (assistantEntries.length > 1 || (latestAssistant?.text.length ?? 0) > 2000);
       const summaryText =
         options?.summaryText?.trim() ||
-        (latestAssistant && latestAssistant.type === "assistant_message"
-          ? latestAssistant.text
-          : `Landed findings from ${branch.title || branch.agentProfileId}.`);
+        (shouldSummarize && latestAssistant
+          ? `${stripMarkdownForPreview(latestAssistant.text).slice(0, 260)}…`
+          : latestAssistant
+            ? latestAssistant.text
+            : `Landed findings from ${branch.title || branch.agentProfileId}.`);
       const summaryEntryId = `demo-land-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
       let nextEpoch = session.mainlineEpoch ?? session.header.mainlineEpoch ?? 0;
       let replacedExisting = false;
 
       const detachedSummaryIds = new Set<string>();
       const supersededBranchIds = new Set<string>();
-      if (options?.switchAdopted) {
-        for (const sibling of session.sideBranches ?? []) {
-          if (
-            sibling.branchId !== branchId &&
-            sibling.anchorEntryId === branch.anchorEntryId &&
-            sibling.status === "landed"
-          ) {
+      const alreadyLandedSiblings: SideBranchRecord[] = [];
+      for (const sibling of session.sideBranches ?? []) {
+        if (
+          sibling.branchId !== branchId &&
+          sibling.anchorEntryId === branch.anchorEntryId &&
+          sibling.status === "landed"
+        ) {
+          if (options?.switchAdopted) {
             replacedExisting = true;
             supersededBranchIds.add(sibling.branchId);
             if (sibling.summaryEntryId) detachedSummaryIds.add(sibling.summaryEntryId);
+          } else {
+            alreadyLandedSiblings.push(sibling);
           }
         }
-        if (replacedExisting) nextEpoch += 1;
       }
+      if (replacedExisting) nextEpoch += 1;
+
       // If re-landing the same already-landed branch, supersede its old summary entry cleanly.
       if (branch.status === "landed" && branch.summaryEntryId) {
         detachedSummaryIds.add(branch.summaryEntryId);
         replacedExisting = true;
       }
 
+      // #1 Converged Merge Group invariant: 2+ sibling landed branches share ONE mergeGroupId
+      const existingGroupId =
+        options?.mergeGroupId ||
+        alreadyLandedSiblings.find((s) => Boolean(s.mergeGroupId))?.mergeGroupId ||
+        (alreadyLandedSiblings.length > 0 ? `demo-mg-${Date.now()}` : null);
+      const siblingIdsToStamp =
+        existingGroupId && alreadyLandedSiblings.length > 0
+          ? new Set(alreadyLandedSiblings.map((s) => s.branchId))
+          : new Set<string>();
+      const siblingSummaryIdsToStamp =
+        existingGroupId && alreadyLandedSiblings.length > 0
+          ? new Set(
+              alreadyLandedSiblings
+                .map((s) => s.summaryEntryId)
+                .filter((id): id is string => Boolean(id)),
+            )
+          : new Set<string>();
+
       const nextEntries = [
-        ...session.entries.map((e) =>
-          detachedSummaryIds.has(e.id)
-            ? { ...e, detached: true, detachedAtEpoch: nextEpoch }
-            : e,
-        ),
+        ...session.entries.map((e) => {
+          if (detachedSummaryIds.has(e.id)) {
+            return { ...e, detached: true, detachedAtEpoch: nextEpoch };
+          }
+          if (
+            existingGroupId &&
+            e.type === "assistant_message" &&
+            siblingSummaryIdsToStamp.has(e.id)
+          ) {
+            return { ...e, mergeGroupId: existingGroupId };
+          }
+          return e;
+        }),
         {
           type: "assistant_message" as const,
           id: summaryEntryId,
           timestamp: nowIso,
           agentId: branch.agentProfileId,
+          modelId: latestAssistant?.modelId ?? undefined,
+          modelLabel: latestAssistant?.modelLabel ?? undefined,
+          turnDurationMs: latestAssistant?.turnDurationMs ?? undefined,
+          turnUsage: latestAssistant?.turnUsage ?? undefined,
           summaryOfBranchId: branchId,
+          ...(existingGroupId ? { mergeGroupId: existingGroupId } : {}),
           landedBy: options?.landedBy ?? "user",
           isStreaming: false,
           text: summaryText,
@@ -3055,6 +3148,7 @@ export function useC2CRemote({
             ...b,
             status: "landed" as const,
             summaryEntryId,
+            mergeGroupId: existingGroupId,
             landedBy: options?.landedBy ?? "user",
             hasUnlandedUpdates: false,
             updatedAt: nowIso,
@@ -3065,7 +3159,14 @@ export function useC2CRemote({
             ...b,
             status: "active" as const,
             summaryEntryId: null,
+            mergeGroupId: null,
             updatedAt: nowIso,
+          };
+        }
+        if (existingGroupId && siblingIdsToStamp.has(b.branchId)) {
+          return {
+            ...b,
+            mergeGroupId: existingGroupId,
           };
         }
         return b;
@@ -3089,11 +3190,13 @@ export function useC2CRemote({
           sessionId: session.sessionId,
           branchId,
           summaryEntryId,
-          directInserted: true,
+          directInserted: !shouldSummarize,
           disposedUpstream: true,
           disposalDeferred: false,
           mainlineEpoch: nextEpoch,
           replacedExisting,
+          ...(existingGroupId ? { mergeGroupId: existingGroupId } : {}),
+          ...(shouldSummarize ? { summarized: true } : {}),
         },
       };
     },
@@ -3108,6 +3211,8 @@ export function useC2CRemote({
         summaryText?: string;
         disposeUpstream?: boolean;
         landedBy?: BranchLandedBy;
+        mergeGroupId?: string | null;
+        skipSummarization?: boolean;
       },
     ): Promise<BranchLandResult | null> => {
       const ref = activeRemoteRefCurrent.current;
@@ -3139,6 +3244,8 @@ export function useC2CRemote({
           summaryText: options?.summaryText,
           disposeUpstream: options?.disposeUpstream ?? true,
           landedBy: options?.landedBy ?? "user",
+          mergeGroupId: options?.mergeGroupId,
+          skipSummarization: options?.skipSummarization,
         });
       } catch (err) {
         onErrorRef.current(
@@ -3164,6 +3271,8 @@ export function useC2CRemote({
         summaryTexts?: Record<string, string>;
         disposeUpstream?: boolean;
         landedBy?: BranchLandedBy;
+        mergeGroupId?: string | null;
+        skipSummarization?: boolean;
       },
     ): Promise<BranchLandBatchResult | null> => {
       const ref = activeRemoteRefCurrent.current;
@@ -3175,11 +3284,14 @@ export function useC2CRemote({
           summaryText: options?.summaryTexts?.[deduped[0]],
           disposeUpstream: options?.disposeUpstream,
           landedBy: options?.landedBy,
+          mergeGroupId: options?.mergeGroupId,
+          skipSummarization: options?.skipSummarization,
         });
         if (!single) return null;
         return {
           sessionId: single.sessionId,
           mainlineEpoch: single.mainlineEpoch,
+          mergeGroupId: single.mergeGroupId,
           items: [
             {
               branchId: single.branchId,
@@ -3188,6 +3300,8 @@ export function useC2CRemote({
               disposedUpstream: single.disposedUpstream,
               disposalDeferred: single.disposalDeferred,
               replacedExisting: single.replacedExisting,
+              mergeGroupId: single.mergeGroupId,
+              summarized: single.summarized,
             },
           ],
         };
@@ -3196,6 +3310,7 @@ export function useC2CRemote({
       if (connection?.demoMode) {
         const items: BranchLandBatchResult["items"] = [];
         let finalEpoch = 0;
+        const batchGroupId = options?.mergeGroupId || `demo-mg-${Date.now()}`;
         updateActiveSessionDemo((session) => {
           let cur = session;
           deduped.forEach((id, idx) => {
@@ -3203,6 +3318,8 @@ export function useC2CRemote({
               switchAdopted: idx === 0 ? Boolean(options?.switchAdopted) : false,
               summaryText: options?.summaryTexts?.[id],
               landedBy: options?.landedBy,
+              mergeGroupId: batchGroupId,
+              skipSummarization: options?.skipSummarization,
             });
             if (applied) {
               cur = applied.next;
@@ -3214,12 +3331,19 @@ export function useC2CRemote({
                 disposedUpstream: applied.result.disposedUpstream,
                 disposalDeferred: applied.result.disposalDeferred,
                 replacedExisting: applied.result.replacedExisting,
+                mergeGroupId: applied.result.mergeGroupId ?? batchGroupId,
+                summarized: applied.result.summarized,
               });
             }
           });
           return cur;
         });
-        return { sessionId: ref.sessionId, mainlineEpoch: finalEpoch, items };
+        return {
+          sessionId: ref.sessionId,
+          mainlineEpoch: finalEpoch,
+          mergeGroupId: batchGroupId,
+          items,
+        };
       }
 
       const socket = hubSocketRef.current;
@@ -3242,6 +3366,8 @@ export function useC2CRemote({
             summaryTexts: options?.summaryTexts,
             disposeUpstream: options?.disposeUpstream ?? true,
             landedBy: options?.landedBy ?? "user",
+            mergeGroupId: options?.mergeGroupId,
+            skipSummarization: options?.skipSummarization,
           });
         } catch (batchErr) {
           // Graceful sequential fallback for older hubs/nodes without `session.branch.land_batch`.
@@ -3255,6 +3381,7 @@ export function useC2CRemote({
 
           const items: BranchLandBatchResult["items"] = [];
           let lastEpoch: number | undefined;
+          const fallbackGroupId = options?.mergeGroupId || `mg-${Date.now()}`;
           for (let i = 0; i < deduped.length; i += 1) {
             const id = deduped[i];
             const res = await socket.landBranch({
@@ -3265,6 +3392,8 @@ export function useC2CRemote({
               summaryText: options?.summaryTexts?.[id],
               disposeUpstream: options?.disposeUpstream ?? true,
               landedBy: options?.landedBy ?? "user",
+              mergeGroupId: fallbackGroupId,
+              skipSummarization: options?.skipSummarization,
             });
             lastEpoch = res.mainlineEpoch ?? lastEpoch;
             items.push({
@@ -3274,11 +3403,14 @@ export function useC2CRemote({
               disposedUpstream: res.disposedUpstream,
               disposalDeferred: res.disposalDeferred,
               replacedExisting: res.replacedExisting,
+              mergeGroupId: res.mergeGroupId ?? fallbackGroupId,
+              summarized: res.summarized,
             });
           }
           return {
             sessionId: ref.sessionId,
             ...(lastEpoch !== undefined ? { mainlineEpoch: lastEpoch } : {}),
+            mergeGroupId: fallbackGroupId,
             items,
           };
         }
@@ -3617,21 +3749,44 @@ export function useC2CRemote({
   const resetMainline = useCallback(
     async (
       anchorEntryId: string,
-      reason = "user_reset",
+      reasonOrOptions:
+        | string
+        | { reason?: string; includeAnchor?: boolean } = "user_reset",
     ): Promise<MainlineResetResult | null> => {
       const ref = activeRemoteRefCurrent.current;
       if (!ref || !anchorEntryId) return null;
+      const reason =
+        typeof reasonOrOptions === "string"
+          ? reasonOrOptions
+          : reasonOrOptions.reason ?? "user_reset";
+      const includeAnchor =
+        typeof reasonOrOptions === "object" && Boolean(reasonOrOptions.includeAnchor);
+
       if (connection?.demoMode) {
         let out: MainlineResetResult | null = null;
+        let firstTurnRejected = false;
+        const sessionKey = remoteSessionKey(ref.nodeId, ref.sessionId);
         updateActiveSessionDemo((session) => {
           const prevEpoch = session.mainlineEpoch ?? session.header.mainlineEpoch ?? 0;
-          const nextEpoch = prevEpoch + 1;
           const anchorIdx = session.entries.findIndex((e) => e.id === anchorEntryId);
           if (anchorIdx < 0) return session;
+
+          // #16: Closed-interval reset must never empty the session (reject U_1)
+          if (includeAnchor) {
+            const hasActiveMainlineBefore = session.entries
+              .slice(0, anchorIdx)
+              .some((e) => !e.branchId && !e.detached);
+            if (!hasActiveMainlineBefore) {
+              firstTurnRejected = true;
+              return session;
+            }
+          }
+
+          const startIdx = includeAnchor ? anchorIdx : anchorIdx + 1;
           const detachedEntryIds: string[] = [];
           const detachedBranchIds: string[] = [];
           const detachedEntrySet = new Set<string>();
-          for (let i = anchorIdx + 1; i < session.entries.length; i += 1) {
+          for (let i = startIdx; i < session.entries.length; i += 1) {
             const e = session.entries[i];
             if (!e.detached && !e.branchId) {
               detachedEntryIds.push(e.id);
@@ -3645,16 +3800,83 @@ export function useC2CRemote({
               detachedBranchSet.add(b.branchId);
             }
           }
+          // #14: Any surviving non-detached landed branch whose summaryEntryId was detached reverts to active
+          const unlandedBranches: Array<{
+            branchId: string;
+            summaryEntryId: string | null;
+            mergeGroupId: string | null;
+            landedBy?: BranchLandedBy;
+          }> = [];
+          const unlandedBranchSet = new Set<string>();
+          for (const b of session.sideBranches ?? []) {
+            if (
+              !detachedBranchSet.has(b.branchId) &&
+              b.status === "landed" &&
+              b.summaryEntryId &&
+              detachedEntrySet.has(b.summaryEntryId)
+            ) {
+              unlandedBranchSet.add(b.branchId);
+              unlandedBranches.push({
+                branchId: b.branchId,
+                summaryEntryId: b.summaryEntryId ?? null,
+                mergeGroupId: b.mergeGroupId ?? null,
+                landedBy: b.landedBy,
+              });
+            }
+          }
+          const unlandedBranchIds = unlandedBranches.map((u) => u.branchId);
+
+          // #15: No-op guard (do not bump epoch or clobber undo snapshot)
+          if (
+            detachedEntryIds.length === 0 &&
+            detachedBranchIds.length === 0 &&
+            unlandedBranchIds.length === 0
+          ) {
+            out = {
+              sessionId: session.sessionId,
+              anchorEntryId,
+              previousEpoch: prevEpoch,
+              mainlineEpoch: prevEpoch,
+              detachedEntryIds: [],
+              detachedBranchIds: [],
+              unlandedBranchIds: [],
+              invalidatedHandleKeys: [],
+              noOp: true,
+            };
+            return session;
+          }
+
+          const nextEpoch = prevEpoch + 1;
           const nextEntries = session.entries.map((e) =>
             detachedEntrySet.has(e.id) || (e.branchId && detachedBranchSet.has(e.branchId))
               ? { ...e, detached: true, detachedAtEpoch: nextEpoch }
               : e,
           );
-          const nextBranches = (session.sideBranches ?? []).map((b) =>
-            detachedBranchSet.has(b.branchId)
-              ? { ...b, status: "detached" as const, detachedAtEpoch: nextEpoch }
-              : b,
-          );
+          const nextBranches = (session.sideBranches ?? []).map((b) => {
+            if (detachedBranchSet.has(b.branchId)) {
+              return { ...b, status: "detached" as const, detachedAtEpoch: nextEpoch };
+            }
+            if (unlandedBranchSet.has(b.branchId)) {
+              return {
+                ...b,
+                status: "active" as const,
+                summaryEntryId: null,
+                mergeGroupId: null,
+                landedBy: undefined,
+                hasUnlandedUpdates: false,
+              };
+            }
+            return b;
+          });
+
+          demoResetUndoRef.current.set(sessionKey, {
+            previousEpoch: prevEpoch,
+            nextEpoch,
+            detachedEntryIds,
+            detachedBranchIds,
+            unlandedBranches,
+          });
+
           out = {
             sessionId: session.sessionId,
             anchorEntryId,
@@ -3662,7 +3884,9 @@ export function useC2CRemote({
             mainlineEpoch: nextEpoch,
             detachedEntryIds,
             detachedBranchIds,
+            unlandedBranchIds,
             invalidatedHandleKeys: [],
+            noOp: false,
           };
           return {
             ...session,
@@ -3677,6 +3901,10 @@ export function useC2CRemote({
             },
           };
         });
+        if (firstTurnRejected) {
+          onErrorRef.current("cannot_reset_first_turn");
+          return null;
+        }
         return out;
       }
       const socket = hubSocketRef.current;
@@ -3690,6 +3918,7 @@ export function useC2CRemote({
           sessionId: ref.sessionId,
           anchorEntryId,
           reason,
+          ...(includeAnchor ? { includeAnchor: true } : {}),
         });
       } catch (err) {
         onErrorRef.current(
@@ -3705,24 +3934,41 @@ export function useC2CRemote({
     const ref = activeRemoteRefCurrent.current;
     if (!ref) return;
     if (connection?.demoMode) {
+      const sessionKey = remoteSessionKey(ref.nodeId, ref.sessionId);
+      const snapshot = demoResetUndoRef.current.get(sessionKey);
       updateActiveSessionDemo((session) => {
         const curEpoch = session.mainlineEpoch ?? session.header.mainlineEpoch ?? 0;
         if (curEpoch <= 0) return session;
+        const unlandedById = new Map(
+          (snapshot?.unlandedBranches ?? []).map((u) => [u.branchId, u]),
+        );
         const restoredEntries = session.entries.map((e) =>
           e.detached && e.detachedAtEpoch === curEpoch
             ? { ...e, detached: false, detachedAtEpoch: null }
             : e,
         );
-        const nextBranches = (session.sideBranches ?? []).map((b) =>
-          b.status === "detached" && b.detachedAtEpoch === curEpoch
-            ? {
-                ...b,
-                status: b.summaryEntryId ? ("landed" as const) : ("active" as const),
-                detachedAtEpoch: null,
-              }
-            : b,
-        );
-        const nextEpoch = Math.max(0, curEpoch - 1);
+        const nextBranches = (session.sideBranches ?? []).map((b) => {
+          if (b.status === "detached" && b.detachedAtEpoch === curEpoch) {
+            return {
+              ...b,
+              status: b.summaryEntryId ? ("landed" as const) : ("active" as const),
+              detachedAtEpoch: null,
+            };
+          }
+          const unlanded = unlandedById.get(b.branchId);
+          if (unlanded) {
+            return {
+              ...b,
+              status: "landed" as const,
+              summaryEntryId: unlanded.summaryEntryId,
+              mergeGroupId: unlanded.mergeGroupId,
+              landedBy: unlanded.landedBy,
+            };
+          }
+          return b;
+        });
+        const nextEpoch = snapshot ? snapshot.previousEpoch : Math.max(0, curEpoch - 1);
+        demoResetUndoRef.current.delete(sessionKey);
         return {
           ...session,
           seq: session.seq + 1,

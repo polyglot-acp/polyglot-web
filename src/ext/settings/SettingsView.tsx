@@ -1,10 +1,10 @@
 import { GitBranch, LogOut, Monitor, Moon, Sun } from "lucide-react";
 
 import type {
-  BranchReturnPolicy,
   ConnectionConfig,
   HealthResponse,
   MeResponse,
+  UiBranchReturnPolicy,
 } from "../../core/api/types";
 import type { Locale, Messages } from "../../core/i18n/messages";
 import {
@@ -23,7 +23,7 @@ export interface SettingsViewProps {
   atmosphereOptions: Readonly<Record<string, string>>;
   locale: Locale;
   defaultSingleRoundDispatch: boolean;
-  defaultBranchReturnPolicy: BranchReturnPolicy;
+  defaultBranchReturnPolicy: UiBranchReturnPolicy;
   agentAutonomousBranchingEnabled: boolean;
   connection: ConnectionConfig;
   health: HealthResponse | null;
@@ -35,7 +35,7 @@ export interface SettingsViewProps {
   onChangeAtmosphereOption: (key: string, value: string) => void;
   onChangeLocale: (locale: Locale) => void;
   onChangeDefaultSingleRoundDispatch: (enabled: boolean) => void;
-  onChangeDefaultBranchReturnPolicy: (policy: BranchReturnPolicy) => void;
+  onChangeDefaultBranchReturnPolicy: (policy: UiBranchReturnPolicy) => void;
   onChangeAgentAutonomousBranchingEnabled: (enabled: boolean) => void;
   onDisconnect: () => void;
 }
@@ -275,7 +275,6 @@ export function SettingsView({
                 [
                   { id: "direct", label: messages.composerBroadcastPolicyDirect },
                   { id: "manual", label: messages.composerBroadcastPolicyManual },
-                  { id: "agent_decided", label: messages.composerBroadcastPolicyAgent },
                 ] as const
               ).map((item) => (
                 <button

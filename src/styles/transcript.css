@@ -159,6 +159,21 @@
   word-break: break-word;
 }
 
+.trace-thought-body .md-root {
+  white-space: normal;
+  font-size: 12.5px;
+  line-height: 1.56;
+  color: var(--text-secondary);
+}
+
+.trace-thought-body .md-root > :first-child {
+  margin-top: 0;
+}
+
+.trace-thought-body .md-root > :last-child {
+  margin-bottom: 0;
+}
+
 /* --- Compact Single-Line Tool Run Stack (1–4 calls) --- */
 
 .tool-run-stack {
