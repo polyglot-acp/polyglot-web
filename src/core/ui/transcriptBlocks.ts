@@ -52,6 +52,12 @@ export type TranscriptBlock =
       entry: StandaloneTranscriptEntry;
     }
   | {
+      kind: "merge_group";
+      key: string;
+      mergeGroupId: string;
+      entries: AssistantMessageEntry[];
+    }
+  | {
       kind: "trace";
       key: string;
       items: TraceItem[];
@@ -133,6 +139,7 @@ export function groupTranscriptBlocks(
     currentTrace = null;
   };
 
+  const filteredEntries: TranscriptEntry[] = [];
   for (let i = 0; i < entries.length; i += 1) {
     const entry = entries[i];
     if (!includeDetached && entry.detached) {
@@ -143,6 +150,11 @@ export function groupTranscriptBlocks(
     } else if (entry.branchId) {
       continue;
     }
+    filteredEntries.push(entry);
+  }
+
+  for (let i = 0; i < filteredEntries.length; i += 1) {
+    const entry = filteredEntries[i];
     if (entry.type === "thought" || entry.type === "tool_call") {
       if (!currentTrace) {
         currentTrace = {
@@ -172,6 +184,41 @@ export function groupTranscriptBlocks(
     }
 
     flushTrace();
+
+    // #1: Group consecutive mainline assistant_message entries sharing mergeGroupId (>= 2)
+    if (
+      !targetBranchId &&
+      entry.type === "assistant_message" &&
+      entry.mergeGroupId &&
+      entry.mergeGroupId.trim().length > 0
+    ) {
+      const groupId = entry.mergeGroupId.trim();
+      const groupEntries: AssistantMessageEntry[] = [entry];
+      let j = i + 1;
+      while (j < filteredEntries.length) {
+        const next = filteredEntries[j];
+        if (
+          next.type === "assistant_message" &&
+          next.mergeGroupId?.trim() === groupId
+        ) {
+          groupEntries.push(next);
+          j += 1;
+        } else {
+          break;
+        }
+      }
+      if (groupEntries.length >= 2) {
+        blocks.push({
+          kind: "merge_group",
+          key: makeUniqueKey(`merge:${groupId}`, seenBlockKeys),
+          mergeGroupId: groupId,
+          entries: groupEntries,
+        });
+        i = j - 1;
+        continue;
+      }
+    }
+
     blocks.push({
       kind: "entry",
       key: makeUniqueKey(entry.id || `entry:${i}`, seenBlockKeys),
@@ -450,6 +497,14 @@ export function estimateBlockHeight(block: TranscriptBlock | undefined): number 
       }
     }
     return Math.max(32, h);
+  }
+
+  if (block.kind === "merge_group") {
+    const longest = block.entries.reduce(
+      (max, e) => Math.max(max, e.text?.length ?? 0),
+      0,
+    );
+    return 116 + Math.min(460, Math.ceil(longest / 54) * 22);
   }
 
   const { entry } = block;

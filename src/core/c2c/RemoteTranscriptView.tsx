@@ -47,6 +47,8 @@ export interface RemoteTranscriptViewProps {
   onTogglePinBranch?: (branchId: string, nextPinned: boolean) => void;
   onCancelBranch?: (branchId: string) => void;
   onInspectBranch?: (branchId: string) => void;
+  onReopenBranch?: (branchId: string) => void;
+  onOpenTurnGraph?: (sessionId?: string, branchId?: string) => void;
   onUndoMainlineReset?: () => void;
 }
 
@@ -304,6 +306,8 @@ export function RemoteTranscriptView({
   onTogglePinBranch,
   onCancelBranch,
   onInspectBranch,
+  onReopenBranch,
+  onOpenTurnGraph,
   onUndoMainlineReset,
 }: RemoteTranscriptViewProps) {
   const [quickOpenVisible, setQuickOpenVisible] = useState(false);
@@ -495,6 +499,8 @@ export function RemoteTranscriptView({
           onTogglePinBranch={onTogglePinBranch}
           onCancelBranch={onCancelBranch}
           onInspectBranch={onInspectBranch}
+          onReopenBranch={onReopenBranch}
+          onOpenTurnGraph={onOpenTurnGraph}
         />
       )}
 

@@ -235,9 +235,19 @@ export type ToolCallContent =
     };
 
 export type BranchReturnPolicy = "direct" | "manual" | "agent_decided";
+export type UiBranchReturnPolicy = "direct" | "manual";
 export type BranchLandedBy = "user" | "agent" | "auto";
 export type BranchTurnStatus = "idle" | "running" | "error";
 export type SessionSearchScope = "mainline" | "branch" | "all_active";
+
+export const MAX_BROADCAST_TARGETS = 10;
+
+export interface BroadcastTargetSlot {
+  agentId: string;
+  modelId?: string;
+  modelName?: string;
+  thoughtLevel?: string;
+}
 
 export interface SideBranchRecord {
   branchId: string;
@@ -248,6 +258,7 @@ export interface SideBranchRecord {
   title?: string | null;
   worktreePath?: string | null;
   summaryEntryId?: string | null;
+  mergeGroupId?: string | null;
   detachedAtEpoch?: number | null;
   pinned?: boolean;
   tags?: string[];
@@ -344,6 +355,8 @@ export interface BranchLandRequest {
   directInsertMaxChars?: number;
   disposeUpstream?: boolean;
   landedBy?: BranchLandedBy;
+  mergeGroupId?: string | null;
+  skipSummarization?: boolean;
 }
 
 export interface BranchLandResult {
@@ -355,6 +368,8 @@ export interface BranchLandResult {
   disposalDeferred?: boolean;
   mainlineEpoch?: number;
   replacedExisting?: boolean;
+  mergeGroupId?: string | null;
+  summarized?: boolean;
 }
 
 export interface BranchLandBatchRequest {
@@ -366,6 +381,8 @@ export interface BranchLandBatchRequest {
   directInsertMaxChars?: number;
   disposeUpstream?: boolean;
   landedBy?: BranchLandedBy;
+  mergeGroupId?: string | null;
+  skipSummarization?: boolean;
 }
 
 export interface BranchLandBatchItemResult {
@@ -375,11 +392,14 @@ export interface BranchLandBatchItemResult {
   disposedUpstream: boolean;
   disposalDeferred?: boolean;
   replacedExisting?: boolean;
+  mergeGroupId?: string | null;
+  summarized?: boolean;
 }
 
 export interface BranchLandBatchResult {
   sessionId: string;
   mainlineEpoch?: number;
+  mergeGroupId?: string | null;
   items: BranchLandBatchItemResult[];
 }
 
@@ -451,6 +471,7 @@ export interface MainlineResetRequest {
   sessionId: string;
   anchorEntryId: string;
   reason?: string;
+  includeAnchor?: boolean;
 }
 
 export interface MainlineResetResult {
@@ -460,7 +481,9 @@ export interface MainlineResetResult {
   mainlineEpoch: number;
   detachedEntryIds: string[];
   detachedBranchIds: string[];
+  unlandedBranchIds?: string[];
   invalidatedHandleKeys: string[];
+  noOp?: boolean;
 }
 
 export interface MainlineUndoResetRequest {
@@ -501,6 +524,7 @@ export interface AssistantMessageEntry {
   detached?: boolean;
   detachedAtEpoch?: number | null;
   summaryOfBranchId?: string | null;
+  mergeGroupId?: string | null;
   landedBy?: BranchLandedBy;
 }
 
@@ -842,6 +866,7 @@ export interface DeltaOp {
   mainlineEpoch?: number;
   detachedEntryIds?: string[];
   detachedBranchIds?: string[];
+  unlandedBranchIds?: string[];
   restoredEntryIds?: string[];
   restoredBranchIds?: string[];
   sideBranches?: SideBranchRecord[];

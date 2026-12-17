@@ -207,6 +207,8 @@ export interface Messages {
   turnGraphUserLabel: string;
   turnGraphAssistantLabel: string;
   turnGraphLandedPrefix: string;
+  turnGraphMergedPrefix: string;
+  turnGraphHiddenTurns: (count: number) => string;
   turnGraphBranchFallbackLabel: (agentName: string) => string;
   turnGraphStatusActive: string;
   turnGraphStatusLanded: string;
@@ -218,6 +220,7 @@ export interface Messages {
   turnGraphResetTooltip: string;
   turnGraphResetConfirmTitle: string;
   turnGraphResetConfirmBody: string;
+  turnGraphResetUserConfirmBody: string;
   turnGraphResetConfirmAction: string;
   turnGraphPinTooltip: string;
   turnGraphUnpinTooltip: string;
@@ -260,6 +263,8 @@ export interface Messages {
   branchStripTitle: (total: number, adopted: number) => string;
   branchStripCompareView: string;
   branchStripCompactView: string;
+  branchStripSingleView: string;
+  branchStripCompareTwoView: string;
   branchCardOpenThread: string;
   branchCardMoreActions: string;
   branchCardAdoptedBadge: string;
@@ -271,22 +276,38 @@ export interface Messages {
   branchCardPolicyManual: string;
   branchCardPolicyAgentDecided: string;
   branchCardViewMore: string;
+  branchSummarizingLand: string;
+  branchLandingProgress: string;
+  branchReadOnlyArchiveBadge: string;
+  branchReopenAction: string;
+  branchMergeGroupTitle: (count: number) => string;
+  branchMergeGroupSideBySide: string;
+  branchMergeGroupStacked: string;
   branchProvenanceLandedFrom: (branchLabel: string) => string;
   branchProvenanceInspect: string;
+  branchProvenanceInspectArrow: string;
   branchProvenanceTurns: (turns: number) => string;
   branchToolFanoutLabel: (count: number) => string;
   branchToolPeekLabel: string;
+  branchToolPeekTargetLabel: (target: string) => string;
+  branchToolViewInGraph: string;
   branchToolReturnLabel: string;
   branchApprovalTag: (branchLabel: string) => string;
   topbarActiveBranches: (count: number) => string;
   sidebarActiveBranches: (count: number) => string;
 
-  // Composer Multi-Agent Broadcast
+  // Composer Multi-Agent Broadcast & Unified Fork Strip
   composerBroadcastToggle: string;
   composerBroadcastTooltip: string;
   composerBroadcastTargetsLabel: string;
   composerBroadcastTargetsCount: (count: number) => string;
   composerBroadcastMaxTargetsHint: string;
+  composerBroadcastAddTarget: string;
+  composerBroadcastRemoveTarget: string;
+  composerBroadcastSlotProviderAria: string;
+  composerBroadcastSlotModelAria: string;
+  composerBroadcastSlotEffortAria: string;
+  composerBroadcastHighConcurrencyHint: (count: number) => string;
   composerBroadcastPolicyLabel: string;
   composerBroadcastPolicyDirect: string;
   composerBroadcastPolicyManual: string;
@@ -298,6 +319,10 @@ export interface Messages {
   composerBroadcastStayInBroadcast: string;
   composerBroadcastPlaceholder: (count: number) => string;
   composerBroadcastSendAction: (count: number) => string;
+  composerForkStripTitle: (turnIndex: number) => string;
+  composerForkPlaceholder: (count: number) => string;
+  composerForkSendAction: (count: number) => string;
+  composerForkDismissTooltip: string;
 
   // Settings — Branching & Multi-Agent Dispatch (Gap #4)
   settingsBranchingTitle: string;
@@ -525,6 +550,8 @@ export const MESSAGES: Record<Locale, Messages> = {
     turnGraphUserLabel: "你",
     turnGraphAssistantLabel: "助手",
     turnGraphLandedPrefix: "已合入",
+    turnGraphMergedPrefix: "已合并",
+    turnGraphHiddenTurns: (count) => `省略 ${count} 轮`,
     turnGraphBranchFallbackLabel: (agentName) => `${agentName} 分支`,
     turnGraphStatusActive: "进行中",
     turnGraphStatusLanded: "已合入",
@@ -536,6 +563,7 @@ export const MESSAGES: Record<Locale, Messages> = {
     turnGraphResetTooltip: "将主线重置到此锚点（可撤销）",
     turnGraphResetConfirmTitle: "确认重置主线？",
     turnGraphResetConfirmBody: "此锚点之后的主线消息与侧分支将进入分离态（不丢失数据，随时可点击「撤销重置」恢复）。",
+    turnGraphResetUserConfirmBody: "将撤回此轮提问及其后的主线消息与分支，并把提问原文回填到输入框方便修改重发（可随时「撤销重置」恢复）。",
     turnGraphResetConfirmAction: "确认重置",
     turnGraphPinTooltip: "置顶分支",
     turnGraphUnpinTooltip: "取消置顶",
@@ -578,6 +606,8 @@ export const MESSAGES: Record<Locale, Messages> = {
       adopted > 0 ? `侧分支 (${total}) · 已合入 ${adopted}` : `侧分支 (${total})`,
     branchStripCompareView: "并排对比",
     branchStripCompactView: "紧凑条",
+    branchStripSingleView: "单卡",
+    branchStripCompareTwoView: "双卡对比",
     branchCardOpenThread: "展开完整对话",
     branchCardMoreActions: "更多分支操作",
     branchCardAdoptedBadge: "已合入",
@@ -585,44 +615,65 @@ export const MESSAGES: Record<Locale, Messages> = {
     branchCardAutoLanded: "自动合入",
     branchCardUpdatedNeedsReland: "有新进展",
     branchCardSuppressedQuestions: (count) => `已静默 ${count} 条只读询问`,
-    branchCardPolicyDirect: "一轮直合",
-    branchCardPolicyManual: "手动对比",
+    branchCardPolicyDirect: "一轮直出",
+    branchCardPolicyManual: "侧分支",
     branchCardPolicyAgentDecided: "Agent 自主决策",
     branchCardViewMore: "展开详情",
+    branchSummarizingLand: "总结并合入中…",
+    branchLandingProgress: "合入中…",
+    branchReadOnlyArchiveBadge: "已合入主线 · 只读归档",
+    branchReopenAction: "重新打开分支",
+    branchMergeGroupTitle: (count) => `已合并 · ${count} 个模型`,
+    branchMergeGroupSideBySide: "并排",
+    branchMergeGroupStacked: "纵向",
     branchProvenanceLandedFrom: (branchLabel) => `合入自 ${branchLabel}`,
     branchProvenanceInspect: "查看原分支",
+    branchProvenanceInspectArrow: "查看原分支 ↗",
     branchProvenanceTurns: (turns) => `${turns} 轮`,
     branchToolFanoutLabel: (count) => `派发 ${count} 个并行侧分支`,
     branchToolPeekLabel: "查看主线与同级分支摘要",
+    branchToolPeekTargetLabel: (target) => `查看分支 · ${target}`,
+    branchToolViewInGraph: "在对话图中查看 ↗",
     branchToolReturnLabel: "自主整理并合入主线",
     branchApprovalTag: (branchLabel) => `来自侧分支 · ${branchLabel}`,
     topbarActiveBranches: (count) => `${count} 个活跃分支`,
     sidebarActiveBranches: (count) => `${count} 分支`,
 
-    composerBroadcastToggle: "多 Agent 派发",
-    composerBroadcastTooltip: "将同一提示词并行派发到多个 Agent 侧分支对比或协同",
-    composerBroadcastTargetsLabel: "目标 Agent",
+    composerBroadcastToggle: "多模型派发",
+    composerBroadcastTooltip: "将同一提示词并行派发到多个模型槽位对比或汇聚直出",
+    composerBroadcastTargetsLabel: "目标模型",
     composerBroadcastTargetsCount: (count) => `已选 ${count} 个`,
-    composerBroadcastMaxTargetsHint: "最多 4 个",
-    composerBroadcastPolicyLabel: "合入策略",
-    composerBroadcastPolicyDirect: "一轮直合",
-    composerBroadcastPolicyManual: "保留对比",
+    composerBroadcastMaxTargetsHint: "最多 10 个",
+    composerBroadcastAddTarget: "添加模型",
+    composerBroadcastRemoveTarget: "移除此目标",
+    composerBroadcastSlotProviderAria: "选择 Agent",
+    composerBroadcastSlotModelAria: "选择模型",
+    composerBroadcastSlotEffortAria: "选择推理强度",
+    composerBroadcastHighConcurrencyHint: (count) =>
+      `同时运行 ${count} 个目标会增加本地内存与 API 配额消耗。`,
+    composerBroadcastPolicyLabel: "派发模式",
+    composerBroadcastPolicyDirect: "一轮直出",
+    composerBroadcastPolicyManual: "侧分支",
     composerBroadcastPolicyAgent: "Agent 自主合入",
-    composerBroadcastHintDirect: "每个目标只执行 1 轮并自动合入主线，无需手动合并。",
-    composerBroadcastHintManual: "保留开放侧分支：支持多轮追问、并排对比与多选一并合入。",
+    composerBroadcastHintDirect: "每个目标答完 1 轮后汇聚为单个主线合并节点，并自动退回单模型输入。",
+    composerBroadcastHintManual: "开放隔离侧分支：支持多轮追问、横向对比、多选合入，且分支 Agent 可自主交卷。",
     composerBroadcastHintAgent: "分支 Agent 可自主调用 peek / return 工具决定何时总结并合入主线。",
     composerBroadcastOneRound: "仅派发 1 轮",
     composerBroadcastStayInBroadcast: "持续派发",
-    composerBroadcastPlaceholder: (count) => `向已选的 ${count} 个 Agent 并行派发指令…（Enter 发送）`,
-    composerBroadcastSendAction: (count) => `派发到 ${count} 个 Agent`,
+    composerBroadcastPlaceholder: (count) => `向已选的 ${count} 个目标模型并行派发指令…（Enter 发送）`,
+    composerBroadcastSendAction: (count) => `派发到 ${count} 个目标`,
+    composerForkStripTitle: (turnIndex) => `从第 ${turnIndex} 轮分叉`,
+    composerForkPlaceholder: (count) => `输入分叉追问，派生 ${count} 个目标侧分支…（Enter 发送）`,
+    composerForkSendAction: (count) => `分叉 (${count})`,
+    composerForkDismissTooltip: "退出分叉 (Esc)",
 
-    settingsBranchingTitle: "分支与多 Agent 派发",
+    settingsBranchingTitle: "分支与多模型派发",
     settingsSingleRoundLabel: "默认仅派发 1 轮",
-    settingsSingleRoundHint: "开启后，多 Agent 派发提交 1 轮后自动退回单 Agent 主线输入（每次派发仍可临时切换）。",
+    settingsSingleRoundHint: "开启后，「一轮直出」提交 1 轮后自动退回单模型主线输入（每次派发仍可临时切换）。",
     settingsSingleRoundOn: "默认 1 轮后退回",
-    settingsSingleRoundOff: "保持多 Agent 派发态",
-    settingsDefaultReturnPolicyLabel: "默认分支合入策略",
-    settingsDefaultReturnPolicyHint: "决定新建广播/分叉分支的默认归位方式：自动直合、手动多选对比，或由 Agent 自主调用工具决定何时合入。",
+    settingsSingleRoundOff: "保持多模型派发态",
+    settingsDefaultReturnPolicyLabel: "默认派发模式",
+    settingsDefaultReturnPolicyHint: "决定新建广播/分叉分支的默认归位方式：一轮直出汇聚落主线，或保留交互式侧分支（分支 Agent 同样可自主交卷）。",
     settingsAutonomousBranchingLabel: "允许 Agent 自主分叉与合入",
     settingsAutonomousBranchingHint: "控制侧分支协作提示与前端自主合入状态展示（需桌面节点支持分支 MCP 工具）。",
     settingsEnabled: "开启",
@@ -838,6 +889,8 @@ export const MESSAGES: Record<Locale, Messages> = {
     turnGraphUserLabel: "You",
     turnGraphAssistantLabel: "Assistant",
     turnGraphLandedPrefix: "Landed",
+    turnGraphMergedPrefix: "Merged",
+    turnGraphHiddenTurns: (count) => `${count} ${count === 1 ? "turn" : "turns"} hidden`,
     turnGraphBranchFallbackLabel: (agentName) => `${agentName} branch`,
     turnGraphStatusActive: "Active",
     turnGraphStatusLanded: "Adopted",
@@ -849,6 +902,7 @@ export const MESSAGES: Record<Locale, Messages> = {
     turnGraphResetTooltip: "Reset mainline to this anchor (undoable)",
     turnGraphResetConfirmTitle: "Reset mainline to this turn?",
     turnGraphResetConfirmBody: "Subsequent mainline turns and side branches will be detached safely (reversible via Undo Reset).",
+    turnGraphResetUserConfirmBody: "Detaches this prompt and everything after it, restoring its text into the Composer for editing (reversible via Undo Reset).",
     turnGraphResetConfirmAction: "Reset mainline",
     turnGraphPinTooltip: "Pin branch",
     turnGraphUnpinTooltip: "Unpin branch",
@@ -891,6 +945,8 @@ export const MESSAGES: Record<Locale, Messages> = {
       adopted > 0 ? `Side Branches (${total}) · ${adopted} adopted` : `Side Branches (${total})`,
     branchStripCompareView: "Side-by-side",
     branchStripCompactView: "Compact",
+    branchStripSingleView: "Single",
+    branchStripCompareTwoView: "Compare 2",
     branchCardOpenThread: "Open thread",
     branchCardMoreActions: "More branch actions",
     branchCardAdoptedBadge: "Adopted",
@@ -898,44 +954,65 @@ export const MESSAGES: Record<Locale, Messages> = {
     branchCardAutoLanded: "Auto-landed",
     branchCardUpdatedNeedsReland: "Updated",
     branchCardSuppressedQuestions: (count) => `${count} read-only ${count === 1 ? "question" : "questions"} suppressed`,
-    branchCardPolicyDirect: "Auto-land",
-    branchCardPolicyManual: "Compare",
+    branchCardPolicyDirect: "Direct (1-round)",
+    branchCardPolicyManual: "Side branches",
     branchCardPolicyAgentDecided: "Agent decides",
     branchCardViewMore: "Expand",
+    branchSummarizingLand: "Summarizing…",
+    branchLandingProgress: "Landing…",
+    branchReadOnlyArchiveBadge: "Landed to mainline · Read-only archive",
+    branchReopenAction: "Reopen branch",
+    branchMergeGroupTitle: (count) => `Merged · ${count} models`,
+    branchMergeGroupSideBySide: "Side-by-side",
+    branchMergeGroupStacked: "Stacked",
     branchProvenanceLandedFrom: (branchLabel) => `Landed from ${branchLabel}`,
     branchProvenanceInspect: "Inspect branch",
+    branchProvenanceInspectArrow: "View branch ↗",
     branchProvenanceTurns: (turns) => `${turns} ${turns === 1 ? "turn" : "turns"}`,
     branchToolFanoutLabel: (count) => `Spawned ${count} parallel side ${count === 1 ? "branch" : "branches"}`,
     branchToolPeekLabel: "Peeked mainline & peer branch summaries",
+    branchToolPeekTargetLabel: (target) => `Peeked · ${target}`,
+    branchToolViewInGraph: "View in Turn Graph ↗",
     branchToolReturnLabel: "Autonomously returned branch to mainline",
     branchApprovalTag: (branchLabel) => `Side branch · ${branchLabel}`,
     topbarActiveBranches: (count) => `${count} active ${count === 1 ? "branch" : "branches"}`,
     sidebarActiveBranches: (count) => `${count} br`,
 
     composerBroadcastToggle: "Broadcast",
-    composerBroadcastTooltip: "Fan out the same prompt to multiple agent side branches in parallel",
-    composerBroadcastTargetsLabel: "Targets",
+    composerBroadcastTooltip: "Fan out the same prompt to multiple model slots in parallel",
+    composerBroadcastTargetsLabel: "Target models",
     composerBroadcastTargetsCount: (count) => `${count} selected`,
-    composerBroadcastMaxTargetsHint: "max 4",
-    composerBroadcastPolicyLabel: "Merge policy",
-    composerBroadcastPolicyDirect: "Auto-land",
-    composerBroadcastPolicyManual: "Compare",
+    composerBroadcastMaxTargetsHint: "max 10",
+    composerBroadcastAddTarget: "Add model",
+    composerBroadcastRemoveTarget: "Remove target",
+    composerBroadcastSlotProviderAria: "Select agent",
+    composerBroadcastSlotModelAria: "Select model",
+    composerBroadcastSlotEffortAria: "Select reasoning effort",
+    composerBroadcastHighConcurrencyHint: (count) =>
+      `Running ${count} parallel targets increases local memory and API quota usage.`,
+    composerBroadcastPolicyLabel: "Mode",
+    composerBroadcastPolicyDirect: "Direct (1-round)",
+    composerBroadcastPolicyManual: "Side branches",
     composerBroadcastPolicyAgent: "Agent decides",
-    composerBroadcastHintDirect: "Runs 1 turn per agent and automatically lands each reply onto mainline.",
-    composerBroadcastHintManual: "Keeps branches open for follow-ups, side-by-side compare, and multi-select landing.",
+    composerBroadcastHintDirect: "Runs 1 round per target, lands into one converged mainline merge node, and exits broadcast.",
+    composerBroadcastHintManual: "Keeps side branches open for follow-ups, comparison, selective landing, and autonomous agent return.",
     composerBroadcastHintAgent: "Branch agents autonomously peek peers and call polyglot_branch_return when ready.",
     composerBroadcastOneRound: "1-round",
     composerBroadcastStayInBroadcast: "Stay on",
-    composerBroadcastPlaceholder: (count) => `Broadcast prompt to ${count} selected ${count === 1 ? "agent" : "agents"}… (Enter to send)`,
+    composerBroadcastPlaceholder: (count) => `Broadcast prompt to ${count} selected ${count === 1 ? "target" : "targets"}… (Enter to send)`,
     composerBroadcastSendAction: (count) => `Broadcast (${count})`,
+    composerForkStripTitle: (turnIndex) => `Fork from Turn ${turnIndex}`,
+    composerForkPlaceholder: (count) => `Draft fork prompt for ${count} ${count === 1 ? "target" : "targets"}… (Enter to send)`,
+    composerForkSendAction: (count) => `Fork (${count})`,
+    composerForkDismissTooltip: "Cancel fork (Esc)",
 
-    settingsBranchingTitle: "Branching & Multi-Agent Dispatch",
+    settingsBranchingTitle: "Branching & Multi-Model Dispatch",
     settingsSingleRoundLabel: "Default to 1-round dispatch",
-    settingsSingleRoundHint: "Automatically exit multi-agent broadcast back to single-agent mainline after submitting 1 round (overrideable per send).",
+    settingsSingleRoundHint: "Automatically exit multi-model broadcast back to single-agent mainline after submitting 1 round (overrideable per send).",
     settingsSingleRoundOn: "1-round auto-exit",
     settingsSingleRoundOff: "Stay in broadcast",
-    settingsDefaultReturnPolicyLabel: "Default branch merge policy",
-    settingsDefaultReturnPolicyHint: "Controls how new broadcast or forked branches return to mainline: auto-land, manual multi-select compare, or agent-decided MCP return.",
+    settingsDefaultReturnPolicyLabel: "Default dispatch mode",
+    settingsDefaultReturnPolicyHint: "Controls how new broadcast or forked branches return to mainline: Direct (1-round) converged landing or interactive Side branches.",
     settingsAutonomousBranchingLabel: "Autonomous agent branching & merge",
     settingsAutonomousBranchingHint: "Enable agent-decided merge controls and branch MCP collaboration badges when supported by the connected Desktop node.",
     settingsEnabled: "Enabled",

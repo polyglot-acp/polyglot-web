@@ -850,4 +850,163 @@ describe("TranscriptEntryList virtualizer layout & overlap regression", () => {
     fireEvent.click(screen.getByRole("button", { name: /Retry/i }));
     expect(onLoadEarlier).toHaveBeenCalledTimes(2);
   });
+
+  it("groups consecutive mainline landed entries sharing mergeGroupId into one MainlineMergeGroupCard (#1, #4)", () => {
+    const onInspectBranch = vi.fn();
+    const { container } = render(
+      <TranscriptEntryList
+        sessionId="sess-mg"
+        entries={[
+          { type: "user_prompt", id: "u1", text: "Compare two storage engines" },
+          {
+            type: "assistant_message",
+            id: "land-1",
+            agentId: "codex",
+            modelLabel: "gpt-5-codex",
+            summaryOfBranchId: "br-1",
+            mergeGroupId: "mg-1",
+            text: "SQLite WAL gives low-latency local writes.",
+          },
+          {
+            type: "assistant_message",
+            id: "land-2",
+            agentId: "antigravity",
+            modelLabel: "gemini-4-hydrogen",
+            summaryOfBranchId: "br-2",
+            mergeGroupId: "mg-1",
+            text: "DuckDB shines for columnar scans.",
+          },
+        ]}
+        sideBranches={[
+          {
+            branchId: "br-1",
+            anchorEntryId: "u1",
+            agentProfileId: "codex",
+            status: "landed",
+            mainlineEpoch: 1,
+            summaryEntryId: "land-1",
+            mergeGroupId: "mg-1",
+            createdAt: "2026-12-17T00:00:00Z",
+          },
+          {
+            branchId: "br-2",
+            anchorEntryId: "u1",
+            agentProfileId: "antigravity",
+            status: "landed",
+            mainlineEpoch: 1,
+            summaryEntryId: "land-2",
+            mergeGroupId: "mg-1",
+            createdAt: "2026-12-17T00:00:01Z",
+          },
+        ]}
+        messages={MESSAGES.en}
+        onInspectBranch={onInspectBranch}
+      />,
+    );
+
+    // One merged container card; inline side-branch strip auto-hidden because 0 active branches!
+    expect(screen.getByTestId("merge-group-mg-1")).toBeInTheDocument();
+    expect(screen.queryByTestId("anchor-branches-strip-u1")).not.toBeInTheDocument();
+    expect(screen.getByText("Merged · 2 models")).toBeInTheDocument();
+
+    // Switch between Side-by-side and Stacked layouts
+    const grid = container.querySelector(".merge-group-grid")!;
+    expect(grid).not.toHaveClass("is-stacked");
+    fireEvent.click(screen.getByRole("button", { name: "Stacked" }));
+    expect(grid).toHaveClass("is-stacked");
+
+    // Per-model Inspect branch link routes to its own branchId
+    fireEvent.click(screen.getByTestId("branch-provenance-br-2"));
+    expect(onInspectBranch).toHaveBeenCalledWith("br-2");
+  });
+
+  it("unwraps nested polyglot_branch_peek arguments and routes View in Turn Graph to actual target session + branch (#11)", () => {
+    const onOpenTurnGraph = vi.fn();
+    render(
+      <TranscriptEntryList
+        sessionId="sess-caller"
+        entries={[
+          makeToolCall("tc-peek-nested", {
+            title: "polyglot_branch_peek",
+            branchId: undefined,
+            rawInput: {
+              arguments: JSON.stringify({
+                branchId: "br-peer-target",
+                sessionId: "sess-other-repo",
+              }),
+            },
+          }),
+        ]}
+        messages={MESSAGES.en}
+        onOpenTurnGraph={onOpenTurnGraph}
+      />,
+    );
+
+    expect(screen.getByText(/Peeked · sess-other-repo · br-peer-target/)).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId("branch-mcp-jump-tc-peek-nested"));
+    expect(onOpenTurnGraph).toHaveBeenCalledWith("sess-other-repo", "br-peer-target");
+  });
+
+  it("unwraps PascalCase agy acp Arguments and MCP content[].text JSON blocks on polyglot_branch_peek (#11)", () => {
+    const onOpenTurnGraph = vi.fn();
+    render(
+      <TranscriptEntryList
+        sessionId="sess-live-1"
+        entries={[
+          makeToolCall("tc-peek-pascal", {
+            title: "polyglot_branch_peek",
+            rawInput: {
+              Arguments: {
+                includeSiblingSummaries: true,
+                readBranchId: "br_deepseek_example01",
+                sessionId: "sess-live-1",
+              },
+              ServerName: "polyglot_app",
+              ToolName: "polyglot_branch_peek",
+            },
+            rawOutput: {
+              ok: true,
+              sessionId: "sess-live-1",
+              mainlineEpoch: 1,
+            },
+          }),
+          makeToolCall("tc-peek-content-json", {
+            title: "polyglot_branch_peek",
+            rawInput: {
+              args: {
+                data: {
+                  sessionId: "sess-content-2",
+                },
+              },
+            },
+            rawOutput: {
+              content: [
+                {
+                  type: "text",
+                  text: JSON.stringify({ readBranchId: "br_content_example02" }),
+                },
+              ],
+            },
+          }),
+        ]}
+        messages={MESSAGES.en}
+        onOpenTurnGraph={onOpenTurnGraph}
+      />,
+    );
+
+    expect(
+      screen.getByText(/Peeked · sess-live-1 · br_deepseek_example01/),
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId("branch-mcp-jump-tc-peek-pascal"));
+    expect(onOpenTurnGraph).toHaveBeenCalledWith("sess-live-1", "br_deepseek_example01");
+
+    expect(
+      screen.getByText(/Peeked · sess-content-2 · br_content_example02/),
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId("branch-mcp-jump-tc-peek-content-json"));
+    expect(onOpenTurnGraph).toHaveBeenCalledWith(
+      "sess-content-2",
+      "br_content_example02",
+    );
+  });
 });

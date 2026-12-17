@@ -1,12 +1,8 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { RefObject } from "react";
-import Anser from "anser";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import {
-  Check,
-  ChevronRight,
-  Copy,
-  FileCode2,
+  Columns2,
   GitBranch,
   GitMerge,
   History,
@@ -14,26 +10,21 @@ import {
   Loader2,
   MessageSquarePlus,
   Quote,
-  Sparkles,
-  Terminal,
+  Rows3,
 } from "lucide-react";
 
 import type {
+  AssistantMessageEntry,
   ComposerAttachment,
   HubNodeAgent,
-  LocalShellEntry,
   PromptAttachmentSummary,
   SideBranchRecord,
-  ThoughtEntry,
-  ToolCallContent,
-  ToolCallEntry,
   TranscriptEntry,
 } from "../api/types";
 import type { Messages } from "../i18n/messages";
 import { AnchorSideBranchesStrip } from "./AnchorSideBranchesStrip";
 import {
   buildAgentNameMap,
-  describeBranchMcpTool,
   resolveBranchDisplayLabel,
 } from "./branchHelpers";
 import {
@@ -43,25 +34,23 @@ import {
 } from "./MarkdownView";
 import { ProviderGlyph } from "./ProviderGlyph";
 import {
-  AUTO_COLLAPSE_TOOL_RUN_THRESHOLD,
   VIRTUALIZE_BLOCK_THRESHOLD,
-  buildDiffHunkPreview,
-  computeToolDiffStats,
   estimateBlockHeight,
-  formatToolKindLabel,
-  formatToolTitle,
   groupTranscriptBlocks,
-  hasExpandableToolDetails,
-  hasLiveToolOutput,
   measureVirtualElement,
-  normalizePathSlashes,
-  summarizeToolRun,
-  titleContainsLocation,
-  toDisplayRelativePath,
-  toolKindTone,
   type TraceItem,
   type TranscriptBlock,
 } from "./transcriptBlocks";
+import {
+  CopyMessageButton,
+  LocalShellCard,
+  TraceCluster,
+  buildQuoteAttachment,
+  formatDurationMs,
+  pathBasename,
+} from "./TranscriptTracePrimitives";
+
+export { buildQuoteAttachment, formatDurationMs, pathBasename };
 
 export interface TranscriptEntryListProps {
   entries: TranscriptEntry[];
@@ -104,889 +93,10 @@ export interface TranscriptEntryListProps {
   onTogglePinBranch?: (branchId: string, nextPinned: boolean) => void;
   onCancelBranch?: (branchId: string) => void;
   onInspectBranch?: (branchId: string) => void;
+  onReopenBranch?: (branchId: string) => void;
+  onOpenTurnGraph?: (sessionId?: string, branchId?: string) => void;
   /** Test-only escape hatch to exercise virtualization inside jsdom. */
   forceVirtualize?: boolean;
-}
-
-const MAX_QUOTE_EXCERPT_CHARS = 48;
-
-export function buildQuoteAttachment(params: {
-  sessionId?: string;
-  sourceEntryId: string;
-  sourceEntryIds?: string[];
-  turnIndex?: number;
-  endTurnIndex?: number;
-  agentId?: string;
-  quotedText: string;
-  comment?: string;
-  messages: Messages;
-}): ComposerAttachment {
-  const normalizedText = params.quotedText.trim();
-  const compact = normalizedText.replace(/\s+/g, " ");
-  const excerpt =
-    compact.length > MAX_QUOTE_EXCERPT_CHARS
-      ? `${compact.slice(0, MAX_QUOTE_EXCERPT_CHARS - 1)}…`
-      : compact;
-  const turnLabel =
-    params.turnIndex && params.turnIndex > 0
-      ? params.messages.quoteTurnLabel(params.turnIndex, params.endTurnIndex)
-      : params.messages.quoteMessage;
-  const displayName = excerpt ? `${turnLabel}: ${excerpt}` : turnLabel;
-  const trimmedComment = params.comment?.trim();
-  return {
-    id: `quote-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-    kind: "quote",
-    displayName,
-    ...(params.sessionId ? { sourceSessionId: params.sessionId } : {}),
-    sourceEntryId: params.sourceEntryId,
-    ...(params.sourceEntryIds && params.sourceEntryIds.length > 1
-      ? { sourceEntryIds: params.sourceEntryIds }
-      : {}),
-    ...(params.turnIndex && params.turnIndex > 0 ? { turnIndex: params.turnIndex } : {}),
-    ...(params.endTurnIndex && params.turnIndex && params.endTurnIndex > params.turnIndex
-      ? { endTurnIndex: params.endTurnIndex }
-      : {}),
-    ...(params.agentId ? { agentId: params.agentId } : {}),
-    quotedText: normalizedText,
-    ...(trimmedComment ? { comment: trimmedComment } : {}),
-  };
-}
-
-export function formatDurationMs(ms?: number | null): string | null {
-  if (typeof ms !== "number" || ms < 0) return null;
-  if (ms < 1000) return `${ms}ms`;
-  return `${(ms / 1000).toFixed(1)}s`;
-}
-
-function computeThoughtDuration(entry: ThoughtEntry): string | null {
-  if (!entry.startedAt || !entry.completedAt) return null;
-  const start = Date.parse(entry.startedAt);
-  const end = Date.parse(entry.completedAt);
-  if (Number.isNaN(start) || Number.isNaN(end) || end < start) return null;
-  return formatDurationMs(end - start);
-}
-
-export function pathBasename(path?: string | null): string {
-  if (!path) return "";
-  const parts = path.replaceAll("\\", "/").split("/").filter(Boolean);
-  return parts[parts.length - 1] ?? path;
-}
-
-function formatContentValue(content: Record<string, unknown>): string {
-  if (typeof content.text === "string") return content.text;
-  try {
-    return JSON.stringify(content, null, 2);
-  } catch {
-    return String(content);
-  }
-}
-
-function formatUnknownPayload(value: unknown): string {
-  if (typeof value === "string") return value;
-  try {
-    return JSON.stringify(value, null, 2);
-  } catch {
-    return String(value);
-  }
-}
-
-function AnsiOutput({ text, className }: { text: string; className: string }) {
-  const hasAnsi = text.includes("\u001b[") || text.includes("\x1b[");
-  const spans = useMemo(() => {
-    if (!hasAnsi) return null;
-    return Anser.ansiToJson(text, { use_classes: false });
-  }, [hasAnsi, text]);
-
-  if (!spans) {
-    return <pre className={className}>{text}</pre>;
-  }
-
-  return (
-    <pre className={className}>
-      {spans.map((chunk, idx) => {
-        const style: React.CSSProperties = {};
-        if (chunk.fg) style.color = `rgb(${chunk.fg})`;
-        if (chunk.bg) style.backgroundColor = `rgb(${chunk.bg})`;
-        if (chunk.decorations?.includes("bold")) style.fontWeight = 600;
-        if (chunk.decorations?.includes("italic")) style.fontStyle = "italic";
-        if (chunk.decorations?.includes("underline")) style.textDecoration = "underline";
-        if (chunk.decorations?.includes("dim")) style.opacity = 0.72;
-        return (
-          <span key={idx} style={style}>
-            {chunk.content}
-          </span>
-        );
-      })}
-    </pre>
-  );
-}
-
-function CopyOutputButton({
-  text,
-  copyLabel,
-  copiedLabel,
-}: {
-  text: string;
-  copyLabel: string;
-  copiedLabel: string;
-}) {
-  const [copied, setCopied] = useState(false);
-
-  async function handleCopy() {
-    if (!text.trim()) return;
-    try {
-      await navigator.clipboard?.writeText(text);
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 1400);
-    } catch {
-      // ignore clipboard errors in restricted contexts
-    }
-  }
-
-  return (
-    <button
-      type="button"
-      className={`trace-copy-btn ${copied ? "copied" : ""}`}
-      title={copied ? copiedLabel : copyLabel}
-      aria-label={copied ? copiedLabel : copyLabel}
-      onClick={() => void handleCopy()}
-    >
-      {copied ? <Check size={11} className="icon-status-ok" /> : <Copy size={11} />}
-    </button>
-  );
-}
-
-function ToolCallContentView({
-  item,
-  workspacePath,
-  messages,
-  onOpenFile,
-}: {
-  item: ToolCallContent;
-  workspacePath?: string;
-  messages: Messages;
-  onOpenFile?: (path: string, line?: number) => void;
-}) {
-  if (item.type === "terminal") {
-    return (
-      <div className="trace-subblock">
-        {item.command && (
-          <div className="trace-subhead">
-            <span className="trace-subhead-cmd">$ {item.command}</span>
-            <span className="trace-subhead-right">
-              {item.exitCode !== null && item.exitCode !== undefined && (
-                <span className={`trace-micro-pill ${item.exitCode === 0 ? "ok" : "danger"}`}>
-                  exit {item.exitCode}
-                </span>
-              )}
-              {item.output && (
-                <CopyOutputButton
-                  text={item.output}
-                  copyLabel={messages.copyCode}
-                  copiedLabel={messages.copied}
-                />
-              )}
-            </span>
-          </div>
-        )}
-        {item.output && <AnsiOutput text={item.output} className="trace-code-out" />}
-      </div>
-    );
-  }
-
-  if (item.type === "diff") {
-    const hunk = buildDiffHunkPreview(item.oldText, item.newText);
-    const displayPath = toDisplayRelativePath(item.path, workspacePath);
-    return (
-      <div className="trace-subblock">
-        <div className="trace-subhead">
-          {onOpenFile ? (
-            <button
-              type="button"
-              className="file-link-inline"
-              onClick={() => onOpenFile(item.path)}
-              title={item.path}
-            >
-              <FileCode2 size={11.5} />
-              <span>{displayPath}</span>
-            </button>
-          ) : (
-            <span className="trace-subhead-file" title={item.path}>
-              <FileCode2 size={11.5} />
-              <span>{displayPath}</span>
-            </span>
-          )}
-          <span className="trace-subhead-right">
-            {hunk.added > 0 && <span className="delta-add">+{hunk.added}</span>}
-            {hunk.removed > 0 && <span className="delta-del">-{hunk.removed}</span>}
-          </span>
-        </div>
-        {hunk.lines.length > 0 && (
-          <pre className="trace-diff-preview">
-            {hunk.lines.map((line, i) => (
-              <span
-                key={i}
-                className={
-                  line.kind === "add"
-                    ? "diff-line-add"
-                    : line.kind === "del"
-                      ? "diff-line-del"
-                      : "diff-line-ctx"
-                }
-              >
-                {line.kind === "add" ? "+ " : line.kind === "del" ? "- " : "  "}
-                {line.text}
-                {"\n"}
-              </span>
-            ))}
-            {hunk.truncated && (
-              <span className="diff-line-note">… {messages.toolDiffTruncated}</span>
-            )}
-          </pre>
-        )}
-      </div>
-    );
-  }
-
-  const formatted = formatContentValue(item.content);
-  return (
-    <div className="trace-subblock">
-      <div className="trace-subblock-float-copy">
-        <CopyOutputButton
-          text={formatted}
-          copyLabel={messages.copyCode}
-          copiedLabel={messages.copied}
-        />
-      </div>
-      <AnsiOutput text={formatted} className="trace-code-out" />
-    </div>
-  );
-}
-
-function TraceThoughtRow({
-  entry,
-  turnIndex,
-  agentId,
-  highlighted = false,
-  messages,
-}: {
-  entry: ThoughtEntry;
-  turnIndex: number;
-  agentId?: string;
-  highlighted?: boolean;
-  messages: Messages;
-}) {
-  const isLive = !entry.completedAt;
-  const duration = computeThoughtDuration(entry);
-  const hasBody = Boolean(entry.text?.trim());
-  const [userExpanded, setUserExpanded] = useState<boolean | null>(null);
-  const autoExpanded = isLive && hasBody;
-  const expanded = hasBody && (userExpanded ?? (autoExpanded || highlighted));
-  const modelDisplay = entry.modelLabel || entry.modelId;
-
-  useEffect(() => {
-    if (highlighted && hasBody) {
-      setUserExpanded(true);
-    }
-  }, [highlighted, hasBody]);
-
-  return (
-    <div
-      className={`trace-thought ${isLive ? "is-live" : ""} ${expanded ? "is-expanded" : ""} ${
-        highlighted ? "is-quote-highlighted" : ""
-      }`}
-      data-quote-entry-id={entry.id}
-      data-quote-turn={turnIndex}
-      data-quote-agent={agentId || "agent"}
-    >
-      <button
-        type="button"
-        className="trace-thought-trigger"
-        disabled={!hasBody}
-        aria-expanded={hasBody ? expanded : undefined}
-        onClick={hasBody ? () => setUserExpanded((prev) => !(prev ?? autoExpanded)) : undefined}
-      >
-        <span className="trace-rail-dot-slot">
-          <Sparkles
-            size={11.5}
-            className={`trace-thought-spark ${isLive ? "pulse" : ""}`}
-          />
-        </span>
-        <span className="trace-thought-label">
-          {isLive ? messages.thinkingLabel : messages.thoughtLabel}
-        </span>
-        {duration && <span className="trace-thought-duration">{duration}</span>}
-        {hasBody && <ChevronRight size={11.5} className="trace-row-chevron" />}
-        {modelDisplay && <span className="trace-thought-model">{modelDisplay}</span>}
-      </button>
-
-      {expanded && (
-        <div className="trace-thought-rail">
-          <div className="trace-thought-body">{entry.text.trim()}</div>
-        </div>
-      )}
-    </div>
-  );
-}
-
-function CompactToolCallRow({
-  entry,
-  turnIndex,
-  agentId,
-  highlighted = false,
-  workspacePath,
-  sessionSettled = false,
-  messages,
-  onOpenFile,
-  onInspectBranch,
-}: {
-  entry: ToolCallEntry;
-  turnIndex: number;
-  agentId?: string;
-  highlighted?: boolean;
-  workspacePath?: string;
-  sessionSettled?: boolean;
-  messages: Messages;
-  onOpenFile?: (path: string, line?: number) => void;
-  onInspectBranch?: (branchId: string) => void;
-}) {
-  const rawStatus = entry.status || "pending";
-  const status =
-    sessionSettled && (rawStatus === "in_progress" || rawStatus === "pending")
-      ? "completed"
-      : rawStatus;
-  const statusClass =
-    status === "completed"
-      ? "completed"
-      : status === "failed"
-        ? "failed"
-        : status === "in_progress"
-          ? "in-progress"
-          : "pending";
-
-  const kindLabel = formatToolKindLabel(entry.kind);
-  const kindTone = toolKindTone(entry.kind);
-  const branchMcp = useMemo(
-    () => describeBranchMcpTool(entry, messages),
-    [entry, messages],
-  );
-  const displayTitle = branchMcp
-    ? branchMcp.summary
-    : formatToolTitle(entry, workspacePath);
-  const diffStats = useMemo(() => computeToolDiffStats(entry), [entry]);
-
-  const primaryLocation = entry.locations?.[0] ?? null;
-  const hasQuickLocation = Boolean(primaryLocation && onOpenFile);
-  const showQuickLocationLabel =
-    primaryLocation !== null &&
-    !titleContainsLocation(displayTitle, primaryLocation, workspacePath);
-  const quickLocationDisplay = primaryLocation
-    ? `${pathBasename(toDisplayRelativePath(primaryLocation.path, workspacePath))}${
-        primaryLocation.line ? `:${primaryLocation.line}` : ""
-      }`
-    : "";
-  const quickLocationAria = primaryLocation
-    ? `${primaryLocation.path}${primaryLocation.line ? `:${primaryLocation.line}` : ""}`
-    : "";
-
-  const expandable =
-    hasExpandableToolDetails(entry) ||
-    Boolean(entry.locations && entry.locations.length > 0 && !hasQuickLocation);
-
-  const [userExpanded, setUserExpanded] = useState<boolean | null>(null);
-  const autoExpanded =
-    expandable &&
-    (status === "failed" || (status === "in_progress" && hasLiveToolOutput(entry)));
-  const expanded = expandable && (userExpanded ?? (autoExpanded || highlighted));
-
-  useEffect(() => {
-    if (highlighted && expandable) {
-      setUserExpanded(true);
-    }
-  }, [highlighted, expandable]);
-
-  // Deduplicate file locations already rendered as inline diff headers
-  const dedupedLocations = useMemo(() => {
-    if (!entry.locations?.length) return [];
-    const diffPaths = new Set(
-      (entry.content ?? [])
-        .filter((c): c is Extract<ToolCallContent, { type: "diff" }> => c.type === "diff")
-        .map((c) => normalizePathSlashes(c.path).toLowerCase()),
-    );
-    return entry.locations.filter(
-      (loc) => !diffPaths.has(normalizePathSlashes(loc.path).toLowerCase()),
-    );
-  }, [entry.content, entry.locations]);
-
-  const hasContentOrOutput =
-    Boolean(entry.content && entry.content.length > 0) ||
-    Boolean(entry.output && entry.output.trim().length > 0) ||
-    Boolean(entry.diffFiles && entry.diffFiles.length > 0) ||
-    entry.rawOutput !== undefined;
-
-  const showLocationsInRail =
-    dedupedLocations.length > 1 ||
-    (dedupedLocations.length === 1 && (!hasQuickLocation || !hasContentOrOutput));
-
-  const fallbackRawText =
-    !entry.content?.length && !entry.output?.trim()
-      ? entry.rawOutput !== undefined
-        ? formatUnknownPayload(entry.rawOutput)
-        : entry.rawInput !== undefined
-          ? formatUnknownPayload(entry.rawInput)
-          : null
-      : null;
-
-  return (
-    <div
-      className={`tool-row is-${statusClass} ${expanded ? "is-expanded" : ""} ${
-        highlighted ? "is-quote-highlighted" : ""
-      }`}
-      data-quote-entry-id={entry.id}
-      data-quote-turn={turnIndex}
-      data-quote-agent={agentId || "agent"}
-    >
-      <div className="tool-row-line">
-        <button
-          type="button"
-          className="tool-row-trigger"
-          disabled={!expandable}
-          aria-expanded={expandable ? expanded : undefined}
-          title={entry.title || entry.toolCallId}
-          onClick={
-            expandable
-              ? () => setUserExpanded((prev) => !(prev ?? autoExpanded))
-              : undefined
-          }
-        >
-          <span className="trace-rail-dot-slot">
-            <span className={`tool-row-dot is-${statusClass}`} />
-          </span>
-
-          {branchMcp ? (
-            <span className="branch-mcp-badge">
-              <GitBranch size={10} />
-              <span>{branchMcp.kind}</span>
-            </span>
-          ) : (
-            kindLabel && (
-              <span className={`tool-kind-tag tone-${kindTone}`}>{kindLabel}</span>
-            )
-          )}
-
-          <span className="tool-row-title">{displayTitle}</span>
-
-          {branchMcp?.branchId && onInspectBranch && (
-            <span
-              className="branch-provenance-link"
-              style={{ fontSize: 11 }}
-              onClick={(e) => {
-                e.stopPropagation();
-                onInspectBranch(branchMcp.branchId!);
-              }}
-            >
-              {messages.branchProvenanceInspect}
-            </span>
-          )}
-
-          {(diffStats.added > 0 || diffStats.removed > 0) && (
-            <span className="tool-diff-delta">
-              {diffStats.added > 0 && <span className="delta-add">+{diffStats.added}</span>}
-              {diffStats.removed > 0 && <span className="delta-del">-{diffStats.removed}</span>}
-            </span>
-          )}
-
-          {status === "failed" && (
-            <span className="tool-status-note is-danger">{messages.toolFailedLabel}</span>
-          )}
-          {status === "in_progress" && (
-            <span className="tool-status-note is-accent">{messages.toolRunningLabel}</span>
-          )}
-
-          {expandable && <ChevronRight size={11.5} className="trace-row-chevron" />}
-        </button>
-
-        {primaryLocation && onOpenFile && (
-          <button
-            type="button"
-            className={`tool-quick-file-btn ${showQuickLocationLabel ? "has-label" : ""}`}
-            title={`${messages.previewFile}: ${quickLocationAria}`}
-            aria-label={quickLocationAria}
-            onClick={() =>
-              onOpenFile(primaryLocation.path, primaryLocation.line ?? undefined)
-            }
-          >
-            <FileCode2 size={11.5} />
-            {showQuickLocationLabel && <span>{quickLocationDisplay}</span>}
-          </button>
-        )}
-      </div>
-
-      {expanded && (
-        <div className="tool-row-rail">
-          {showLocationsInRail && (
-            <div className="trace-loc-list">
-              {dedupedLocations.map((loc, idx) => {
-                const rel = toDisplayRelativePath(loc.path, workspacePath);
-                const full = `${loc.path}${loc.line ? `:${loc.line}` : ""}`;
-                const relLabel = `${rel}${loc.line ? `:${loc.line}` : ""}`;
-                return onOpenFile ? (
-                  <button
-                    key={`${loc.path}-${idx}`}
-                    type="button"
-                    className="trace-loc-chip"
-                    title={full}
-                    onClick={() => onOpenFile(loc.path, loc.line ?? undefined)}
-                  >
-                    <FileCode2 size={11} />
-                    <span>{relLabel}</span>
-                  </button>
-                ) : (
-                  <span key={`${loc.path}-${idx}`} className="trace-loc-chip is-static" title={full}>
-                    <FileCode2 size={11} />
-                    <span>{relLabel}</span>
-                  </span>
-                );
-              })}
-            </div>
-          )}
-
-          {entry.content?.map((item, idx) => (
-            <ToolCallContentView
-              key={idx}
-              item={item}
-              workspacePath={workspacePath}
-              messages={messages}
-              onOpenFile={onOpenFile}
-            />
-          ))}
-
-          {entry.output && entry.output.trim().length > 0 && (
-            <div className="trace-subblock">
-              <div className="trace-subblock-float-copy">
-                <CopyOutputButton
-                  text={entry.output}
-                  copyLabel={messages.copyCode}
-                  copiedLabel={messages.copied}
-                />
-              </div>
-              <AnsiOutput text={entry.output} className="trace-code-out" />
-            </div>
-          )}
-
-          {entry.diffFiles && entry.diffFiles.length > 0 && (
-            <div className="trace-loc-list">
-              {entry.diffFiles.map((file) => {
-                const rel = toDisplayRelativePath(file, workspacePath);
-                return onOpenFile ? (
-                  <button
-                    key={file}
-                    type="button"
-                    className="trace-loc-chip"
-                    title={file}
-                    onClick={() => onOpenFile(file)}
-                  >
-                    <FileCode2 size={11} />
-                    <span>{rel}</span>
-                  </button>
-                ) : (
-                  <span key={file} className="trace-loc-chip is-static" title={file}>
-                    <FileCode2 size={11} />
-                    <span>{rel}</span>
-                  </span>
-                );
-              })}
-            </div>
-          )}
-
-          {fallbackRawText && fallbackRawText.trim().length > 0 && (
-            <div className="trace-subblock">
-              <div className="trace-subblock-float-copy">
-                <CopyOutputButton
-                  text={fallbackRawText}
-                  copyLabel={messages.copyCode}
-                  copiedLabel={messages.copied}
-                />
-              </div>
-              <AnsiOutput text={fallbackRawText} className="trace-code-out" />
-            </div>
-          )}
-        </div>
-      )}
-    </div>
-  );
-}
-
-function ToolRunGroup({
-  entries,
-  turnByEntryId,
-  fallbackAgentId,
-  highlightedEntryId,
-  workspacePath,
-  sessionSettled = false,
-  messages,
-  onOpenFile,
-  onInspectBranch,
-}: {
-  entries: ToolCallEntry[];
-  turnByEntryId: ReadonlyMap<string, number>;
-  fallbackAgentId?: string;
-  highlightedEntryId?: string | null;
-  workspacePath?: string;
-  sessionSettled?: boolean;
-  messages: Messages;
-  onOpenFile?: (path: string, line?: number) => void;
-  onInspectBranch?: (branchId: string) => void;
-}) {
-  const normalizedEntries = useMemo(
-    () =>
-      sessionSettled
-        ? entries.map((e) =>
-            e.status === "in_progress" || e.status === "pending"
-              ? { ...e, status: "completed" }
-              : e,
-          )
-        : entries,
-    [entries, sessionSettled],
-  );
-  const summary = useMemo(() => summarizeToolRun(normalizedEntries), [normalizedEntries]);
-  const containsHighlighted = Boolean(
-    highlightedEntryId && entries.some((e) => e.id === highlightedEntryId),
-  );
-  const shouldShowSummaryBar = entries.length >= AUTO_COLLAPSE_TOOL_RUN_THRESHOLD;
-  const autoExpanded = !shouldShowSummaryBar || summary.hasActiveOrFailed || containsHighlighted;
-  const [userExpanded, setUserExpanded] = useState<boolean | null>(null);
-  const expanded = shouldShowSummaryBar ? (userExpanded ?? autoExpanded) : true;
-
-  useEffect(() => {
-    if (containsHighlighted && shouldShowSummaryBar) {
-      setUserExpanded(true);
-    }
-  }, [containsHighlighted, shouldShowSummaryBar]);
-
-  if (!shouldShowSummaryBar) {
-    return (
-      <div className={`tool-run-stack ${entries.length > 1 ? "is-multi" : ""}`}>
-        {entries.map((entry) => (
-          <CompactToolCallRow
-            key={entry.id}
-            entry={entry}
-            turnIndex={turnByEntryId.get(entry.id) ?? 1}
-            agentId={fallbackAgentId}
-            highlighted={highlightedEntryId === entry.id}
-            workspacePath={workspacePath}
-            sessionSettled={sessionSettled}
-            messages={messages}
-            onOpenFile={onOpenFile}
-            onInspectBranch={onInspectBranch}
-          />
-        ))}
-      </div>
-    );
-  }
-
-  const dotClass =
-    summary.failed > 0
-      ? "failed"
-      : summary.running > 0
-        ? "in-progress"
-        : "completed";
-
-  const breakdown = summary.kindCounts
-    .slice(0, 3)
-    .map((k) => `${k.count} ${k.kind}`)
-    .join(" · ");
-
-  return (
-    <div className={`tool-run-group ${expanded ? "is-expanded" : ""}`}>
-      <button
-        type="button"
-        className="tool-run-summary-trigger"
-        aria-expanded={expanded}
-        onClick={() => setUserExpanded((prev) => !(prev ?? autoExpanded))}
-      >
-        <span className="trace-rail-dot-slot">
-          <span className={`tool-row-dot is-${dotClass}`} />
-        </span>
-        <span className="tool-run-summary-label">
-          {messages.toolStepsSummary(summary.total)}
-        </span>
-        {breakdown && <span className="tool-run-summary-meta">{breakdown}</span>}
-        {(summary.totalAdded > 0 || summary.totalRemoved > 0) && (
-          <span className="tool-diff-delta">
-            {summary.totalAdded > 0 && (
-              <span className="delta-add">+{summary.totalAdded}</span>
-            )}
-            {summary.totalRemoved > 0 && (
-              <span className="delta-del">-{summary.totalRemoved}</span>
-            )}
-          </span>
-        )}
-        {summary.failed > 0 && (
-          <span className="tool-status-note is-danger">
-            {messages.toolFailedCount(summary.failed)}
-          </span>
-        )}
-        {summary.failed === 0 && summary.running > 0 && (
-          <span className="tool-status-note is-accent">{messages.toolRunningLabel}</span>
-        )}
-        <ChevronRight size={11.5} className="trace-row-chevron" />
-      </button>
-
-      {expanded && (
-        <div className="tool-run-group-rail">
-          {entries.map((entry) => (
-            <CompactToolCallRow
-              key={entry.id}
-              entry={entry}
-              turnIndex={turnByEntryId.get(entry.id) ?? 1}
-              agentId={fallbackAgentId}
-              highlighted={highlightedEntryId === entry.id}
-              workspacePath={workspacePath}
-              sessionSettled={sessionSettled}
-              messages={messages}
-              onOpenFile={onOpenFile}
-              onInspectBranch={onInspectBranch}
-            />
-          ))}
-        </div>
-      )}
-    </div>
-  );
-}
-
-function TraceCluster({
-  items,
-  turnByEntryId,
-  fallbackAgentId,
-  highlightedEntryId,
-  workspacePath,
-  sessionSettled = false,
-  messages,
-  onOpenFile,
-  onInspectBranch,
-}: {
-  items: TraceItem[];
-  turnByEntryId: ReadonlyMap<string, number>;
-  fallbackAgentId?: string;
-  highlightedEntryId?: string | null;
-  workspacePath?: string;
-  sessionSettled?: boolean;
-  messages: Messages;
-  onOpenFile?: (path: string, line?: number) => void;
-  onInspectBranch?: (branchId: string) => void;
-}) {
-  return (
-    <div className="trace-cluster">
-      {items.map((item) =>
-        item.kind === "thought" ? (
-          <TraceThoughtRow
-            key={item.key}
-            entry={item.entry}
-            turnIndex={turnByEntryId.get(item.entry.id) ?? 1}
-            agentId={fallbackAgentId}
-            highlighted={highlightedEntryId === item.entry.id}
-            messages={messages}
-          />
-        ) : (
-          <ToolRunGroup
-            key={item.key}
-            entries={item.entries}
-            turnByEntryId={turnByEntryId}
-            fallbackAgentId={fallbackAgentId}
-            highlightedEntryId={highlightedEntryId}
-            workspacePath={workspacePath}
-            sessionSettled={sessionSettled}
-            messages={messages}
-            onOpenFile={onOpenFile}
-            onInspectBranch={onInspectBranch}
-          />
-        ),
-      )}
-    </div>
-  );
-}
-
-function LocalShellCard({
-  entry,
-  messages,
-}: {
-  entry: LocalShellEntry;
-  messages: Messages;
-}) {
-  const dur = formatDurationMs(entry.durationMs);
-  const exitOk = entry.exitCode === 0;
-  const combinedOut = [entry.stdout, entry.stderr].filter(Boolean).join("\n");
-
-  return (
-    <div className="remote-shell-card">
-      <div className="remote-shell-header">
-        <span className="remote-shell-cmd">
-          <Terminal size={12.5} style={{ flexShrink: 0, color: "var(--remote-accent)" }} />
-          <span>$ {entry.command}</span>
-        </span>
-        <span className="remote-tool-badges">
-          {entry.workingDirectory && (
-            <span className="trace-micro-pill" title={entry.workingDirectory}>
-              {pathBasename(entry.workingDirectory)}
-            </span>
-          )}
-          {entry.isRunning ? (
-            <span className="trace-micro-pill accent">{messages.toolRunningLabel}</span>
-          ) : entry.exitCode !== null && entry.exitCode !== undefined ? (
-            <span className={`trace-micro-pill ${exitOk ? "ok" : "danger"}`}>
-              exit {entry.exitCode}
-            </span>
-          ) : null}
-          {dur && <span className="trace-micro-pill">{dur}</span>}
-          {combinedOut && (
-            <CopyOutputButton
-              text={combinedOut}
-              copyLabel={messages.copyCode}
-              copiedLabel={messages.copied}
-            />
-          )}
-        </span>
-      </div>
-      {entry.stdout && <AnsiOutput text={entry.stdout} className="remote-shell-out" />}
-      {entry.stderr && <AnsiOutput text={entry.stderr} className="remote-shell-err" />}
-    </div>
-  );
-}
-
-function CopyMessageButton({
-  text,
-  copyLabel,
-  copiedLabel,
-}: {
-  text: string;
-  copyLabel: string;
-  copiedLabel: string;
-}) {
-  const [copied, setCopied] = useState(false);
-
-  async function handleCopy() {
-    if (!text.trim()) return;
-    try {
-      await navigator.clipboard?.writeText(text);
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 1400);
-    } catch {
-      // ignore
-    }
-  }
-
-  return (
-    <button
-      type="button"
-      className={`turn-copy-btn ${copied ? "copied" : ""}`}
-      title={copied ? copiedLabel : copyLabel}
-      aria-label={copied ? copiedLabel : copyLabel}
-      onClick={() => void handleCopy()}
-    >
-      {copied ? <Check size={11.5} className="icon-status-ok" /> : <Copy size={11.5} />}
-    </button>
-  );
 }
 
 interface RenderBlockOptions {
@@ -1021,6 +131,8 @@ interface RenderBlockOptions {
   onTogglePinBranch?: (branchId: string, nextPinned: boolean) => void;
   onCancelBranch?: (branchId: string) => void;
   onInspectBranch?: (branchId: string) => void;
+  onReopenBranch?: (branchId: string) => void;
+  onOpenTurnGraph?: (sessionId?: string, branchId?: string) => void;
 }
 
 function UserPromptQuoteCards({
@@ -1112,8 +224,6 @@ function UserPromptAttachmentChip({
   );
   const [loading, setLoading] = useState(false);
 
-  // Sync synchronously if the cache was seeded (e.g. just-sent Web screenshot)
-  // without issuing any network `node.file.read` request on mount.
   const cachedNow = isPreviewableImage ? imageResolver?.getCached?.(path) : undefined;
   const effective = loaded ?? cachedNow ?? null;
 
@@ -1200,6 +310,227 @@ function UserPromptAttachmentChip({
   );
 }
 
+/**
+ * #1 & #4: Compact Aerospace container grouping consecutive mainline landed
+ * assistant responses sharing `mergeGroupId` (`>= 2`), with `[并排 / 纵向]` view
+ * switch and per-model `查看原分支 ↗` provenance link.
+ */
+function MainlineMergeGroupCard({
+  mergeGroupId,
+  entries,
+  opts,
+}: {
+  mergeGroupId: string;
+  entries: AssistantMessageEntry[];
+  opts: RenderBlockOptions;
+}) {
+  const [viewMode, setViewMode] = useState<"side-by-side" | "stacked">(() =>
+    entries.length <= 3 ? "side-by-side" : "stacked",
+  );
+
+  const {
+    sessionId,
+    fallbackAgentId,
+    fallbackModel,
+    messages,
+    turnByEntryId,
+    highlightedEntryId,
+    branchById,
+    branchTurnCountById,
+    agentNameById,
+    onOpenFile,
+    imageResolver,
+    onOpenLightbox,
+    onQuote,
+    onForkBranch,
+    onInspectBranch,
+  } = opts;
+
+  const distinctAgents = useMemo(() => {
+    const out: string[] = [];
+    for (const entry of entries) {
+      const ag = entry.agentId || fallbackAgentId || "agent";
+      if (!out.includes(ag)) out.push(ag);
+    }
+    return out;
+  }, [entries, fallbackAgentId]);
+
+  return (
+    <section
+      className="merge-group-card"
+      data-testid={`merge-group-${mergeGroupId}`}
+      aria-label={messages.branchMergeGroupTitle(entries.length)}
+    >
+      <header className="merge-group-header">
+        <div className="merge-group-title">
+          <GitMerge size={12.5} className="merge-group-icon" />
+          <span className="merge-group-glyphs">
+            {distinctAgents.slice(0, 4).map((ag) => (
+              <ProviderGlyph key={ag} agentId={ag} size={12} branded />
+            ))}
+          </span>
+          <span>{messages.branchMergeGroupTitle(entries.length)}</span>
+        </div>
+
+        <div
+          className="merge-group-view-toggle"
+          role="group"
+          data-testid="merge-group-view-toggle"
+        >
+          <button
+            type="button"
+            className={`merge-group-view-btn ${viewMode === "side-by-side" ? "active" : ""}`}
+            aria-pressed={viewMode === "side-by-side"}
+            onClick={() => setViewMode("side-by-side")}
+          >
+            <Columns2 size={11} />
+            <span>{messages.branchMergeGroupSideBySide}</span>
+          </button>
+          <button
+            type="button"
+            className={`merge-group-view-btn ${viewMode === "stacked" ? "active" : ""}`}
+            aria-pressed={viewMode === "stacked"}
+            onClick={() => setViewMode("stacked")}
+          >
+            <Rows3 size={11} />
+            <span>{messages.branchMergeGroupStacked}</span>
+          </button>
+        </div>
+      </header>
+
+      <div
+        className={`merge-group-grid ${viewMode === "stacked" ? "is-stacked" : ""}`}
+        style={
+          viewMode === "side-by-side"
+            ? {
+                gridTemplateColumns: `repeat(${Math.min(entries.length, 3)}, minmax(0, 1fr))`,
+              }
+            : undefined
+        }
+      >
+        {entries.map((entry) => {
+          const turnIndex = turnByEntryId.get(entry.id) ?? 1;
+          const isHighlighted = highlightedEntryId === entry.id;
+          const dur = formatDurationMs(entry.turnDurationMs);
+          const tokens = entry.turnUsage?.totalTokens;
+          const agentDisplay = entry.agentId || fallbackAgentId || "agent";
+          const modelDisplay = entry.modelLabel || entry.modelId || fallbackModel;
+          const sourceBranch = entry.summaryOfBranchId
+            ? branchById.get(entry.summaryOfBranchId)
+            : undefined;
+          const provenanceTurns = entry.summaryOfBranchId
+            ? branchTurnCountById.get(entry.summaryOfBranchId) ?? 0
+            : 0;
+          const paneTitle = sourceBranch
+            ? resolveBranchDisplayLabel(sourceBranch, agentNameById, messages)
+            : agentNameById.get(agentDisplay) || agentDisplay;
+
+          return (
+            <article
+              key={entry.id}
+              className={`merge-group-pane${isHighlighted ? " is-quote-highlighted" : ""}`}
+              data-quote-entry-id={entry.id}
+              data-quote-turn={turnIndex}
+              data-quote-agent={agentDisplay}
+            >
+              <div className="merge-group-pane-head">
+                <div className="merge-group-pane-ident">
+                  <ProviderGlyph agentId={agentDisplay} size={13} branded />
+                  <span className="merge-group-pane-name" title={paneTitle}>
+                    {paneTitle}
+                  </span>
+                  {modelDisplay && modelDisplay !== paneTitle && (
+                    <span className="merge-group-pane-meta mono">{modelDisplay}</span>
+                  )}
+                  {dur && <span className="merge-group-pane-meta mono">· {dur}</span>}
+                  {typeof tokens === "number" && tokens > 0 && (
+                    <span className="merge-group-pane-meta mono">· {tokens} tok</span>
+                  )}
+                  {provenanceTurns > 1 && (
+                    <span className="merge-group-pane-meta mono">
+                      · {messages.branchProvenanceTurns(provenanceTurns)}
+                    </span>
+                  )}
+                </div>
+
+                <div className="merge-group-pane-actions">
+                  {entry.summaryOfBranchId && onInspectBranch && (
+                    <button
+                      type="button"
+                      className="merge-group-inspect-link"
+                      data-testid={`branch-provenance-${entry.summaryOfBranchId}`}
+                      onClick={() => onInspectBranch(entry.summaryOfBranchId!)}
+                    >
+                      {messages.branchProvenanceInspectArrow}
+                    </button>
+                  )}
+                  {onForkBranch && (
+                    <button
+                      type="button"
+                      className="turn-quote-btn"
+                      title={messages.turnGraphForkTooltip}
+                      aria-label={messages.turnGraphForkTooltip}
+                      onClick={() => onForkBranch(entry.id)}
+                    >
+                      <GitBranch size={11.5} />
+                    </button>
+                  )}
+                  {onQuote && entry.text.trim() && (
+                    <button
+                      type="button"
+                      className="turn-quote-btn"
+                      title={messages.quoteMessage}
+                      aria-label={messages.quoteMessage}
+                      onClick={() =>
+                        onQuote(
+                          buildQuoteAttachment({
+                            sessionId,
+                            sourceEntryId: entry.id,
+                            turnIndex,
+                            agentId: agentDisplay,
+                            quotedText: entry.text,
+                            messages,
+                          }),
+                        )
+                      }
+                    >
+                      <Quote size={11.5} />
+                    </button>
+                  )}
+                  {entry.text.trim() && (
+                    <CopyMessageButton
+                      text={entry.text}
+                      copyLabel={messages.copyMessage}
+                      copiedLabel={messages.copied}
+                    />
+                  )}
+                </div>
+              </div>
+
+              <div className="merge-group-pane-body">
+                <MarkdownView
+                  content={entry.text || " "}
+                  streaming={Boolean(entry.isStreaming)}
+                  copyLabel={messages.copyCode}
+                  copiedLabel={messages.copied}
+                  imageLabels={{
+                    inspect: messages.inspectImage,
+                    notFound: messages.imageNotFound,
+                    loading: messages.loadingImage,
+                  }}
+                  onOpenFile={onOpenFile}
+                  imageResolver={imageResolver}
+                  onOpenLightbox={onOpenLightbox}
+                />
+              </div>
+            </article>
+          );
+        })}
+      </div>
+    </section>
+  );
+}
+
 function renderTranscriptBlock(block: TranscriptBlock, opts: RenderBlockOptions) {
   const {
     sessionId,
@@ -1230,6 +561,8 @@ function renderTranscriptBlock(block: TranscriptBlock, opts: RenderBlockOptions)
     onTogglePinBranch,
     onCancelBranch,
     onInspectBranch,
+    onReopenBranch,
+    onOpenTurnGraph,
   } = opts;
 
   if (block.kind === "trace") {
@@ -1243,8 +576,58 @@ function renderTranscriptBlock(block: TranscriptBlock, opts: RenderBlockOptions)
         sessionSettled={sessionSettled}
         messages={messages}
         onOpenFile={onOpenFile}
+        imageResolver={imageResolver}
+        onOpenLightbox={onOpenLightbox}
         onInspectBranch={onInspectBranch}
+        onOpenTurnGraph={onOpenTurnGraph}
       />
+    );
+  }
+
+  if (block.kind === "merge_group") {
+    const attachedEntries = block.entries
+      .map((entry) => ({
+        anchorId: entry.id,
+        branches: branchesByAnchor.get(entry.id) ?? [],
+      }))
+      .filter((item) => item.branches.length > 0);
+    return (
+      <>
+        <MainlineMergeGroupCard
+          mergeGroupId={block.mergeGroupId}
+          entries={block.entries}
+          opts={opts}
+        />
+        {onInspectBranch &&
+          attachedEntries.map(({ anchorId, branches }) => (
+            <AnchorSideBranchesStrip
+              key={anchorId}
+              anchorEntryId={anchorId}
+              branches={branches}
+              entries={allEntries}
+              sessionId={sessionId}
+              workspacePath={workspacePath}
+              agentNameById={agentNameById}
+              streamingBranchIds={streamingBranchIds}
+              landingBranchIds={landingBranchIds}
+              messages={messages}
+              onInspectBranch={onInspectBranch}
+              onReopenBranch={onReopenBranch}
+              onLandBranch={onLandBranch}
+              onLandBranches={onLandBranches}
+              onPruneBranch={onPruneBranch}
+              onTogglePinBranch={onTogglePinBranch}
+              onCancelBranch={onCancelBranch}
+              onPeekBranch={onInspectBranch}
+              onSelectEntry={onJumpToEntry}
+              onOpenFile={onOpenFile}
+              imageResolver={imageResolver}
+              onOpenLightbox={onOpenLightbox}
+              onQuote={onQuote}
+              onOpenTurnGraph={onOpenTurnGraph}
+            />
+          ))}
+      </>
     );
   }
 
@@ -1258,11 +641,14 @@ function renderTranscriptBlock(block: TranscriptBlock, opts: RenderBlockOptions)
         anchorEntryId={entry.id}
         branches={attachedBranches}
         entries={allEntries}
+        sessionId={sessionId}
+        workspacePath={workspacePath}
         agentNameById={agentNameById}
         streamingBranchIds={streamingBranchIds}
         landingBranchIds={landingBranchIds}
         messages={messages}
         onInspectBranch={onInspectBranch}
+        onReopenBranch={onReopenBranch}
         onLandBranch={onLandBranch}
         onLandBranches={onLandBranches}
         onPruneBranch={onPruneBranch}
@@ -1273,6 +659,8 @@ function renderTranscriptBlock(block: TranscriptBlock, opts: RenderBlockOptions)
         onOpenFile={onOpenFile}
         imageResolver={imageResolver}
         onOpenLightbox={onOpenLightbox}
+        onQuote={onQuote}
+        onOpenTurnGraph={onOpenTurnGraph}
       />
     ) : null;
 
@@ -1506,7 +894,7 @@ function renderTranscriptBlock(block: TranscriptBlock, opts: RenderBlockOptions)
                 )}
                 {onInspectBranch && (
                   <span className="branch-provenance-link">
-                    {messages.branchProvenanceInspect}
+                    {messages.branchProvenanceInspectArrow}
                   </span>
                 )}
               </button>
@@ -1547,6 +935,15 @@ function areTranscriptBlocksEqual(a: TranscriptBlock, b: TranscriptBlock): boole
   if (a.kind === "trace" && b.kind === "trace") {
     return areTraceItemsEqual(a.items, b.items);
   }
+  if (a.kind === "merge_group" && b.kind === "merge_group") {
+    if (a.mergeGroupId !== b.mergeGroupId || a.entries.length !== b.entries.length) {
+      return false;
+    }
+    for (let i = 0; i < a.entries.length; i += 1) {
+      if (a.entries[i] !== b.entries[i]) return false;
+    }
+    return true;
+  }
   return false;
 }
 
@@ -1554,6 +951,9 @@ function blockContainsEntryId(block: TranscriptBlock, entryId?: string | null): 
   if (!entryId) return false;
   if (block.kind === "entry") {
     return block.entry.id === entryId;
+  }
+  if (block.kind === "merge_group") {
+    return block.entries.some((e) => e.id === entryId);
   }
   for (const item of block.items) {
     if (item.kind === "thought") {
@@ -1563,6 +963,19 @@ function blockContainsEntryId(block: TranscriptBlock, entryId?: string | null): 
         if (e.id === entryId) return true;
       }
     }
+  }
+  return false;
+}
+
+function blockHasAttachedBranches(
+  block: TranscriptBlock,
+  branchesByAnchor: ReadonlyMap<string, SideBranchRecord[]>,
+): boolean {
+  if (block.kind === "entry") {
+    return branchesByAnchor.has(block.entry.id);
+  }
+  if (block.kind === "merge_group") {
+    return block.entries.some((e) => branchesByAnchor.has(e.id));
   }
   return false;
 }
@@ -1597,12 +1010,13 @@ const MemoTranscriptBlock = memo(
     prev.opts.onQuote === next.opts.onQuote &&
     prev.opts.onForkBranch === next.opts.onForkBranch &&
     prev.opts.onInspectBranch === next.opts.onInspectBranch &&
+    prev.opts.onReopenBranch === next.opts.onReopenBranch &&
+    prev.opts.onOpenTurnGraph === next.opts.onOpenTurnGraph &&
     prev.opts.branchesByAnchor === next.opts.branchesByAnchor &&
     prev.opts.branchById === next.opts.branchById &&
     prev.opts.streamingBranchIds === next.opts.streamingBranchIds &&
     prev.opts.landingBranchIds === next.opts.landingBranchIds &&
-    (prev.block.kind !== "entry" ||
-      !prev.opts.branchesByAnchor.has(prev.block.entry.id) ||
+    (!blockHasAttachedBranches(prev.block, prev.opts.branchesByAnchor) ||
       prev.opts.allEntries === next.opts.allEntries),
 );
 
@@ -1626,8 +1040,6 @@ function VirtualizedTranscriptBlocks({
   const listRef = useRef<HTMLDivElement | null>(null);
   const [scrollMargin, setScrollMargin] = useState(0);
 
-  // Measure the virtual list's vertical offset relative to the scroll viewport
-  // (accounting for remote telemetry strip, quick-open bar, and load-earlier pill).
   useLayoutEffect(() => {
     const listEl = listRef.current;
     const scrollEl = scrollElementRef.current;
@@ -1650,9 +1062,6 @@ function VirtualizedTranscriptBlocks({
     return () => window.removeEventListener("resize", updateMargin);
   }, [scrollElementRef, hasHeaderOffset, blocks.length]);
 
-  // Stable block-key extractor whose identity tracks `blocks` so sliding-window
-  // snapshots of identical count still invalidate TanStack's measurement layout
-  // while preserving measured heights keyed by block ID in `itemSizeCache`.
   const getItemKey = useCallback(
     (index: number) => blocks[index]?.key ?? index,
     [blocks],
@@ -1674,7 +1083,6 @@ function VirtualizedTranscriptBlocks({
     overscan: 6,
   });
 
-  // Re-measure cached heights whenever viewport/sidebar resize changes line wrapping.
   useEffect(() => {
     const listEl = listRef.current;
     if (!listEl || typeof ResizeObserver === "undefined") return;
@@ -1735,15 +1143,6 @@ function VirtualizedTranscriptBlocks({
   );
 }
 
-/**
- * Unified canonical renderer for all 6 hub-protocol-v1.schema.json TranscriptEntry
- * variants, shared identically by Core C2C Desktop sessions and ext/chat Cloud sessions.
- *
- * Groups consecutive working-trace entries (`thought` + `tool_call`) into calm,
- * border-diet editorial rails and engages `@tanstack/react-virtual` (with stable
- * block keys, live DOM measurement, and session-scoped isolation) once grouped
- * blocks exceed `VIRTUALIZE_BLOCK_THRESHOLD`.
- */
 interface ActiveTextSelectionQuote {
   text: string;
   sourceEntryId: string;
@@ -1798,6 +1197,8 @@ export function TranscriptEntryList({
   onTogglePinBranch,
   onCancelBranch,
   onInspectBranch,
+  onReopenBranch,
+  onOpenTurnGraph,
   forceVirtualize = false,
 }: TranscriptEntryListProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -1820,6 +1221,10 @@ export function TranscriptEntryList({
     blocks.forEach((block, idx) => {
       if (block.kind === "entry") {
         map.set(block.entry.id, idx);
+      } else if (block.kind === "merge_group") {
+        for (const entry of block.entries) {
+          map.set(entry.id, idx);
+        }
       } else {
         for (const item of block.items) {
           if (item.kind === "thought") {
@@ -2059,8 +1464,6 @@ export function TranscriptEntryList({
   const lastAutoTriggerMsRef = useRef(0);
   const autoLoadArmedRef = useRef(false);
 
-  // Reset auto-load arming when switching sessions so initial scroll-to-bottom
-  // settles before the top sentinel begins auto-fetching earlier pages.
   useEffect(() => {
     autoLoadArmedRef.current = false;
     prependAnchorRef.current = null;
@@ -2084,8 +1487,6 @@ export function TranscriptEntryList({
     onLoadEarlier();
   }, [entries, hasMoreBefore, loadingMoreBefore, onLoadEarlier, scrollElementRef]);
 
-  // Preserve reading position across prepended older pages (works for both
-  // flat lists and `@tanstack/react-virtual` spacers).
   useLayoutEffect(() => {
     const anchor = prependAnchorRef.current;
     const scrollEl = scrollElementRef?.current;
@@ -2102,7 +1503,6 @@ export function TranscriptEntryList({
     }
   }, [entries, loadingMoreBefore, scrollElementRef]);
 
-  // Seamless scroll-up auto-load via IntersectionObserver + passive scroll fallback.
   useEffect(() => {
     if (!hasMoreBefore || loadingMoreBefore || loadMoreError || !onLoadEarlier) {
       return;
@@ -2178,6 +1578,8 @@ export function TranscriptEntryList({
       onTogglePinBranch,
       onCancelBranch,
       onInspectBranch,
+      onReopenBranch,
+      onOpenTurnGraph,
     }),
     [
       sessionId,
@@ -2208,6 +1610,8 @@ export function TranscriptEntryList({
       onTogglePinBranch,
       onCancelBranch,
       onInspectBranch,
+      onReopenBranch,
+      onOpenTurnGraph,
     ],
   );
 

@@ -1,4 +1,5 @@
 import type {
+  AssistantMessageEntry,
   BranchLandedBy,
   BranchReturnPolicy,
   BranchTurnStatus,
@@ -28,10 +29,19 @@ export interface TurnGraphNode {
   preview: string;
   agentId?: string | null;
   branchId?: string | null;
+  mergeGroupId?: string | null;
+  mergedBranchIds?: string[];
+  mergedEntryIds?: string[];
+  mergedAgentIds?: string[];
   status?: "active" | "landed" | "detached";
   entryId?: string;
+  resetAnchorEntryId?: string;
+  userPromptText?: string;
   anchorEntryId?: string;
   summaryEntryId?: string | null;
+  originalMainlineIndex?: number;
+  isFirstMainlineTurn?: boolean;
+  isLastMainlineEntry?: boolean;
   pinned?: boolean;
   tags?: string[];
   turnCount?: number;
@@ -50,7 +60,8 @@ export interface TurnGraphEdge {
   fromLane: number;
   toRow: number;
   toLane: number;
-  kind: "mainline" | "fork" | "land";
+  kind: "mainline" | "mainlineBreak" | "fork" | "land";
+  skippedTurns?: number;
   branchId?: string | null;
   anchorEntryId?: string | null;
   summaryEntryId?: string | null;
@@ -115,13 +126,15 @@ function matchesBranchFilter(
 }
 
 /**
- * Deterministic Aerospace Git-rail layout for ADR 0007 Turn Graph:
+ * Deterministic Aerospace Git-rail layout for ADR 0007 v2 Turn Graph:
  * - Lane 0 is always the canonical linear `main` spine.
- * - Side branches use active-lane allocation so multi-row `land` rails never
- *   pass through intermediate branch nodes on lower lanes.
- * - Off-tail or non-prompt anchored branches are preserved under a synthetic
- *   "Earlier turns" group instead of being silently dropped.
- * - Status, pinned, and provider filters hide unbranched mainline clutter.
+ * - Consecutive mainline landed entries sharing a `mergeGroupId` collapse into
+ *   ONE converged Lane 0 merge node (`Merged · A + B`) with all sibling dashed
+ *   `land` arcs converging into that single node (#1).
+ * - Filtered views track original mainline indices and emit `mainlineBreak`
+ *   edges (`skippedTurns`) whenever visible mainline turns are non-contiguous (#8).
+ * - First mainline turn (`U_1`) and latest active tail mainline entry are tagged
+ *   so Reset Mainline guards enforce closed-interval / non-empty invariants (#15, #16).
  */
 export function computeTurnGraphLayout(
   entries: TranscriptEntry[],
@@ -144,6 +157,15 @@ export function computeTurnGraphLayout(
       (showDetached || !e.detached) &&
       (e.type === "user_prompt" || e.type === "assistant_message"),
   );
+
+  // Identify first active mainline turn (U_1) and last active mainline entry for #15/#16 guards
+  const activeMainlineEntries = mainlineEntries.filter((e) => !e.detached);
+  const firstActiveUserEntry =
+    activeMainlineEntries.find((e) => e.type === "user_prompt") ??
+    activeMainlineEntries[0];
+  const firstActiveMainlineId = firstActiveUserEntry?.id ?? null;
+  const lastActiveMainlineId =
+    activeMainlineEntries[activeMainlineEntries.length - 1]?.id ?? null;
 
   const branchPreviewById = new Map<string, string>();
   const branchUserTurnsById = new Map<string, number>();
@@ -247,6 +269,7 @@ export function computeTurnGraphLayout(
       preview: existingPreview || fallbackPreview,
       agentId: branch.agentProfileId,
       branchId: branch.branchId,
+      mergeGroupId: branch.mergeGroupId ?? null,
       status: branch.status,
       anchorEntryId: branch.anchorEntryId,
       summaryEntryId: branch.summaryEntryId,
@@ -264,6 +287,7 @@ export function computeTurnGraphLayout(
   };
 
   let prevMainRow: number | null = null;
+  let prevVisibleMainlineEndIdx: number | null = null;
 
   // Synthetic group for branches anchored outside the loaded tail or on non-prompt entries
   if (orphanBranches.length > 0) {
@@ -288,7 +312,154 @@ export function computeTurnGraphLayout(
     }
   }
 
-  for (const entry of mainlineEntries) {
+  for (let i = 0; i < mainlineEntries.length; ) {
+    const entry = mainlineEntries[i];
+
+    // #1: Collapse consecutive mainline landed assistant messages sharing `mergeGroupId` into ONE node
+    if (
+      entry.type === "assistant_message" &&
+      entry.mergeGroupId &&
+      entry.mergeGroupId.trim().length > 0
+    ) {
+      const groupId = entry.mergeGroupId.trim();
+      const groupEntries: AssistantMessageEntry[] = [entry];
+      let j = i + 1;
+      while (j < mainlineEntries.length) {
+        const next = mainlineEntries[j];
+        if (
+          next.type === "assistant_message" &&
+          next.mergeGroupId?.trim() === groupId &&
+          Boolean(next.detached) === Boolean(entry.detached)
+        ) {
+          groupEntries.push(next);
+          j += 1;
+        } else {
+          break;
+        }
+      }
+
+      if (groupEntries.length >= 2) {
+        const unitStartIdx = i;
+        const unitEndIdx = j - 1;
+        const attached: SideBranchRecord[] = [];
+        for (const ge of groupEntries) {
+          const list = branchesByAnchor.get(ge.id);
+          if (list) attached.push(...list);
+        }
+        const mergedBranchIds = groupEntries
+          .map((ge) => ge.summaryOfBranchId)
+          .filter((id): id is string => Boolean(id));
+        const landedMatchesAny = mergedBranchIds.some((id) => matchedBranchIds.has(id));
+
+        const memberLabels = groupEntries.map((ge) => {
+          const model = ge.modelLabel?.trim();
+          const agentName = resolveAgentDisplayName(ge.agentId, agentNameById);
+          return model || agentName;
+        });
+        const visibleNames =
+          memberLabels.length <= 3
+            ? memberLabels.join(" + ")
+            : `${memberLabels.slice(0, 2).join(" + ")} + ${memberLabels.length - 2}`;
+        const combinedHay = groupEntries
+          .map((ge) =>
+            [
+              summarizeEntry(ge),
+              ge.agentId ?? "",
+              resolveAgentDisplayName(ge.agentId, agentNameById),
+              ge.modelLabel ?? "",
+            ].join(" "),
+          )
+          .join(" ")
+          .toLowerCase();
+
+        const hiddenByFilter = isFilteredView && attached.length === 0 && !landedMatchesAny;
+        const hiddenByQuery =
+          Boolean(queryLower) &&
+          attached.length === 0 &&
+          !landedMatchesAny &&
+          !combinedHay.includes(queryLower);
+
+        if (!hiddenByFilter && !hiddenByQuery) {
+          const row = nodes.length;
+          const firstPreview =
+            groupEntries.map(summarizeEntry).find((p) => p.length > 0) ?? "";
+          const firstEntry = groupEntries[0];
+          const lastEntry = groupEntries[groupEntries.length - 1];
+          const mergedAgentIds = groupEntries
+            .map((ge) => ge.agentId)
+            .filter((id): id is string => Boolean(id));
+
+          nodes.push({
+            id: `merge:${groupId}`,
+            row,
+            lane: 0,
+            kind: "mainline_landed",
+            label: `${messages?.turnGraphMergedPrefix ?? "Merged"} · ${visibleNames}`,
+            preview: firstPreview,
+            agentId: firstEntry.agentId,
+            branchId: mergedBranchIds[0],
+            mergeGroupId: groupId,
+            mergedBranchIds,
+            mergedEntryIds: groupEntries.map((ge) => ge.id),
+            mergedAgentIds,
+            entryId: firstEntry.id,
+            resetAnchorEntryId: lastEntry.id,
+            originalMainlineIndex: unitStartIdx,
+            isFirstMainlineTurn: groupEntries.some((ge) => ge.id === firstActiveMainlineId),
+            isLastMainlineEntry: groupEntries.some((ge) => ge.id === lastActiveMainlineId),
+            landedBy: firstEntry.landedBy,
+            detached: Boolean(firstEntry.detached),
+          });
+
+          if (prevMainRow !== null) {
+            const skipped =
+              prevVisibleMainlineEndIdx !== null
+                ? unitStartIdx - prevVisibleMainlineEndIdx - 1
+                : 0;
+            edges.push(
+              skipped > 0
+                ? {
+                    id: `main-break-${prevMainRow}-${row}`,
+                    fromRow: prevMainRow,
+                    fromLane: 0,
+                    toRow: row,
+                    toLane: 0,
+                    kind: "mainlineBreak",
+                    skippedTurns: skipped,
+                  }
+                : {
+                    id: `main-${prevMainRow}-${row}`,
+                    fromRow: prevMainRow,
+                    fromLane: 0,
+                    toRow: row,
+                    toLane: 0,
+                    kind: "mainline",
+                  },
+            );
+          }
+          prevMainRow = row;
+          prevVisibleMainlineEndIdx = unitEndIdx;
+
+          for (const bId of mergedBranchIds) {
+            summaryRowByBranchId.set(bId, row);
+          }
+          for (const branch of attached) {
+            const bRow = nodes.length;
+            const bNode = buildBranchNode(branch, bRow);
+            nodes.push(bNode);
+            branchNodeById.set(branch.branchId, bNode);
+            anchorRowByBranchId.set(branch.branchId, row);
+          }
+        }
+
+        i = j;
+        continue;
+      }
+    }
+
+    const unitIdx = i;
+    i += 1;
+
     const attached = branchesByAnchor.get(entry.id) ?? [];
     const isLandedSummary =
       entry.type === "assistant_message" && Boolean(entry.summaryOfBranchId);
@@ -347,23 +518,47 @@ export function computeTurnGraphLayout(
       agentId: entry.type === "assistant_message" ? entry.agentId : undefined,
       branchId:
         entry.type === "assistant_message" ? entry.summaryOfBranchId : undefined,
+      mergeGroupId:
+        entry.type === "assistant_message" ? entry.mergeGroupId ?? null : undefined,
       entryId: entry.id,
+      resetAnchorEntryId: entry.id,
+      userPromptText: entry.type === "user_prompt" ? entry.text : undefined,
+      originalMainlineIndex: unitIdx,
+      isFirstMainlineTurn: entry.id === firstActiveMainlineId,
+      isLastMainlineEntry: entry.id === lastActiveMainlineId,
       landedBy: entry.type === "assistant_message" ? entry.landedBy : undefined,
       detached: Boolean(entry.detached),
     };
     nodes.push(node);
 
     if (prevMainRow !== null) {
-      edges.push({
-        id: `main-${prevMainRow}-${row}`,
-        fromRow: prevMainRow,
-        fromLane: 0,
-        toRow: row,
-        toLane: 0,
-        kind: "mainline",
-      });
+      const skipped =
+        prevVisibleMainlineEndIdx !== null
+          ? unitIdx - prevVisibleMainlineEndIdx - 1
+          : 0;
+      edges.push(
+        skipped > 0
+          ? {
+              id: `main-break-${prevMainRow}-${row}`,
+              fromRow: prevMainRow,
+              fromLane: 0,
+              toRow: row,
+              toLane: 0,
+              kind: "mainlineBreak",
+              skippedTurns: skipped,
+            }
+          : {
+              id: `main-${prevMainRow}-${row}`,
+              fromRow: prevMainRow,
+              fromLane: 0,
+              toRow: row,
+              toLane: 0,
+              kind: "mainline",
+            },
+      );
     }
     prevMainRow = row;
+    prevVisibleMainlineEndIdx = unitIdx;
 
     if (
       isLandedSummary &&

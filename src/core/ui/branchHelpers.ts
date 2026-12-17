@@ -99,11 +99,155 @@ export function countMainlineTurnsAfterAnchor(
   return turns;
 }
 
+export function isAgentAvailable(agent: HubNodeAgent): boolean {
+  if (agent.installed === false) return false;
+  const auth = (agent.authStatus ?? "").trim().toLowerCase();
+  if (
+    auth === "unauthenticated" ||
+    auth === "unavailable" ||
+    auth === "not_installed" ||
+    auth === "missing" ||
+    auth === "disabled"
+  ) {
+    return false;
+  }
+  return true;
+}
+
+export function isBranchMultiTurnOrLong(
+  entries: TranscriptEntry[],
+  branchId: string,
+  inlineMaxChars = 2000,
+): boolean {
+  let assistantTurns = 0;
+  let latestLen = 0;
+  for (const e of entries) {
+    if (e.branchId !== branchId || e.detached) continue;
+    if (e.type === "assistant_message" && e.text.trim().length > 0) {
+      assistantTurns += 1;
+      latestLen = e.text.length;
+    }
+  }
+  return assistantTurns > 1 || latestLen > inlineMaxChars;
+}
+
 export interface BranchMcpToolMeta {
   kind: "fanout" | "peek" | "return";
   summary: string;
   branchId?: string;
+  readBranchId?: string;
+  targetSessionId?: string;
+  targetLabel?: string;
   targetCount?: number;
+}
+
+function parseMaybeJsonObject(raw: unknown): Record<string, unknown> | null {
+  if (!raw) return null;
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (!trimmed.startsWith("{")) return null;
+    try {
+      const parsed = JSON.parse(trimmed) as unknown;
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        return parsed as Record<string, unknown>;
+      }
+    } catch {
+      return null;
+    }
+    return null;
+  }
+  if (typeof raw === "object" && !Array.isArray(raw)) {
+    return raw as Record<string, unknown>;
+  }
+  return null;
+}
+
+const NESTED_WRAPPER_KEYS = new Set([
+  "arguments",
+  "input",
+  "params",
+  "payload",
+  "args",
+  "data",
+  "result",
+]);
+
+function collectUnwrappedPayload(
+  obj: Record<string, unknown>,
+  depth: number,
+  out: Record<string, unknown>,
+): void {
+  if (depth > 4) return;
+  for (const [k, v] of Object.entries(obj)) {
+    const lower = k.toLowerCase();
+    if (NESTED_WRAPPER_KEYS.has(lower)) {
+      const nested = parseMaybeJsonObject(v);
+      if (nested) {
+        collectUnwrappedPayload(nested, depth + 1, out);
+      }
+    } else if (lower === "content" && Array.isArray(v)) {
+      for (const item of v) {
+        const itemObj = parseMaybeJsonObject(item);
+        if (!itemObj) continue;
+        for (const [ck, cv] of Object.entries(itemObj)) {
+          if (ck.toLowerCase() === "text") {
+            const parsedText = parseMaybeJsonObject(cv);
+            if (parsedText) {
+              collectUnwrappedPayload(parsedText, depth + 1, out);
+            }
+          }
+        }
+      }
+    }
+  }
+  for (const [k, v] of Object.entries(obj)) {
+    if (v !== undefined) {
+      out[k] = v;
+    }
+  }
+}
+
+/**
+ * Unwraps MCP tool payloads that may nest parameters under `arguments`,
+ * `Arguments`, `input`, `params`, `payload`, `args`, `data`, `result`, or
+ * MCP `content[].text` JSON blocks (as plain objects or JSON-encoded strings).
+ */
+export function unwrapToolPayload(raw: unknown): Record<string, unknown> | null {
+  if (Array.isArray(raw)) {
+    const out: Record<string, unknown> = {};
+    collectUnwrappedPayload({ content: raw }, 0, out);
+    delete out.content;
+    return Object.keys(out).length > 0 ? out : null;
+  }
+  const top = parseMaybeJsonObject(raw);
+  if (!top) return null;
+  const out: Record<string, unknown> = {};
+  collectUnwrappedPayload(top, 0, out);
+  return out;
+}
+
+function pickNonEmptyString(
+  obj: Record<string, unknown> | null,
+  keys: readonly string[],
+): string | undefined {
+  if (!obj) return undefined;
+  for (const key of keys) {
+    const val = obj[key];
+    if (typeof val === "string" && val.trim().length > 0) {
+      return val.trim();
+    }
+  }
+  const lowerWanted = new Set(keys.map((k) => k.toLowerCase()));
+  for (const [k, val] of Object.entries(obj)) {
+    if (
+      lowerWanted.has(k.toLowerCase()) &&
+      typeof val === "string" &&
+      val.trim().length > 0
+    ) {
+      return val.trim();
+    }
+  }
+  return undefined;
 }
 
 function normalizeMcpToolName(raw: string): string {
@@ -116,15 +260,16 @@ export function describeBranchMcpTool(
   entry: ToolCallEntry,
   messages: Messages,
 ): BranchMcpToolMeta | null {
-  const normalized = normalizeMcpToolName(entry.title || "");
-  const rawInput =
-    entry.rawInput && typeof entry.rawInput === "object"
-      ? (entry.rawInput as Record<string, unknown>)
-      : null;
-  const rawOutput =
-    entry.rawOutput && typeof entry.rawOutput === "object"
-      ? (entry.rawOutput as Record<string, unknown>)
-      : null;
+  const rawInput = unwrapToolPayload(entry.rawInput);
+  const rawOutput = unwrapToolPayload(entry.rawOutput);
+  const titleNormalized = normalizeMcpToolName(entry.title || "");
+  const fallbackToolName = normalizeMcpToolName(
+    pickNonEmptyString(rawInput, ["toolName", "tool_name"]) ?? "",
+  );
+  const normalized =
+    titleNormalized.includes("branch_") || !fallbackToolName
+      ? titleNormalized
+      : fallbackToolName;
 
   if (normalized.includes("polyglot_branch_fanout") || normalized === "branch_fanout") {
     const targets = Array.isArray(rawInput?.targets)
@@ -139,27 +284,60 @@ export function describeBranchMcpTool(
     };
   }
   if (normalized.includes("polyglot_branch_peek") || normalized === "branch_peek") {
+    const readBranchId =
+      pickNonEmptyString(rawInput, [
+        "readBranchId",
+        "read_branch_id",
+        "targetBranchId",
+        "target_branch_id",
+        "peerBranchId",
+        "peer_branch_id",
+      ]) ??
+      pickNonEmptyString(rawOutput, [
+        "readBranchId",
+        "read_branch_id",
+        "targetBranchId",
+        "target_branch_id",
+        "peerBranchId",
+        "peer_branch_id",
+      ]);
     const branchId =
-      typeof rawInput?.branchId === "string"
-        ? rawInput.branchId
-        : undefined;
+      pickNonEmptyString(rawInput, ["branchId", "branch_id"]) ??
+      pickNonEmptyString(rawOutput, ["branchId", "branch_id"]);
+    const targetSessionId =
+      pickNonEmptyString(rawInput, ["targetSessionId", "target_session_id", "sessionId", "session_id"]) ??
+      pickNonEmptyString(rawOutput, ["targetSessionId", "target_session_id", "sessionId", "session_id"]);
+
+    const effectiveBranchId = readBranchId ?? branchId;
+    const targetParts: string[] = [];
+    if (targetSessionId) targetParts.push(targetSessionId);
+    if (readBranchId) targetParts.push(readBranchId);
+    else if (branchId) targetParts.push(branchId);
+    const targetLabel = targetParts.length > 0 ? targetParts.join(" · ") : undefined;
+
     return {
       kind: "peek",
-      summary: messages.branchToolPeekLabel,
-      branchId,
+      summary: targetLabel
+        ? messages.branchToolPeekTargetLabel(targetLabel)
+        : messages.branchToolPeekLabel,
+      branchId: effectiveBranchId,
+      readBranchId,
+      targetSessionId,
+      targetLabel,
     };
   }
   if (normalized.includes("polyglot_branch_return") || normalized === "branch_return") {
     const branchId =
-      typeof rawInput?.branchId === "string"
-        ? rawInput.branchId
-        : typeof rawOutput?.branchId === "string"
-          ? rawOutput.branchId
-          : undefined;
+      pickNonEmptyString(rawInput, ["branchId", "branch_id"]) ??
+      pickNonEmptyString(rawOutput, ["branchId", "branch_id"]);
+    const targetSessionId =
+      pickNonEmptyString(rawInput, ["sessionId", "session_id"]) ??
+      pickNonEmptyString(rawOutput, ["sessionId", "session_id"]);
     return {
       kind: "return",
       summary: messages.branchToolReturnLabel,
       branchId,
+      targetSessionId,
     };
   }
   return null;

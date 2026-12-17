@@ -618,4 +618,98 @@ describe("remoteSessionState capability caching and pagination preservation", ()
     expect(afterDisposed.branchHandles?.[0]?.status).toBe("disposed");
     expect(afterDisposed.sideBranches?.find((b) => b.branchId === "br-1")?.turnStatus).toBe("idle");
   });
+
+  it("reverts surviving landed branches whose summary entry was detached on mainline_reset and restores them on undo (#14, #15)", () => {
+    const initial = applySessionSnapshot(undefined, "node-1", {
+      header: {
+        id: "sess-v2",
+        nodeId: "node-1",
+        title: "Reset unland test",
+        status: "idle",
+        mainlineEpoch: 1,
+      },
+      seq: 10,
+      entries: [
+        { type: "user_prompt", id: "u1", text: "Turn 1" },
+        { type: "assistant_message", id: "a1", text: "Reply 1" },
+        { type: "user_prompt", id: "u2", text: "Turn 2" },
+        {
+          type: "assistant_message",
+          id: "land-early",
+          text: "Early branch landed later",
+          summaryOfBranchId: "br-early",
+          mergeGroupId: "mg-1",
+          landedBy: "user",
+        },
+      ],
+      sideBranches: [
+        {
+          branchId: "br-early",
+          anchorEntryId: "u1",
+          agentProfileId: "codex",
+          status: "landed",
+          mainlineEpoch: 1,
+          summaryEntryId: "land-early",
+          mergeGroupId: "mg-1",
+          landedBy: "user",
+          createdAt: "2026-12-16T12:00:00Z",
+        },
+      ],
+    });
+
+    // #15: No-op reset (empty detached arrays and same epoch) leaves state unchanged
+    const afterNoOp = applySessionDelta(initial, {
+      sessionId: "sess-v2",
+      seq: 11,
+      ops: [
+        {
+          op: "mainline_reset",
+          mainlineEpoch: 1,
+          detachedEntryIds: [],
+          detachedBranchIds: [],
+          unlandedBranchIds: [],
+        },
+      ],
+    });
+    expect(afterNoOp.sideBranches?.[0]?.status).toBe("landed");
+
+    // #14: Reset detaches u2 + land-early while br-early (anchored at u1) survives -> reverts to active
+    const afterReset = applySessionDelta(afterNoOp, {
+      sessionId: "sess-v2",
+      seq: 12,
+      ops: [
+        {
+          op: "mainline_reset",
+          mainlineEpoch: 2,
+          detachedEntryIds: ["u2", "land-early"],
+          detachedBranchIds: [],
+          unlandedBranchIds: ["br-early"],
+        },
+      ],
+    });
+    const reverted = afterReset.sideBranches?.find((b) => b.branchId === "br-early");
+    expect(reverted?.status).toBe("active");
+    expect(reverted?.summaryEntryId).toBeFalsy();
+    expect(reverted?.mergeGroupId).toBeFalsy();
+    expect(afterReset.header.activeBranchCount).toBe(1);
+
+    // Undo restores land-early -> br-early returns cleanly to landed with summaryEntryId & mergeGroupId
+    const afterUndo = applySessionDelta(afterReset, {
+      sessionId: "sess-v2",
+      seq: 13,
+      ops: [
+        {
+          op: "mainline_undo_reset",
+          mainlineEpoch: 1,
+          restoredEntryIds: ["u2", "land-early"],
+          restoredBranchIds: [],
+        },
+      ],
+    });
+    const restored = afterUndo.sideBranches?.find((b) => b.branchId === "br-early");
+    expect(restored?.status).toBe("landed");
+    expect(restored?.summaryEntryId).toBe("land-early");
+    expect(restored?.mergeGroupId).toBe("mg-1");
+    expect(afterUndo.header.activeBranchCount).toBe(0);
+  });
 });
