@@ -387,7 +387,11 @@ export function TurnGraphD3({
       typeof window !== "undefined" &&
       typeof window.matchMedia === "function" &&
       window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    const useTransition = !isJsdom && !prefersReduced;
+    // Reference d3.transition directly so Rollup does not tree-shake d3-transition's
+    // selection.prototype.transition registration (d3 marks sideEffects: false).
+    const hasD3Transition =
+      typeof d3.transition === "function" && typeof svg.transition === "function";
+    const useTransition = !isJsdom && !prefersReduced && hasD3Transition;
 
     const laneColor = (lane: number) =>
       themeTokens.lanes[lane % themeTokens.lanes.length];
