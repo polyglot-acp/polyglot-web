@@ -1270,13 +1270,10 @@ describe("C2C Desktop WebSocket Remote Workbench", () => {
     fireEvent.click(screen.getByTitle("退出分叉 (Esc)"));
     expect(screen.queryByTestId("composer-fork-strip")).toBeNull();
 
-    // 5. #3, #5a, #5b, #9: Composer Multi-Model Broadcast filters out uninstalled Grok, persists slots, and auto-exits after 1 round
+    // 5. #3, #5a, #5b, #9: Composer Multi-Model Broadcast filters out uninstalled Grok, persists slots, and is always one-shot (no sticky toggle)
     fireEvent.click(screen.getByTestId("composer-broadcast-toggle"));
     expect(screen.getByTestId("composer-broadcast-strip")).toBeInTheDocument();
-    expect(screen.getByTestId("composer-broadcast-oneround")).toHaveAttribute(
-      "aria-pressed",
-      "true",
-    );
+    expect(screen.queryByTestId("composer-broadcast-oneround")).toBeNull();
     fireEvent.click(screen.getByRole("combobox", { name: "选择 Agent #1" }));
     expect(screen.queryByRole("option", { name: /Grok CLI/i })).toBeNull();
     fireEvent.keyDown(document, { key: "Escape" });
@@ -1300,15 +1297,13 @@ describe("C2C Desktop WebSocket Remote Workbench", () => {
     expect(await screen.findByTestId("settings-branching-card")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Agent 自主合入" })).toBeNull();
 
-    fireEvent.click(screen.getByRole("button", { name: "保持多模型派发态" }));
-    fireEvent.click(screen.getByRole("button", { name: "侧分支" }));
+    fireEvent.click(screen.getByRole("button", { name: "开独立分支" }));
     fireEvent.click(screen.getByRole("button", { name: "关闭" }));
 
     const saved = JSON.parse(localStorage.getItem("polyglot_web_prefs_v1") || "{}") as Record<
       string,
       unknown
     >;
-    expect(saved.defaultSingleRoundDispatch).toBe(false);
     expect(saved.defaultBranchReturnPolicy).toBe("manual");
     expect(saved.agentAutonomousBranchingEnabled).toBe(false);
     expect(Array.isArray(saved.savedBroadcastTargets)).toBe(true);

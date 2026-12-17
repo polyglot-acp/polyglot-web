@@ -22,7 +22,6 @@ export interface SettingsViewProps {
   atmosphereId: string;
   atmosphereOptions: Readonly<Record<string, string>>;
   locale: Locale;
-  defaultSingleRoundDispatch: boolean;
   defaultBranchReturnPolicy: UiBranchReturnPolicy;
   agentAutonomousBranchingEnabled: boolean;
   connection: ConnectionConfig;
@@ -34,7 +33,6 @@ export interface SettingsViewProps {
   onChangeAtmosphere: (pluginId: string) => void;
   onChangeAtmosphereOption: (key: string, value: string) => void;
   onChangeLocale: (locale: Locale) => void;
-  onChangeDefaultSingleRoundDispatch: (enabled: boolean) => void;
   onChangeDefaultBranchReturnPolicy: (policy: UiBranchReturnPolicy) => void;
   onChangeAgentAutonomousBranchingEnabled: (enabled: boolean) => void;
   onDisconnect: () => void;
@@ -47,7 +45,6 @@ export function SettingsView({
   atmosphereId,
   atmosphereOptions,
   locale,
-  defaultSingleRoundDispatch,
   defaultBranchReturnPolicy,
   agentAutonomousBranchingEnabled,
   connection,
@@ -59,7 +56,6 @@ export function SettingsView({
   onChangeAtmosphere,
   onChangeAtmosphereOption,
   onChangeLocale,
-  onChangeDefaultSingleRoundDispatch,
   onChangeDefaultBranchReturnPolicy,
   onChangeAgentAutonomousBranchingEnabled,
   onDisconnect,
@@ -243,29 +239,6 @@ export function SettingsView({
           <div className="tonal-card-title" style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
             <GitBranch size={12} />
             <span>{messages.settingsBranchingTitle}</span>
-          </div>
-
-          <div className="field">
-            <label>{messages.settingsSingleRoundLabel}</label>
-            <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-              <button
-                type="button"
-                className={`quiet-toggle ${defaultSingleRoundDispatch ? "active" : ""}`}
-                onClick={() => onChangeDefaultSingleRoundDispatch(true)}
-              >
-                {messages.settingsSingleRoundOn}
-              </button>
-              <button
-                type="button"
-                className={`quiet-toggle ${!defaultSingleRoundDispatch ? "active" : ""}`}
-                onClick={() => onChangeDefaultSingleRoundDispatch(false)}
-              >
-                {messages.settingsSingleRoundOff}
-              </button>
-            </div>
-            <span style={{ fontSize: 11.5, color: "var(--text-muted)", lineHeight: 1.45 }}>
-              {messages.settingsSingleRoundHint}
-            </span>
           </div>
 
           <div className="field">
