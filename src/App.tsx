@@ -214,9 +214,7 @@ export function App() {
     setAtmosphereOptions((prev) => ({ ...prev, [key]: value }));
   }, []);
   const [locale, setLocale] = useState<Locale>(initialPrefs.locale);
-  const [defaultSingleRoundDispatch, setDefaultSingleRoundDispatch] = useState<boolean>(
-    initialPrefs.defaultSingleRoundDispatch,
-  );
+  const defaultSingleRoundDispatch = true;
   const [defaultBranchReturnPolicy, setDefaultBranchReturnPolicy] =
     useState<UiBranchReturnPolicy>(initialPrefs.defaultBranchReturnPolicy);
   const [agentAutonomousBranchingEnabled, setAgentAutonomousBranchingEnabled] =
@@ -1738,7 +1736,6 @@ export function App() {
                   atmosphereId={atmosphereId}
                   atmosphereOptions={atmosphereOptions}
                   locale={locale}
-                  defaultSingleRoundDispatch={defaultSingleRoundDispatch}
                   defaultBranchReturnPolicy={defaultBranchReturnPolicy}
                   agentAutonomousBranchingEnabled={agentAutonomousBranchingEnabled}
                   connection={connection}
@@ -1750,7 +1747,6 @@ export function App() {
                   onChangeAtmosphere={setAtmosphereId}
                   onChangeAtmosphereOption={handleChangeAtmosphereOption}
                   onChangeLocale={setLocale}
-                  onChangeDefaultSingleRoundDispatch={setDefaultSingleRoundDispatch}
                   onChangeDefaultBranchReturnPolicy={setDefaultBranchReturnPolicy}
                   onChangeAgentAutonomousBranchingEnabled={setAgentAutonomousBranchingEnabled}
                   onDisconnect={handleDisconnect}

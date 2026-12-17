@@ -376,7 +376,6 @@ export function Composer({
       availableBroadcastAgents.length > 0 &&
       shellMode === null,
   );
-  const defaultSingleRound = remoteContext?.defaultSingleRoundDispatch ?? true;
   const defaultReturnPolicy: UiBranchReturnPolicy =
     remoteContext?.defaultBranchReturnPolicy === "manual" ||
     remoteContext?.defaultBranchReturnPolicy === "agent_decided"
@@ -387,9 +386,7 @@ export function Composer({
   const [broadcastSlots, setBroadcastSlots] = useState<BroadcastTargetSlot[]>([]);
   const [broadcastReturnPolicy, setBroadcastReturnPolicy] =
     useState<UiBranchReturnPolicy>(defaultReturnPolicy);
-  const [broadcastOneRound, setBroadcastOneRound] = useState<boolean>(defaultSingleRound);
   const broadcastPolicyTouchedRef = useRef(false);
-  const broadcastRoundTouchedRef = useRef(false);
   const lastBroadcastToggleSeqRef = useRef(remoteContext?.broadcastToggleSeq ?? 0);
   const lastForkAnchorIdRef = useRef<string | null>(null);
 
@@ -402,12 +399,6 @@ export function Composer({
       setBroadcastReturnPolicy(defaultReturnPolicy);
     }
   }, [defaultReturnPolicy, forkContext]);
-
-  useEffect(() => {
-    if (!broadcastRoundTouchedRef.current) {
-      setBroadcastOneRound(defaultSingleRound);
-    }
-  }, [defaultSingleRound]);
 
   useEffect(() => {
     if (!canBroadcast && broadcastEnabled) {
@@ -491,16 +482,13 @@ export function Composer({
       if (next) {
         restoreBroadcastSlots();
         broadcastPolicyTouchedRef.current = false;
-        broadcastRoundTouchedRef.current = false;
         setBroadcastReturnPolicy(defaultReturnPolicy);
-        setBroadcastOneRound(defaultSingleRound);
       }
       return next;
     });
   }, [
     canBroadcast,
     defaultReturnPolicy,
-    defaultSingleRound,
     forkContext,
     remoteContext,
     restoreBroadcastSlots,
@@ -1251,9 +1239,7 @@ export function Composer({
               ...(forkContext ? { anchorEntryId: forkContext.anchorEntryId } : {}),
               autoLand: broadcastReturnPolicy === "direct",
               returnPolicy: broadcastReturnPolicy,
-              ...(broadcastReturnPolicy === "direct" || broadcastOneRound
-                ? { maxRounds: 1 }
-                : {}),
+              ...(broadcastReturnPolicy === "direct" ? { maxRounds: 1 } : {}),
             }
           : undefined;
 
@@ -1270,10 +1256,7 @@ export function Composer({
       setWorkflowMode(null);
       if (forkContext) {
         remoteContext?.onDismissForkContext?.();
-      } else if (
-        activeBroadcast &&
-        (broadcastOneRound || broadcastReturnPolicy === "direct")
-      ) {
+      } else if (activeBroadcast) {
         setBroadcastEnabled(false);
       }
       onSubmit(payload);
@@ -1281,7 +1264,6 @@ export function Composer({
     [
       attachments,
       availableBroadcastAgents,
-      broadcastOneRound,
       broadcastReturnPolicy,
       broadcastSlots,
       busy,
@@ -2058,23 +2040,6 @@ export function Composer({
                 </button>
               ))}
             </div>
-            {!forkContext && broadcastReturnPolicy === "direct" && (
-              <button
-                type="button"
-                data-testid="composer-broadcast-oneround"
-                className={`composer-broadcast-chip mono ${broadcastOneRound ? "selected" : ""}`}
-                aria-pressed={broadcastOneRound}
-                onClick={() => {
-                  broadcastRoundTouchedRef.current = true;
-                  setBroadcastOneRound((v) => !v);
-                }}
-                title={messages.settingsSingleRoundHint}
-              >
-                {broadcastOneRound
-                  ? messages.composerBroadcastOneRound
-                  : messages.composerBroadcastStayInBroadcast}
-              </button>
-            )}
           </div>
           <div className="composer-broadcast-hint">
             {broadcastReturnPolicy === "direct"

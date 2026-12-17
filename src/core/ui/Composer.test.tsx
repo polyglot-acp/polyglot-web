@@ -768,10 +768,11 @@ describe("Composer ! / @ / / capabilities", () => {
     expect(screen.queryByRole("option", { name: /Grok CLI/i })).toBeNull();
     fireEvent.keyDown(document, { key: "Escape" });
 
-    // 3. #9: Exactly 2 dispatch modes (Direct (1-round) vs Side branches)
-    expect(screen.getByRole("button", { name: "Direct (1-round)" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Side branches" })).toBeInTheDocument();
+    // 3. #9: Exactly 2 dispatch modes (Merge to mainline vs Open side branches), always one-shot (no sticky toggle)
+    expect(screen.getByRole("button", { name: "Merge to mainline" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Open side branches" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Agent-decided" })).toBeNull();
+    expect(screen.queryByTestId("composer-broadcast-oneround")).toBeNull();
 
     // 4. #3: Add slots up to 5 -> triggers Kapton-gold high-concurrency hint & persists via callback
     fireEvent.click(screen.getByTestId("broadcast-add-slot"));
