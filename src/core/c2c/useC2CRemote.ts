@@ -3056,13 +3056,33 @@ export function useC2CRemote({
         !options?.summaryText?.trim() &&
         !options?.skipSummarization &&
         (assistantEntries.length > 1 || (latestAssistant?.text.length ?? 0) > 2000);
+      const landedTrace = session.entries
+        .filter(
+          (
+            e,
+          ): e is Extract<
+            RemoteSessionState["entries"][number],
+            { type: "thought" | "tool_call" }
+          > =>
+            e.branchId === branchId &&
+            !e.detached &&
+            (e.type === "thought" || e.type === "tool_call"),
+        )
+        .map((e) => ({
+          ...e,
+          branchId: undefined,
+          detached: false,
+          detachedAtEpoch: undefined,
+        }));
       const summaryText =
         options?.summaryText?.trim() ||
         (shouldSummarize && latestAssistant
           ? `${stripMarkdownForPreview(latestAssistant.text).slice(0, 260)}…`
           : latestAssistant
             ? latestAssistant.text
-            : `Landed findings from ${branch.title || branch.agentProfileId}.`);
+            : landedTrace.length > 0
+              ? ""
+              : `Landed findings from ${branch.title || branch.agentProfileId}.`);
       const summaryEntryId = `demo-land-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
       let nextEpoch = session.mainlineEpoch ?? session.header.mainlineEpoch ?? 0;
       let replacedExisting = false;
@@ -3136,6 +3156,7 @@ export function useC2CRemote({
           turnUsage: latestAssistant?.turnUsage ?? undefined,
           summaryOfBranchId: branchId,
           ...(existingGroupId ? { mergeGroupId: existingGroupId } : {}),
+          ...(landedTrace.length > 0 ? { landedTrace } : {}),
           landedBy: options?.landedBy ?? "user",
           isStreaming: false,
           text: summaryText,

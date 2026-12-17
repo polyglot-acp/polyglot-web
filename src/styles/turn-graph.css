@@ -1818,6 +1818,14 @@
   margin: 0;
 }
 
+.landed-trace-snapshot {
+  margin-bottom: 8px;
+}
+
+.landed-trace-snapshot:last-child {
+  margin-bottom: 0;
+}
+
 .branch-assistant-telemetry {
   display: flex;
   align-items: center;

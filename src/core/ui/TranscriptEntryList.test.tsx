@@ -1010,7 +1010,7 @@ describe("TranscriptEntryList virtualizer layout & overlap regression", () => {
     );
   });
 
-  it("skips empty active side branches in Land All and disables Adopt on branches without assistant text", () => {
+  it("treats executed thought/tool-only side branches as landable and skips truly empty branches in Land All", () => {
     const onLandBranches = vi.fn();
     const onLandBranch = vi.fn();
     const onInspectBranch = vi.fn();
@@ -1032,19 +1032,26 @@ describe("TranscriptEntryList virtualizer layout & overlap regression", () => {
             timestamp: "2026-04-17T13:50:05Z",
           },
           {
-            id: "m-ds",
-            type: "assistant_message",
-            branchId: "br-ds",
-            text: "DeepSeek reply",
-            timestamp: "2026-04-17T13:50:06Z",
-          },
-          {
             id: "th-neon",
             type: "thought",
-            branchId: "br-empty-neon",
-            text: "Thinking before cancelled tool",
+            branchId: "br-tool-only-neon",
+            text: "Thinking before denied MCP tool",
             completedAt: "2026-04-17T13:50:08Z",
             timestamp: "2026-04-17T13:50:07Z",
+          },
+          makeToolCall("denied-mcp", {
+            branchId: "br-tool-only-neon",
+            title: "MCP Tool polyglot_list_sessions",
+            kind: "mcp",
+            status: "failed",
+            output: "user denied permission",
+          }),
+          {
+            id: "u-unstarted-ds",
+            type: "user_prompt",
+            branchId: "br-empty-ds",
+            text: "Recap last night",
+            timestamp: "2026-04-17T13:50:00Z",
           },
         ]}
         sideBranches={[
@@ -1059,24 +1066,24 @@ describe("TranscriptEntryList virtualizer layout & overlap regression", () => {
             updatedAt: "2026-04-17T13:50:05Z",
           },
           {
-            branchId: "br-ds",
-            anchorEntryId: "u-empty-land",
-            agentProfileId: "custom-deepseek",
-            title: "DeepSeek-V4-Pro",
-            status: "active",
-            mainlineEpoch: 0,
-            createdAt: "2026-04-17T13:50:00Z",
-            updatedAt: "2026-04-17T13:50:06Z",
-          },
-          {
-            branchId: "br-empty-neon",
+            branchId: "br-tool-only-neon",
             anchorEntryId: "u-empty-land",
             agentProfileId: "agy",
             title: "Gemini 4 Neon",
             status: "active",
             mainlineEpoch: 0,
             createdAt: "2026-04-17T13:50:00Z",
-            updatedAt: "2026-04-17T13:50:07Z",
+            updatedAt: "2026-04-17T13:50:08Z",
+          },
+          {
+            branchId: "br-empty-ds",
+            anchorEntryId: "u-empty-land",
+            agentProfileId: "custom-deepseek",
+            title: "DeepSeek-V4-Pro",
+            status: "active",
+            mainlineEpoch: 0,
+            createdAt: "2026-04-17T13:50:00Z",
+            updatedAt: "2026-04-17T13:50:00Z",
           },
         ]}
         messages={MESSAGES.en}
@@ -1086,14 +1093,108 @@ describe("TranscriptEntryList virtualizer layout & overlap regression", () => {
       />,
     );
 
-    // Land all submits ONLY the 2 branches with non-empty assistant replies
+    // Land all submits BOTH the prose branch and the executed tool/thought-only branch,
+    // skipping only the branch with zero executed assistant/thought/tool activity.
     fireEvent.click(screen.getByTestId("strip-land-all"));
-    expect(onLandBranches).toHaveBeenCalledWith(["br-astra", "br-ds"], {
-      switchAdopted: false,
-    });
+    expect(onLandBranches).toHaveBeenCalledWith(
+      ["br-astra", "br-tool-only-neon"],
+      {
+        switchAdopted: false,
+      },
+    );
 
-    // Empty branch tab has no checkbox
-    const emptyTab = screen.getByTestId("branch-tab-br-empty-neon");
+    // Tool-only executed branch has a selectable checkbox; unexecuted branch does not.
+    const toolOnlyTab = screen.getByTestId("branch-tab-br-tool-only-neon");
+    expect(toolOnlyTab.querySelector('[role="checkbox"]')).not.toBeNull();
+    const emptyTab = screen.getByTestId("branch-tab-br-empty-ds");
     expect(emptyTab.querySelector('[role="checkbox"]')).toBeNull();
+  });
+
+  it("renders immutable landedTrace snapshots on standalone and merge-group landed mainline entries", () => {
+    render(
+      <TranscriptEntryList
+        entries={[
+          {
+            id: "u-trace-1",
+            type: "user_prompt",
+            text: "Check tools",
+            timestamp: "2026-04-17T13:50:00Z",
+          },
+          {
+            id: "land-standalone-tool-only",
+            type: "assistant_message",
+            agentId: "agy",
+            modelLabel: "Gemini 4 Neon",
+            summaryOfBranchId: "br-solo-tool",
+            landedBy: "user",
+            isStreaming: false,
+            text: "",
+            landedTrace: [
+              {
+                id: "th-solo-1",
+                type: "thought",
+                text: "Attempting MCP list sessions.",
+                startedAt: "2026-04-17T13:50:01Z",
+                completedAt: "2026-04-17T13:50:03Z",
+              },
+              makeToolCall("solo-mcp", {
+                title: "MCP Tool polyglot_list_sessions",
+                kind: "mcp",
+                status: "failed",
+                output: "permission denied",
+              }),
+            ],
+          },
+          {
+            id: "land-mg-1",
+            type: "assistant_message",
+            agentId: "codex",
+            modelLabel: "6.3 Astra",
+            summaryOfBranchId: "br-mg-1",
+            mergeGroupId: "mg-trace-1",
+            landedBy: "user",
+            isStreaming: false,
+            text: "Astra finished.",
+            landedTrace: [
+              makeToolCall("mg-read", {
+                title: "Read README.md",
+                kind: "read",
+                status: "completed",
+              }),
+            ],
+          },
+          {
+            id: "land-mg-2",
+            type: "assistant_message",
+            agentId: "agy",
+            modelLabel: "Gemini 4 Neon",
+            summaryOfBranchId: "br-mg-2",
+            mergeGroupId: "mg-trace-1",
+            landedBy: "user",
+            isStreaming: false,
+            text: "",
+            landedTrace: [
+              makeToolCall("mg-denied", {
+                title: "MCP Tool polyglot_read_session",
+                kind: "mcp",
+                status: "failed",
+                output: "permission denied",
+              }),
+            ],
+          },
+        ]}
+        messages={MESSAGES.en}
+        onInspectBranch={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByTestId("landed-trace-land-standalone-tool-only")).toBeTruthy();
+    expect(screen.getByText(/MCP Tool polyglot_list_sessions/)).toBeTruthy();
+
+    expect(screen.getByTestId("merge-group-mg-trace-1")).toBeTruthy();
+    expect(screen.getByTestId("landed-trace-land-mg-1")).toBeTruthy();
+    expect(screen.getByTestId("landed-trace-land-mg-2")).toBeTruthy();
+    expect(screen.getByText("Astra finished.")).toBeTruthy();
+    expect(screen.getByText(/MCP Tool polyglot_read_session/)).toBeTruthy();
   });
 });

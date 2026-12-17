@@ -526,6 +526,11 @@ export interface AssistantMessageEntry {
   summaryOfBranchId?: string | null;
   mergeGroupId?: string | null;
   landedBy?: BranchLandedBy;
+  /**
+   * Self-contained immutable snapshot of executed `thought` and `tool_call`
+   * entries carried from the originating side branch at land time (ADR 0003 §2.3).
+   */
+  landedTrace?: Array<ThoughtEntry | ToolCallEntry>;
 }
 
 export interface ThoughtEntry {

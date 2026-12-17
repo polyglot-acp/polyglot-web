@@ -236,8 +236,8 @@ describe("Hub Protocol v1 golden contract fixtures", () => {
     expect(cases.session_search_branch_scope?.payload.branchId).toBe("br-agy-1");
   });
 
-  it("validates all 8 ADR 0007 v2 golden cases (total 43) and projects session_delta_v2_convergence_and_reset", () => {
-    expect(Object.keys(cases)).toHaveLength(43);
+  it("validates all 8 ADR 0007 v2 + ADR 0003 landedTrace golden cases (total 44) and projects session_delta_v2_convergence_and_reset", () => {
+    expect(Object.keys(cases)).toHaveLength(44);
 
     expect(cases.session_mainline_reset_include_anchor?.type).toBe("session.mainline.reset");
     expect(cases.session_mainline_reset_include_anchor?.payload.includeAnchor).toBe(true);
@@ -310,5 +310,21 @@ describe("Hub Protocol v1 golden contract fixtures", () => {
     expect(revertedBranch?.status).toBe("active");
     expect(revertedBranch?.summaryEntryId).toBeFalsy();
     expect(revertedBranch?.mergeGroupId).toBeFalsy();
+
+    // ADR 0003 §2.3 immutable landedTrace snapshot on tool-only landed mainline entry
+    const traceDelta = cases.session_delta_landed_trace_snapshot
+      ?.payload as unknown as SessionDeltaPayload;
+    expect(traceDelta).toBeTruthy();
+    const withLandedTrace = applySessionDelta(projected, traceDelta);
+    expect(withLandedTrace.seq).toBe(23);
+    const landedToolOnly = withLandedTrace.entries.find((e) => e.id === "land_trace_1");
+    expect(landedToolOnly?.type).toBe("assistant_message");
+    if (landedToolOnly?.type === "assistant_message") {
+      expect(landedToolOnly.text).toBe("");
+      expect(landedToolOnly.summaryOfBranchId).toBe("br-agy-tool-only");
+      expect(landedToolOnly.landedTrace).toHaveLength(2);
+      expect(landedToolOnly.landedTrace?.[0]?.type).toBe("thought");
+      expect(landedToolOnly.landedTrace?.[1]?.type).toBe("tool_call");
+    }
   });
 });

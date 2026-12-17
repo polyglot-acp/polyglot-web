@@ -132,8 +132,9 @@ export function isBranchMultiTurnOrLong(
 }
 
 /**
- * Returns true when the given side branch has at least one non-detached,
- * non-empty assistant reply eligible to be landed onto mainline.
+ * Returns true when the given side branch has executed at least one
+ * non-detached logical turn step (`assistant_message` with non-empty text,
+ * `thought`, or `tool_call`) eligible to be landed onto mainline (ADR 0003 §2.3).
  */
 export function branchHasAssistantReply(
   entries: readonly TranscriptEntry[],
@@ -141,7 +142,11 @@ export function branchHasAssistantReply(
 ): boolean {
   for (const e of entries) {
     if (e.branchId !== branchId || e.detached) continue;
-    if (e.type === "assistant_message" && e.text.trim().length > 0) {
+    if (
+      (e.type === "assistant_message" && e.text.trim().length > 0) ||
+      e.type === "thought" ||
+      e.type === "tool_call"
+    ) {
       return true;
     }
   }

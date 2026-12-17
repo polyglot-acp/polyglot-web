@@ -310,6 +310,17 @@ function UserPromptAttachmentChip({
   );
 }
 
+function collectLandedTraceItems(entry: AssistantMessageEntry): TraceItem[] {
+  if (!entry.landedTrace || entry.landedTrace.length === 0) return [];
+  const items: TraceItem[] = [];
+  for (const block of groupTranscriptBlocks(entry.landedTrace)) {
+    if (block.kind === "trace") {
+      items.push(...block.items);
+    }
+  }
+  return items;
+}
+
 /**
  * #1 & #4: Compact Aerospace container grouping consecutive mainline landed
  * assistant responses sharing `mergeGroupId` (`>= 2`), with `[并排 / 纵向]` view
@@ -330,6 +341,7 @@ function MainlineMergeGroupCard({
 
   const {
     sessionId,
+    workspacePath,
     fallbackAgentId,
     fallbackModel,
     messages,
@@ -344,6 +356,7 @@ function MainlineMergeGroupCard({
     onQuote,
     onForkBranch,
     onInspectBranch,
+    onOpenTurnGraph,
   } = opts;
 
   const distinctAgents = useMemo(() => {
@@ -424,6 +437,8 @@ function MainlineMergeGroupCard({
           const paneTitle = sourceBranch
             ? resolveBranchDisplayLabel(sourceBranch, agentNameById, messages)
             : agentNameById.get(agentDisplay) || agentDisplay;
+          const landedTraceItems = collectLandedTraceItems(entry);
+          const hasBodyText = entry.text.trim().length > 0;
 
           return (
             <article
@@ -508,20 +523,44 @@ function MainlineMergeGroupCard({
               </div>
 
               <div className="merge-group-pane-body">
-                <MarkdownView
-                  content={entry.text || " "}
-                  streaming={Boolean(entry.isStreaming)}
-                  copyLabel={messages.copyCode}
-                  copiedLabel={messages.copied}
-                  imageLabels={{
-                    inspect: messages.inspectImage,
-                    notFound: messages.imageNotFound,
-                    loading: messages.loadingImage,
-                  }}
-                  onOpenFile={onOpenFile}
-                  imageResolver={imageResolver}
-                  onOpenLightbox={onOpenLightbox}
-                />
+                {landedTraceItems.length > 0 && (
+                  <div
+                    className="landed-trace-snapshot"
+                    data-testid={`landed-trace-${entry.id}`}
+                  >
+                    <TraceCluster
+                      items={landedTraceItems}
+                      turnByEntryId={turnByEntryId}
+                      fallbackAgentId={agentDisplay}
+                      highlightedEntryId={highlightedEntryId}
+                      workspacePath={workspacePath}
+                      sessionSettled
+                      compact
+                      messages={messages}
+                      onOpenFile={onOpenFile}
+                      imageResolver={imageResolver}
+                      onOpenLightbox={onOpenLightbox}
+                      onInspectBranch={onInspectBranch}
+                      onOpenTurnGraph={onOpenTurnGraph}
+                    />
+                  </div>
+                )}
+                {(hasBodyText || landedTraceItems.length === 0) && (
+                  <MarkdownView
+                    content={entry.text || " "}
+                    streaming={Boolean(entry.isStreaming)}
+                    copyLabel={messages.copyCode}
+                    copiedLabel={messages.copied}
+                    imageLabels={{
+                      inspect: messages.inspectImage,
+                      notFound: messages.imageNotFound,
+                      loading: messages.loadingImage,
+                    }}
+                    onOpenFile={onOpenFile}
+                    imageResolver={imageResolver}
+                    onOpenLightbox={onOpenLightbox}
+                  />
+                )}
               </div>
             </article>
           );
@@ -774,6 +813,8 @@ function renderTranscriptBlock(block: TranscriptBlock, opts: RenderBlockOptions)
       const provenanceTurns = entry.summaryOfBranchId
         ? branchTurnCountById.get(entry.summaryOfBranchId) ?? 0
         : 0;
+      const landedTraceItems = collectLandedTraceItems(entry);
+      const hasBodyText = Boolean(entry.text?.trim());
 
       return (
         <>
@@ -806,7 +847,7 @@ function renderTranscriptBlock(block: TranscriptBlock, opts: RenderBlockOptions)
                   <span>{tokens} tok</span>
                 </>
               )}
-              {!entry.isStreaming && entry.text?.trim() && (
+              {!entry.isStreaming && (hasBodyText || onForkBranch) && (
                 <span className="turn-action-group">
                   {onForkBranch && (
                     <button
@@ -819,7 +860,7 @@ function renderTranscriptBlock(block: TranscriptBlock, opts: RenderBlockOptions)
                       <GitBranch size={11.5} />
                     </button>
                   )}
-                  {onQuote && (
+                  {onQuote && hasBodyText && (
                     <button
                       type="button"
                       className="turn-quote-btn"
@@ -841,28 +882,54 @@ function renderTranscriptBlock(block: TranscriptBlock, opts: RenderBlockOptions)
                       <Quote size={11.5} />
                     </button>
                   )}
-                  <CopyMessageButton
-                    text={entry.text}
-                    copyLabel={messages.copyMessage}
-                    copiedLabel={messages.copied}
-                  />
+                  {hasBodyText && (
+                    <CopyMessageButton
+                      text={entry.text}
+                      copyLabel={messages.copyMessage}
+                      copiedLabel={messages.copied}
+                    />
+                  )}
                 </span>
               )}
             </div>
-            <MarkdownView
-              content={entry.text || " "}
-              streaming={Boolean(entry.isStreaming)}
-              copyLabel={messages.copyCode}
-              copiedLabel={messages.copied}
-              imageLabels={{
-                inspect: messages.inspectImage,
-                notFound: messages.imageNotFound,
-                loading: messages.loadingImage,
-              }}
-              onOpenFile={onOpenFile}
-              imageResolver={imageResolver}
-              onOpenLightbox={onOpenLightbox}
-            />
+            {landedTraceItems.length > 0 && (
+              <div
+                className="landed-trace-snapshot"
+                data-testid={`landed-trace-${entry.id}`}
+              >
+                <TraceCluster
+                  items={landedTraceItems}
+                  turnByEntryId={turnByEntryId}
+                  fallbackAgentId={agentDisplay}
+                  highlightedEntryId={highlightedEntryId}
+                  workspacePath={workspacePath}
+                  sessionSettled
+                  compact
+                  messages={messages}
+                  onOpenFile={onOpenFile}
+                  imageResolver={imageResolver}
+                  onOpenLightbox={onOpenLightbox}
+                  onInspectBranch={onInspectBranch}
+                  onOpenTurnGraph={onOpenTurnGraph}
+                />
+              </div>
+            )}
+            {(hasBodyText || landedTraceItems.length === 0) && (
+              <MarkdownView
+                content={entry.text || " "}
+                streaming={Boolean(entry.isStreaming)}
+                copyLabel={messages.copyCode}
+                copiedLabel={messages.copied}
+                imageLabels={{
+                  inspect: messages.inspectImage,
+                  notFound: messages.imageNotFound,
+                  loading: messages.loadingImage,
+                }}
+                onOpenFile={onOpenFile}
+                imageResolver={imageResolver}
+                onOpenLightbox={onOpenLightbox}
+              />
+            )}
             {entry.summaryOfBranchId && provenanceLabel && (
               <button
                 type="button"
