@@ -52,6 +52,11 @@ export interface TurnGraphNode {
   hasUnlandedUpdates?: boolean;
   worktreePath?: string | null;
   detached: boolean;
+  /** Number of completed, wholly-older branches collapsed into an `earlier_anchor_group` row. */
+  collapsedBranchCount?: number;
+  /** Branch IDs whose fork anchor lies before the loaded page but landed on this visible node. */
+  crossPageBranchIds?: string[];
+  hasCrossPageContinuation?: boolean;
 }
 
 export interface TurnGraphEdge {
@@ -81,6 +86,8 @@ export interface ComputeTurnGraphLayoutOptions {
   agentNameById?: ReadonlyMap<string, string>;
   streamingBranchIds?: ReadonlySet<string>;
   messages?: Messages;
+  hasMoreBefore?: boolean;
+  focusedBranchId?: string | null;
 }
 
 function summarizeEntry(entry: TranscriptEntry): string {
@@ -148,6 +155,8 @@ export function computeTurnGraphLayout(
   const agentNameById = options.agentNameById;
   const streamingSet = options.streamingBranchIds;
   const messages = options.messages;
+  const hasMoreBefore = options.hasMoreBefore ?? false;
+  const focusedBranchId = options.focusedBranchId ?? null;
   const isFilteredView =
     filter !== "all" || (providerFilter !== "" && providerFilter !== "all");
 
@@ -158,12 +167,16 @@ export function computeTurnGraphLayout(
       (e.type === "user_prompt" || e.type === "assistant_message"),
   );
 
-  // Identify first active mainline turn (U_1) and last active mainline entry for #15/#16 guards
+  // Identify first active mainline turn (U_1) and last active mainline entry for #15/#16 guards.
+  // When older history has not been loaded yet (`hasMoreBefore`), the window's first entry is
+  // NOT Turn 1 of the session.
   const activeMainlineEntries = mainlineEntries.filter((e) => !e.detached);
   const firstActiveUserEntry =
     activeMainlineEntries.find((e) => e.type === "user_prompt") ??
     activeMainlineEntries[0];
-  const firstActiveMainlineId = firstActiveUserEntry?.id ?? null;
+  const firstActiveMainlineId = hasMoreBefore
+    ? null
+    : (firstActiveUserEntry?.id ?? null);
   const lastActiveMainlineId =
     activeMainlineEntries[activeMainlineEntries.length - 1]?.id ?? null;
 
@@ -230,10 +243,53 @@ export function computeTurnGraphLayout(
   }
 
   const mainlineIds = new Set(mainlineEntries.map((e) => e.id));
-  const orphanBranches: SideBranchRecord[] = [];
+  // Four-state pagination visibility projection for branches whose fork anchor is outside
+  // the currently loaded mainline window:
+  // 1. Crossing landing (anchor off-window, summaryEntryId visible on mainline, landed, not focused)
+  //    -> attach a local cross-page continuation marker to the landed node (zero extra lanes).
+  // 2. Wholly older & completed (anchor & summary off-window, status !== "active", not focused/queried)
+  //    -> collapse into the single `earlier_anchor_group` count row (zero extra lanes).
+  // 3. Active / running / unmerged / explicitly focused / query-matched off-window branch
+  //    -> keep reachable under `earlier_anchor_group` on a compact shared lane.
+  const visibleOrphanBranches: SideBranchRecord[] = [];
+  const collapsedEarlierBranches: SideBranchRecord[] = [];
+  const crossPageBranchesBySummaryId = new Map<string, SideBranchRecord[]>();
+  const orphanGroupBranchIds = new Set<string>();
+
   for (const [anchorId, list] of branchesByAnchor.entries()) {
-    if (!mainlineIds.has(anchorId)) {
-      orphanBranches.push(...list);
+    if (mainlineIds.has(anchorId)) continue;
+    for (const branch of list) {
+      const isFocused = Boolean(focusedBranchId && branch.branchId === focusedBranchId);
+      const hasUnlanded = Boolean(branch.hasUnlandedUpdates);
+      const summaryVisible = Boolean(
+        branch.summaryEntryId && mainlineIds.has(branch.summaryEntryId),
+      );
+      if (
+        branch.status === "landed" &&
+        summaryVisible &&
+        !hasUnlanded &&
+        !isFocused
+      ) {
+        // Always keep cross-page landings attached locally (even during search) so
+        // searching common keywords never re-triggers full-height lane explosion.
+        const existing = crossPageBranchesBySummaryId.get(branch.summaryEntryId!) ?? [];
+        existing.push(branch);
+        crossPageBranchesBySummaryId.set(branch.summaryEntryId!, existing);
+      } else if (
+        hasMoreBefore &&
+        branch.status !== "active" &&
+        !hasUnlanded &&
+        !isFocused &&
+        !queryLower
+      ) {
+        // Collapse completed, wholly-older branches ONLY when older history actually
+        // remains unloaded; when history is exhausted (`hasMoreBefore === false`),
+        // keep unresolved references reachable on the shared Lane 1 rail.
+        collapsedEarlierBranches.push(branch);
+      } else {
+        visibleOrphanBranches.push(branch);
+        orphanGroupBranchIds.add(branch.branchId);
+      }
     }
   }
 
@@ -290,20 +346,26 @@ export function computeTurnGraphLayout(
   let prevVisibleMainlineEndIdx: number | null = null;
 
   // Synthetic group for branches anchored outside the loaded tail or on non-prompt entries
-  if (orphanBranches.length > 0) {
+  if (visibleOrphanBranches.length > 0 || collapsedEarlierBranches.length > 0) {
     const groupRow = nodes.length;
+    const collapsedCount = collapsedEarlierBranches.length;
+    const loadLabel = messages?.turnGraphLoadEarlierAnchor ?? "Load earlier turns";
     nodes.push({
       id: "earlier-anchors",
       row: groupRow,
       lane: 0,
       kind: "earlier_anchor_group",
-      label: messages?.turnGraphEarlierTurnsGroup ?? "Branches on earlier turns",
-      preview: messages?.turnGraphLoadEarlierAnchor ?? "Load earlier turns",
+      label:
+        collapsedCount > 0
+          ? `${messages?.turnGraphEarlierTurnsGroup ?? "Branches on earlier turns"} (${collapsedCount})`
+          : (messages?.turnGraphEarlierTurnsGroup ?? "Branches on earlier turns"),
+      preview: loadLabel,
       detached: false,
+      collapsedBranchCount: collapsedCount,
     });
     prevMainRow = groupRow;
 
-    for (const branch of orphanBranches) {
+    for (const branch of visibleOrphanBranches) {
       const bRow = nodes.length;
       const bNode = buildBranchNode(branch, bRow);
       nodes.push(bNode);
@@ -388,6 +450,13 @@ export function computeTurnGraphLayout(
           const mergedAgentIds = groupEntries
             .map((ge) => ge.agentId)
             .filter((id): id is string => Boolean(id));
+          const crossPageBranchIds: string[] = [];
+          for (const ge of groupEntries) {
+            const cp = crossPageBranchesBySummaryId.get(ge.id);
+            if (cp) {
+              for (const b of cp) crossPageBranchIds.push(b.branchId);
+            }
+          }
 
           nodes.push({
             id: `merge:${groupId}`,
@@ -409,6 +478,9 @@ export function computeTurnGraphLayout(
             isLastMainlineEntry: groupEntries.some((ge) => ge.id === lastActiveMainlineId),
             landedBy: firstEntry.landedBy,
             detached: Boolean(firstEntry.detached),
+            ...(crossPageBranchIds.length > 0
+              ? { crossPageBranchIds, hasCrossPageContinuation: true }
+              : {}),
           });
 
           if (prevMainRow !== null) {
@@ -496,6 +568,7 @@ export function computeTurnGraphLayout(
     }
 
     const row = nodes.length;
+    const singleCrossPage = crossPageBranchesBySummaryId.get(entry.id) ?? [];
     const node: TurnGraphNode = {
       id: entry.id,
       row,
@@ -528,6 +601,12 @@ export function computeTurnGraphLayout(
       isLastMainlineEntry: entry.id === lastActiveMainlineId,
       landedBy: entry.type === "assistant_message" ? entry.landedBy : undefined,
       detached: Boolean(entry.detached),
+      ...(singleCrossPage.length > 0
+        ? {
+            crossPageBranchIds: singleCrossPage.map((b) => b.branchId),
+            hasCrossPageContinuation: true,
+          }
+        : {}),
     };
     nodes.push(node);
 
@@ -580,11 +659,43 @@ export function computeTurnGraphLayout(
   // Pass 2: Active-lane allocation so no vertical land rail crosses another branch node.
   const laneIntervals: Array<Array<{ start: number; end: number }>> = [];
   let maxLane = 0;
+  let lastSharedOrphanRow: number | null = null;
 
   for (const node of nodes) {
     if (node.kind !== "side_branch" || !node.branchId) continue;
     const anchorRow = anchorRowByBranchId.get(node.branchId) ?? node.row;
     const summaryRow = summaryRowByBranchId.get(node.branchId);
+    const isUnlandedOrphan =
+      orphanGroupBranchIds.has(node.branchId) && summaryRow === undefined;
+
+    if (isUnlandedOrphan) {
+      // Share Lane 1 along a single vertical rail for unlanded earlier-history branches
+      // instead of allocating O(N) colliding lanes starting at row 0.
+      // Ordering invariant: orphan branches are emitted before mainline nodes in Pass 1,
+      // so Lane 1 is always unoccupied during these rows.
+      const assignedLane = 1;
+      node.lane = assignedLane;
+      if (assignedLane > maxLane) maxLane = assignedLane;
+      if (laneIntervals.length === 0) {
+        laneIntervals.push([]);
+      }
+      laneIntervals[0].push({ start: node.row - 0.35, end: node.row + 0.35 });
+      const fromRow = lastSharedOrphanRow ?? anchorRow;
+      const fromLane = lastSharedOrphanRow !== null ? assignedLane : 0;
+      edges.push({
+        id: `fork-${fromRow}-${node.row}-${node.branchId}`,
+        fromRow,
+        fromLane,
+        toRow: node.row,
+        toLane: assignedLane,
+        kind: "fork",
+        branchId: node.branchId,
+        anchorEntryId: node.anchorEntryId,
+      });
+      lastSharedOrphanRow = node.row;
+      continue;
+    }
+
     const intervalStart = anchorRow + 0.1;
     const intervalEnd = Math.max(node.row, summaryRow ?? node.row) + 0.1;
 

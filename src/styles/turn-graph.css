@@ -449,6 +449,16 @@
   background: color-mix(in srgb, var(--accent-primary) 9%, var(--bg-elevated));
 }
 
+.tg-row.reading-anchor {
+  box-shadow: inset 2px 0 0 var(--accent-primary);
+  background: color-mix(in srgb, var(--accent-primary) 5%, transparent);
+}
+
+.tg-cross-page-chip {
+  font-size: 9.5px;
+  opacity: 0.82;
+}
+
 .tg-row.detached {
   opacity: 0.56;
 }

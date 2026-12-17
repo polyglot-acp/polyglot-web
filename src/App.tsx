@@ -346,6 +346,11 @@ export function App() {
   const transcriptEndRef = useRef<HTMLDivElement | null>(null);
   const isNearBottomRef = useRef(true);
   const [showJumpToBottom, setShowJumpToBottom] = useState(false);
+  const [transcriptAtBottom, setTranscriptAtBottom] = useState(true);
+  const [activeMainlineEntryId, setActiveMainlineEntryId] = useState<string | null>(null);
+  const [contextActiveTab, setContextActiveTab] = useState<ContextPanelTab>("session");
+  const isGraphVisibleRef = useRef(false);
+  const scrollSpyRafRef = useRef<number | null>(null);
 
   const messages = MESSAGES[locale];
 
@@ -506,17 +511,80 @@ export function App() {
     void refreshHubState();
   }, [refreshHubState]);
 
+  const updateActiveMainlineEntry = useCallback((nearBottom: boolean) => {
+    const el = transcriptScrollRef.current;
+    if (!el) return;
+    // Strictly scan canonical mainline turns (`data-mainline-entry-id`), never tool/thought traces.
+    const items = el.querySelectorAll<HTMLElement>("[data-mainline-entry-id]");
+    if (items.length === 0) {
+      setActiveMainlineEntryId((prev) => (prev === null ? prev : null));
+      return;
+    }
+    if (nearBottom) {
+      const lastId = items[items.length - 1].getAttribute("data-mainline-entry-id");
+      setActiveMainlineEntryId((prev) => (prev === lastId ? prev : lastId));
+      return;
+    }
+    const rect = el.getBoundingClientRect();
+    const anchorY = rect.top + rect.height * 0.35;
+    let bestId: string | null = null;
+    let bestDist = Number.POSITIVE_INFINITY;
+    for (const item of items) {
+      const r = item.getBoundingClientRect();
+      if (r.bottom < rect.top - 4 || r.top > rect.bottom + 4) continue;
+      const dist =
+        anchorY >= r.top && anchorY <= r.bottom
+          ? 0
+          : Math.min(Math.abs(r.top - anchorY), Math.abs(r.bottom - anchorY));
+      if (dist < bestDist) {
+        bestDist = dist;
+        bestId = item.getAttribute("data-mainline-entry-id");
+        if (dist === 0) break;
+      }
+    }
+    if (bestId) {
+      setActiveMainlineEntryId((prev) => (prev === bestId ? prev : bestId));
+    }
+  }, []);
+
+  useEffect(() => {
+    const visible = contextOpen && contextActiveTab === "graph";
+    isGraphVisibleRef.current = visible;
+    if (visible) {
+      updateActiveMainlineEntry(isNearBottomRef.current);
+    }
+  }, [contextActiveTab, contextOpen, updateActiveMainlineEntry]);
+
   const handleTranscriptScroll = useCallback(() => {
     const el = transcriptScrollRef.current;
     if (!el) return;
     const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
     const near = distanceFromBottom <= 96;
     isNearBottomRef.current = near;
+    setTranscriptAtBottom((prev) => (prev === near ? prev : near));
     setShowJumpToBottom(distanceFromBottom > 160);
+    if (!isGraphVisibleRef.current) return;
+    if (scrollSpyRafRef.current === null && typeof window !== "undefined") {
+      scrollSpyRafRef.current = window.requestAnimationFrame(() => {
+        scrollSpyRafRef.current = null;
+        if (isGraphVisibleRef.current) {
+          updateActiveMainlineEntry(isNearBottomRef.current);
+        }
+      });
+    }
+  }, [updateActiveMainlineEntry]);
+
+  useEffect(() => {
+    return () => {
+      if (scrollSpyRafRef.current !== null && typeof window !== "undefined") {
+        window.cancelAnimationFrame(scrollSpyRafRef.current);
+      }
+    };
   }, []);
 
   const scrollTranscriptToBottom = useCallback((smooth = true) => {
     isNearBottomRef.current = true;
+    setTranscriptAtBottom(true);
     setShowJumpToBottom(false);
     const el = transcriptScrollRef.current;
     if (el) {
@@ -538,6 +606,8 @@ export function App() {
   // Re-arm auto-scroll cleanly when switching sessions
   useEffect(() => {
     isNearBottomRef.current = true;
+    setTranscriptAtBottom(true);
+    setActiveMainlineEntryId(null);
     setShowJumpToBottom(false);
     const el = transcriptScrollRef.current;
     if (el) {
@@ -1770,7 +1840,11 @@ export function App() {
             switching={cloudChat.switchingTrack}
             messages={messages}
             tabOverride={contextTabOverride}
+            onActiveTabChange={setContextActiveTab}
             focusedBranchId={focusedGraphBranchId}
+            onClearFocusedBranch={() => setFocusedGraphBranchId(null)}
+            activeMainlineEntryId={activeMainlineEntryId}
+            transcriptAtBottom={transcriptAtBottom}
             streamingBranchIds={c2c.streamingBranchIds}
             landingBranchIds={c2c.landingBranchIds}
             onStartResize={handleStartContextResize}
