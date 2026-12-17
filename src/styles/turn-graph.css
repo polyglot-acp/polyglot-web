@@ -550,8 +550,9 @@
 }
 
 .tg-tag {
-  display: inline-flex;
-  align-items: center;
+  display: inline-block;
+  line-height: 15px;
+  vertical-align: middle;
   padding: 0 5px;
   border-radius: var(--radius-pill);
   font-size: 9.5px;
@@ -566,6 +567,10 @@
   white-space: nowrap;
 }
 
+.tg-tag svg {
+  vertical-align: -1px;
+}
+
 .tg-row-actions {
   display: inline-flex;
   align-items: center;
@@ -577,17 +582,18 @@
 .tg-card:not(.tg-expanded) .tg-row:hover .tg-row-actions,
 .tg-card:not(.tg-expanded) .tg-row:focus-within .tg-row-actions {
   position: absolute;
-  right: 6px;
-  top: 50%;
-  transform: translateY(-50%);
-  padding-left: 18px;
+  top: 0;
+  bottom: 0;
+  right: 0;
+  transform: none;
+  padding: 0 6px 0 24px;
   background: linear-gradient(
     90deg,
     transparent 0%,
-    var(--bg-hover) 22%,
+    var(--bg-hover) 24%,
     var(--bg-hover) 100%
   );
-  border-radius: var(--radius-xs);
+  border-radius: 0;
 }
 
 .tg-row-secondary-actions {
@@ -1182,6 +1188,10 @@
   flex-wrap: wrap;
 }
 
+.branch-drawer-badges .tg-tag {
+  max-width: none;
+}
+
 .branch-drawer-actions {
   position: relative;
   display: inline-flex;
@@ -1489,14 +1499,18 @@
   border-top: 1px dashed color-mix(in srgb, var(--text-muted) 48%, transparent);
 }
 
+.tg-row.has-break-before .tg-row-left {
+  padding-top: 7px;
+}
+
 .tg-mainline-break-pill {
   position: absolute;
-  top: -9px;
+  top: -8px;
   left: 8px;
   z-index: 4;
   padding: 0 6px;
-  height: 16px;
-  line-height: 16px;
+  height: 15px;
+  line-height: 15px;
   border-radius: var(--radius-pill);
   font-size: 9.5px;
   font-family: var(--font-mono);
@@ -1600,6 +1614,10 @@
 }
 
 @media (max-width: 720px) {
+  .merge-group-view-toggle {
+    display: none;
+  }
+
   .merge-group-grid {
     grid-template-columns: 1fr !important;
   }
