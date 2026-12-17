@@ -204,6 +204,8 @@ export interface Messages {
   turnGraphEmpty: string;
   turnGraphEarlierTurnsGroup: string;
   turnGraphLoadEarlierAnchor: string;
+  turnGraphFollowResume: string;
+  turnGraphCrossPageMarker: string;
   turnGraphUserLabel: string;
   turnGraphAssistantLabel: string;
   turnGraphLandedPrefix: string;
@@ -539,7 +541,7 @@ export const MESSAGES: Record<Locale, Messages> = {
     turnGraphSearchPlaceholder: "按内容、Agent 或标签筛选…",
     turnGraphSearchAria: "筛选对话轮次与侧分支",
     turnGraphFilterAll: "全部",
-    turnGraphFilterActive: "进行中",
+    turnGraphFilterActive: "未合流",
     turnGraphFilterLanded: "已合入",
     turnGraphFilterPinned: "已置顶",
     turnGraphProviderAll: "全部 Agent",
@@ -547,13 +549,15 @@ export const MESSAGES: Record<Locale, Messages> = {
     turnGraphEmpty: "暂无匹配的轮次或侧分支。",
     turnGraphEarlierTurnsGroup: "更早轮次上的分支",
     turnGraphLoadEarlierAnchor: "加载更早消息",
+    turnGraphFollowResume: "跟随主线",
+    turnGraphCrossPageMarker: "↑ 更早分叉",
     turnGraphUserLabel: "你",
     turnGraphAssistantLabel: "助手",
     turnGraphLandedPrefix: "已合入",
     turnGraphMergedPrefix: "已合并",
     turnGraphHiddenTurns: (count) => `省略 ${count} 轮`,
     turnGraphBranchFallbackLabel: (agentName) => `${agentName} 分支`,
-    turnGraphStatusActive: "进行中",
+    turnGraphStatusActive: "未合流",
     turnGraphStatusLanded: "已合入",
     turnGraphStatusDetached: "已分离",
     turnGraphStatusStreaming: "生成中…",
@@ -636,7 +640,7 @@ export const MESSAGES: Record<Locale, Messages> = {
     branchToolViewInGraph: "在对话图中查看 ↗",
     branchToolReturnLabel: "自主整理并合入主线",
     branchApprovalTag: (branchLabel) => `来自侧分支 · ${branchLabel}`,
-    topbarActiveBranches: (count) => `${count} 个活跃分支`,
+    topbarActiveBranches: (count) => `${count} 个未合流分支`,
     sidebarActiveBranches: (count) => `${count} 分支`,
 
     composerBroadcastToggle: "多模型派发",
@@ -878,7 +882,7 @@ export const MESSAGES: Record<Locale, Messages> = {
     turnGraphSearchPlaceholder: "Filter by text, agent, or tag…",
     turnGraphSearchAria: "Filter turns and side branches",
     turnGraphFilterAll: "All",
-    turnGraphFilterActive: "Active",
+    turnGraphFilterActive: "Open",
     turnGraphFilterLanded: "Landed",
     turnGraphFilterPinned: "Pinned",
     turnGraphProviderAll: "All agents",
@@ -886,13 +890,15 @@ export const MESSAGES: Record<Locale, Messages> = {
     turnGraphEmpty: "No matching turns or side branches.",
     turnGraphEarlierTurnsGroup: "Branches on earlier turns",
     turnGraphLoadEarlierAnchor: "Load earlier turns",
+    turnGraphFollowResume: "Follow",
+    turnGraphCrossPageMarker: "↑ earlier",
     turnGraphUserLabel: "You",
     turnGraphAssistantLabel: "Assistant",
     turnGraphLandedPrefix: "Landed",
     turnGraphMergedPrefix: "Merged",
     turnGraphHiddenTurns: (count) => `${count} ${count === 1 ? "turn" : "turns"} hidden`,
     turnGraphBranchFallbackLabel: (agentName) => `${agentName} branch`,
-    turnGraphStatusActive: "Active",
+    turnGraphStatusActive: "Open",
     turnGraphStatusLanded: "Adopted",
     turnGraphStatusDetached: "Detached",
     turnGraphStatusStreaming: "Streaming…",
@@ -975,7 +981,7 @@ export const MESSAGES: Record<Locale, Messages> = {
     branchToolViewInGraph: "View in Turn Graph ↗",
     branchToolReturnLabel: "Autonomously returned branch to mainline",
     branchApprovalTag: (branchLabel) => `Side branch · ${branchLabel}`,
-    topbarActiveBranches: (count) => `${count} active ${count === 1 ? "branch" : "branches"}`,
+    topbarActiveBranches: (count) => `${count} open ${count === 1 ? "branch" : "branches"}`,
     sidebarActiveBranches: (count) => `${count} br`,
 
     composerBroadcastToggle: "Broadcast",

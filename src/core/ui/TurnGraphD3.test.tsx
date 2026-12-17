@@ -571,4 +571,146 @@ describe("TurnGraphD3 & AnchorSideBranchesStrip (ADR 0007)", () => {
     fireEvent.keyDown(reopenedInput, { key: "Enter", keyCode: 13 });
     expect(onSend).toHaveBeenCalledWith("br-codex", "Reopened follow-up");
   });
+
+  it("collapses completed off-window branches, keeps cross-page landings local, and shares Lane 1 for active orphans", () => {
+    const entries: TranscriptEntry[] = [
+      {
+        id: "u_tail_1",
+        type: "user_prompt",
+        timestamp: "2026-12-17T12:00:00Z",
+        text: "Latest turn",
+      },
+      {
+        id: "land_cross",
+        type: "assistant_message",
+        timestamp: "2026-12-17T12:00:05Z",
+        text: "Landed from earlier anchor",
+        agentId: "codex",
+        summaryOfBranchId: "br_cross",
+        landedBy: "auto",
+        isStreaming: false,
+      },
+    ];
+
+    const completedOlder: SideBranchRecord[] = Array.from({ length: 20 }, (_, i) => ({
+      branchId: `br_old_${i}`,
+      anchorEntryId: `u_old_${Math.floor(i / 2)}`,
+      agentProfileId: i % 2 === 0 ? "codex" : "agy",
+      status: "landed",
+      mainlineEpoch: 0,
+      summaryEntryId: `land_old_${i}`,
+      createdAt: "2026-12-17T11:00:00Z",
+    }));
+
+    const crossingBranch: SideBranchRecord = {
+      branchId: "br_cross",
+      anchorEntryId: "u_old_anchor",
+      agentProfileId: "codex",
+      status: "landed",
+      mainlineEpoch: 0,
+      summaryEntryId: "land_cross",
+      createdAt: "2026-12-17T11:50:00Z",
+    };
+
+    // 1. 20 completed older branches + 1 cross-page landing -> ZERO extra lanes!
+    const collapsedLayout = computeTurnGraphLayout(
+      entries,
+      [...completedOlder, crossingBranch],
+      { hasMoreBefore: true },
+    );
+    expect(collapsedLayout.laneCount).toBe(1);
+    const earlierNode = collapsedLayout.nodes.find((n) => n.kind === "earlier_anchor_group");
+    expect(earlierNode?.collapsedBranchCount).toBe(20);
+    const crossLandedNode = collapsedLayout.nodes.find((n) => n.id === "land_cross");
+    expect(crossLandedNode?.hasCrossPageContinuation).toBe(true);
+    expect(crossLandedNode?.crossPageBranchIds).toEqual(["br_cross"]);
+    // With hasMoreBefore=true, first loaded user prompt is NOT Turn 1 of the session.
+    const firstLoadedUser = collapsedLayout.nodes.find((n) => n.id === "u_tail_1");
+    expect(firstLoadedUser?.isFirstMainlineTurn).toBe(false);
+
+    // 2. Adding 3 active off-window branches keeps all 3 reachable on a single shared Lane 1.
+    const activeOrphans: SideBranchRecord[] = [0, 1, 2].map((i) => ({
+      branchId: `br_active_${i}`,
+      anchorEntryId: `u_old_active_${i}`,
+      agentProfileId: "agy",
+      status: "active",
+      mainlineEpoch: 0,
+      createdAt: "2026-12-17T11:55:00Z",
+    }));
+    const withActiveLayout = computeTurnGraphLayout(
+      entries,
+      [...completedOlder, crossingBranch, ...activeOrphans],
+      { hasMoreBefore: true },
+    );
+    expect(withActiveLayout.laneCount).toBe(2);
+    for (const b of activeOrphans) {
+      const node = withActiveLayout.nodes.find((n) => n.id === `branch:${b.branchId}`);
+      expect(node).toBeDefined();
+      expect(node?.lane).toBe(1);
+    }
+
+    // 3. Searching a common keyword still keeps cross-page landings local (no rainbow lane explosion).
+    const searchedLayout = computeTurnGraphLayout(
+      entries,
+      [...completedOlder, crossingBranch],
+      { hasMoreBefore: true, query: "codex" },
+    );
+    expect(searchedLayout.nodes.find((n) => n.id === "land_cross")?.hasCrossPageContinuation).toBe(true);
+    expect(searchedLayout.laneCount).toBeLessThanOrEqual(2);
+
+    // 4. Reopened landed branch with `hasUnlandedUpdates: true` stays reachable even when off-window.
+    const reopenedOffWindow: SideBranchRecord = {
+      branchId: "br_reopened_off",
+      anchorEntryId: "u_old_99",
+      agentProfileId: "codex",
+      status: "landed",
+      hasUnlandedUpdates: true,
+      mainlineEpoch: 0,
+      summaryEntryId: "land_old_99",
+      createdAt: "2026-12-17T11:58:00Z",
+    };
+    const withReopened = computeTurnGraphLayout(
+      entries,
+      [...completedOlder, reopenedOffWindow],
+      { hasMoreBefore: true },
+    );
+    expect(withReopened.nodes.some((n) => n.id === "branch:br_reopened_off")).toBe(true);
+
+    // 5. When history is fully loaded (`hasMoreBefore: false`), missing anchors stay reachable instead of dead-collapsing.
+    const exhaustedLayout = computeTurnGraphLayout(
+      entries,
+      [completedOlder[0]],
+      { hasMoreBefore: false },
+    );
+    expect(exhaustedLayout.nodes.some((n) => n.id === "branch:br_old_0")).toBe(true);
+    expect(exhaustedLayout.laneCount).toBe(2);
+  });
+
+  it("consumes focusedBranchId once so clicking Follow resumes mainline auto-follow", () => {
+    const entries: TranscriptEntry[] = [
+      { id: "u1", type: "user_prompt", timestamp: "2026-12-17T12:00:00Z", text: "One" },
+      { id: "a1", type: "assistant_message", timestamp: "2026-12-17T12:00:02Z", text: "Reply 1", agentId: "agy", isStreaming: false },
+    ];
+    const branches: SideBranchRecord[] = [
+      { branchId: "br-1", anchorEntryId: "u1", agentProfileId: "codex", status: "active", mainlineEpoch: 0, createdAt: "2026-12-17T12:00:03Z" },
+    ];
+    const onClearFocus = vi.fn();
+    render(
+      <div className="context-body">
+        <TurnGraphD3
+          entries={entries}
+          sideBranches={branches}
+          focusedBranchId="br-1"
+          onClearFocusedBranch={onClearFocus}
+          messages={MESSAGES.en}
+        />
+      </div>,
+    );
+    // Focusing a branch pauses auto-follow and surfaces the Follow button.
+    const followBtn = screen.getByTestId("tg-follow-resume-btn");
+    expect(followBtn).toHaveTextContent("Follow");
+    fireEvent.click(followBtn);
+    expect(onClearFocus).toHaveBeenCalledTimes(1);
+    expect(screen.queryByTestId("tg-follow-resume-btn")).toBeNull();
+  });
 });

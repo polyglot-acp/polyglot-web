@@ -32,7 +32,11 @@ export interface ContextPanelProps {
   switching: boolean;
   messages: Messages;
   tabOverride?: { tab: ContextPanelTab; seq: number } | null;
+  onActiveTabChange?: (tab: ContextPanelTab) => void;
   focusedBranchId?: string | null;
+  onClearFocusedBranch?: () => void;
+  activeMainlineEntryId?: string | null;
+  transcriptAtBottom?: boolean;
   streamingBranchIds?: ReadonlySet<string>;
   landingBranchIds?: ReadonlySet<string>;
   onStartResize?: (e: React.PointerEvent<HTMLDivElement>) => void;
@@ -77,7 +81,11 @@ export function ContextPanel({
   switching,
   messages,
   tabOverride = null,
+  onActiveTabChange,
   focusedBranchId = null,
+  onClearFocusedBranch,
+  activeMainlineEntryId = null,
+  transcriptAtBottom = true,
   streamingBranchIds,
   landingBranchIds,
   onStartResize,
@@ -112,6 +120,10 @@ export function ContextPanel({
 
   const effectiveTab: ContextPanelTab =
     tab === "graph" && !remoteSession ? "session" : tab;
+
+  useEffect(() => {
+    onActiveTabChange?.(effectiveTab);
+  }, [effectiveTab, onActiveTabChange]);
 
   return (
     <aside
@@ -179,6 +191,10 @@ export function ContextPanel({
               streamingBranchIds={streamingBranchIds}
               landingBranchIds={landingBranchIds}
               focusedBranchId={focusedBranchId}
+              onClearFocusedBranch={onClearFocusedBranch}
+              hasMoreBefore={Boolean(remoteSession.hasMoreBefore)}
+              activeMainlineEntryId={activeMainlineEntryId}
+              transcriptAtBottom={transcriptAtBottom}
               messages={messages}
               onFork={onForkBranch}
               onLand={onLandBranch}

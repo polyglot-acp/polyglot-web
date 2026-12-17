@@ -1800,27 +1800,6 @@ export function Composer({
               onSetConfig={remoteContext.onSetConfig}
             />
           )}
-
-          {canBroadcast && (
-            <>
-              <span className="composer-micro-dot" aria-hidden="true" />
-              <button
-                type="button"
-                data-testid="composer-broadcast-toggle"
-                className={`composer-ghost-toggle ${isMultiTargetPanelOpen ? "active" : ""}`}
-                disabled={Boolean(remoteContext.offline)}
-                title={messages.composerBroadcastTooltip}
-                onClick={toggleBroadcastMode}
-              >
-                <GitBranch size={12} />
-                <span>
-                  {isMultiTargetPanelOpen && broadcastSlots.length > 0
-                    ? `${messages.composerBroadcastToggle} (${broadcastSlots.length})`
-                    : messages.composerBroadcastToggle}
-                </span>
-              </button>
-            </>
-          )}
         </>
       ) : (
         <>
@@ -2441,6 +2420,31 @@ export function Composer({
     />
   );
 
+  const broadcastToggleButton =
+    remoteContext && canBroadcast ? (
+      <button
+        type="button"
+        data-testid="composer-broadcast-toggle"
+        className={`composer-ghost-toggle composer-broadcast-toggle-btn ${
+          isMultiTargetPanelOpen ? "active" : ""
+        }`}
+        disabled={Boolean(remoteContext.offline)}
+        aria-label={messages.composerBroadcastTooltip}
+        title={messages.composerBroadcastTooltip}
+        onClick={toggleBroadcastMode}
+      >
+        <GitBranch size={12.5} />
+        <span className="composer-broadcast-toggle-label">
+          {messages.composerBroadcastToggle}
+        </span>
+        {isMultiTargetPanelOpen && broadcastSlots.length > 0 && (
+          <span className="composer-broadcast-toggle-count">
+            {broadcastSlots.length}
+          </span>
+        )}
+      </button>
+    ) : null;
+
   if (heroMode) {
     return (
       <div className="composer-anchor">
@@ -2461,6 +2465,7 @@ export function Composer({
           <div className="composer-toolbar hero">
             {controlsStrip}
             <div className="composer-toolbar-right">
+              {broadcastToggleButton}
               {attachFilesButton}
               {focusExpandButton}
               {actionButton}
@@ -2497,6 +2502,7 @@ export function Composer({
         <div className="composer-toolbar docked">
           {controlsStrip}
           <div className="composer-toolbar-right">
+            {broadcastToggleButton}
             {attachFilesButton}
             {focusExpandButton}
           </div>

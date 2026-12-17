@@ -445,6 +445,7 @@ function MainlineMergeGroupCard({
               key={entry.id}
               className={`merge-group-pane${isHighlighted ? " is-quote-highlighted" : ""}`}
               data-quote-entry-id={entry.id}
+              data-mainline-entry-id={entry.id}
               data-quote-turn={turnIndex}
               data-quote-agent={agentDisplay}
             >
@@ -712,6 +713,7 @@ function renderTranscriptBlock(block: TranscriptBlock, opts: RenderBlockOptions)
           <div
             className={`turn-user${isHighlighted ? " is-quote-highlighted" : ""}`}
             data-quote-entry-id={entry.id}
+            data-mainline-entry-id={entry.id}
             data-quote-turn={turnIndex}
             data-quote-agent="user"
           >
@@ -821,6 +823,7 @@ function renderTranscriptBlock(block: TranscriptBlock, opts: RenderBlockOptions)
           <div
             className={`turn-assistant${isHighlighted ? " is-quote-highlighted" : ""}`}
             data-quote-entry-id={entry.id}
+            data-mainline-entry-id={entry.id}
             data-quote-turn={turnIndex}
             data-quote-agent={agentDisplay}
           >

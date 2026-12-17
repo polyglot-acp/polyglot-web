@@ -62,6 +62,10 @@ export interface TurnGraphD3Props {
   streamingBranchIds?: ReadonlySet<string>;
   landingBranchIds?: ReadonlySet<string>;
   focusedBranchId?: string | null;
+  onClearFocusedBranch?: () => void;
+  hasMoreBefore?: boolean;
+  activeMainlineEntryId?: string | null;
+  transcriptAtBottom?: boolean;
   messages?: Messages;
   expanded?: boolean;
   onFork?: (anchorEntryId: string) => void;
@@ -182,6 +186,10 @@ export function TurnGraphD3({
   streamingBranchIds,
   landingBranchIds,
   focusedBranchId = null,
+  onClearFocusedBranch,
+  hasMoreBefore = false,
+  activeMainlineEntryId = null,
+  transcriptAtBottom = true,
   messages: providedMessages,
   expanded = false,
   onFork,
@@ -222,9 +230,16 @@ export function TurnGraphD3({
   );
   const [expandedModalOpen, setExpandedModalOpen] = useState(false);
   const [themeRevision, setThemeRevision] = useState(0);
+  const [followMainline, setFollowMainline] = useState(() => !focusedBranchId);
 
   const svgRef = useRef<SVGSVGElement | null>(null);
   const rowsRef = useRef<HTMLDivElement | null>(null);
+  const programmaticScrollRef = useRef(false);
+  const programmaticTargetTopRef = useRef<number | null>(null);
+  const programmaticTimerRef = useRef<number | null>(null);
+  const prevFirstAnchorRef = useRef<{ id: string; row: number } | null>(null);
+  const initialPositionedRef = useRef(false);
+  const lastConsumedFocusIdRef = useRef<string | null>(null);
 
   // Re-read CSS custom properties whenever user switches theme or accent preset.
   useEffect(() => {
@@ -281,6 +296,8 @@ export function TurnGraphD3({
         agentNameById,
         streamingBranchIds,
         messages,
+        hasMoreBefore,
+        focusedBranchId,
       }),
     [
       entries,
@@ -292,6 +309,8 @@ export function TurnGraphD3({
       agentNameById,
       streamingBranchIds,
       messages,
+      hasMoreBefore,
+      focusedBranchId,
     ],
   );
 
@@ -344,21 +363,201 @@ export function TurnGraphD3({
     [entries, layout.nodes],
   );
 
-  // Scroll to focusedBranchId when routed from polyglot_branch_peek (#11)
+  const getScrollContainer = useCallback((): HTMLElement | null => {
+    const rowsEl = rowsRef.current;
+    if (!rowsEl) return null;
+    return rowsEl.closest<HTMLElement>(".context-body, .branch-drawer-body");
+  }, []);
+
+  const scrollRowInContainer = useCallback(
+    (
+      rowIndex: number,
+      mode: "center" | "end",
+      behavior: ScrollBehavior = "smooth",
+    ) => {
+      const rowsEl = rowsRef.current;
+      const container = getScrollContainer();
+      if (!rowsEl || !container) return;
+      const rowsRect = rowsEl.getBoundingClientRect();
+      const containerRect = container.getBoundingClientRect();
+      const rowTopInContainer =
+        container.scrollTop + (rowsRect.top - containerRect.top) + rowIndex * ROW_HEIGHT;
+      const targetTop =
+        mode === "end"
+          ? Math.max(0, rowTopInContainer + ROW_HEIGHT - container.clientHeight + 16)
+          : Math.max(
+              0,
+              rowTopInContainer - container.clientHeight / 2 + ROW_HEIGHT / 2,
+            );
+      const maxTop = Math.max(0, container.scrollHeight - container.clientHeight);
+      const clamped = Math.min(maxTop, Math.max(0, targetTop));
+      if (Math.abs(container.scrollTop - clamped) < 2) return;
+
+      programmaticScrollRef.current = true;
+      programmaticTargetTopRef.current = clamped;
+      if (programmaticTimerRef.current !== null && typeof window !== "undefined") {
+        window.clearTimeout(programmaticTimerRef.current);
+      }
+      if (typeof container.scrollTo === "function") {
+        container.scrollTo({ top: clamped, behavior });
+      } else {
+        container.scrollTop = clamped;
+      }
+      if (typeof window !== "undefined") {
+        programmaticTimerRef.current = window.setTimeout(() => {
+          programmaticScrollRef.current = false;
+          programmaticTargetTopRef.current = null;
+          programmaticTimerRef.current = null;
+        }, 420);
+      } else {
+        programmaticScrollRef.current = false;
+        programmaticTargetTopRef.current = null;
+      }
+    },
+    [getScrollContainer],
+  );
+
   useEffect(() => {
-    if (!focusedBranchId || !rowsRef.current) return;
-    const targetId = `branch:${focusedBranchId}`;
-    const escaped =
-      typeof CSS !== "undefined" && typeof CSS.escape === "function"
-        ? CSS.escape(targetId)
-        : targetId.replaceAll('"', '\\"');
-    const el = rowsRef.current.querySelector<HTMLElement>(
-      `[data-testid="tg-row-${escaped}"]`,
+    return () => {
+      if (programmaticTimerRef.current !== null && typeof window !== "undefined") {
+        window.clearTimeout(programmaticTimerRef.current);
+      }
+    };
+  }, []);
+
+  // Pause auto-follow when user manually scrolls the Graph container (wheel, touch, scrollbar, keyboard),
+  // while extending/clearing programmatic smooth-scroll protection cleanly via scroll settling & scrollend.
+  useEffect(() => {
+    const container = getScrollContainer();
+    if (!container) return;
+    const clearProgrammatic = () => {
+      programmaticScrollRef.current = false;
+      programmaticTargetTopRef.current = null;
+      if (programmaticTimerRef.current !== null && typeof window !== "undefined") {
+        window.clearTimeout(programmaticTimerRef.current);
+        programmaticTimerRef.current = null;
+      }
+    };
+    const pauseOnDirectUserInput = () => {
+      clearProgrammatic();
+      setFollowMainline(false);
+    };
+    const onScroll = () => {
+      if (programmaticScrollRef.current) {
+        const target = programmaticTargetTopRef.current;
+        if (target !== null && Math.abs(container.scrollTop - target) <= 2) {
+          clearProgrammatic();
+          return;
+        }
+        // Keep programmatic guard alive while long smooth-scroll animation frames arrive.
+        if (typeof window !== "undefined") {
+          if (programmaticTimerRef.current !== null) {
+            window.clearTimeout(programmaticTimerRef.current);
+          }
+          programmaticTimerRef.current = window.setTimeout(clearProgrammatic, 160);
+        }
+        return;
+      }
+      setFollowMainline(false);
+    };
+    container.addEventListener("wheel", pauseOnDirectUserInput, { passive: true });
+    container.addEventListener("touchmove", pauseOnDirectUserInput, { passive: true });
+    container.addEventListener("scroll", onScroll, { passive: true });
+    container.addEventListener("scrollend", clearProgrammatic, { passive: true });
+    return () => {
+      container.removeEventListener("wheel", pauseOnDirectUserInput);
+      container.removeEventListener("touchmove", pauseOnDirectUserInput);
+      container.removeEventListener("scroll", onScroll);
+      container.removeEventListener("scrollend", clearProgrammatic);
+    };
+  }, [getScrollContainer, layout.nodes.length]);
+
+  const readingAnchorNode = useMemo(() => {
+    if (!activeMainlineEntryId) return null;
+    return (
+      layout.nodes.find(
+        (n) =>
+          n.entryId === activeMainlineEntryId ||
+          (n.mergedEntryIds && n.mergedEntryIds.includes(activeMainlineEntryId)),
+      ) ?? null
     );
-    if (el && typeof el.scrollIntoView === "function") {
-      el.scrollIntoView({ behavior: "smooth", block: "center" });
+  }, [activeMainlineEntryId, layout.nodes]);
+
+  // Preserve Graph scroll position when older history is prepended above the previous anchor.
+  useEffect(() => {
+    const prev = prevFirstAnchorRef.current;
+    if (prev && !followMainline) {
+      const shifted = layout.nodes.find(
+        (n) =>
+          n.entryId === prev.id ||
+          (n.mergedEntryIds && n.mergedEntryIds.includes(prev.id)),
+      );
+      if (shifted) {
+        const deltaRows = shifted.row - prev.row;
+        if (deltaRows > 0) {
+          const container = getScrollContainer();
+          if (container) {
+            programmaticScrollRef.current = true;
+            container.scrollTop += deltaRows * ROW_HEIGHT;
+            programmaticScrollRef.current = false;
+          }
+        }
+      }
     }
-  }, [focusedBranchId, layout.nodes.length]);
+    const firstReal = layout.nodes.find(
+      (n) => n.lane === 0 && n.kind !== "earlier_anchor_group" && Boolean(n.entryId),
+    );
+    prevFirstAnchorRef.current =
+      firstReal && firstReal.entryId
+        ? { id: firstReal.entryId, row: firstReal.row }
+        : null;
+  }, [followMainline, getScrollContainer, layout.nodes]);
+
+  // Unified arbitration for explicit focusedBranchId navigation vs mainline auto-follow:
+  // guarantees at most one scroll command per render (explicit focus always wins over follow).
+  useEffect(() => {
+    if (!focusedBranchId) {
+      lastConsumedFocusIdRef.current = null;
+    } else if (rowsRef.current && lastConsumedFocusIdRef.current !== focusedBranchId) {
+      lastConsumedFocusIdRef.current = focusedBranchId;
+      setFollowMainline(false);
+      const targetNode = layout.nodes.find((n) => n.id === `branch:${focusedBranchId}`);
+      if (targetNode && getScrollContainer()) {
+        scrollRowInContainer(targetNode.row, "center", "smooth");
+        return;
+      }
+      const targetId = `branch:${focusedBranchId}`;
+      const escaped =
+        typeof CSS !== "undefined" && typeof CSS.escape === "function"
+          ? CSS.escape(targetId)
+          : targetId.replaceAll('"', '\\"');
+      const el = rowsRef.current.querySelector<HTMLElement>(
+        `[data-testid="tg-row-${escaped}"]`,
+      );
+      if (el && typeof el.scrollIntoView === "function") {
+        el.scrollIntoView({ behavior: "smooth", block: "center" });
+      }
+      return;
+    }
+
+    if (!followMainline || layout.nodes.length === 0) return;
+    const behavior: ScrollBehavior = initialPositionedRef.current ? "smooth" : "auto";
+    if (transcriptAtBottom) {
+      scrollRowInContainer(layout.nodes.length - 1, "end", behavior);
+      initialPositionedRef.current = true;
+    } else if (readingAnchorNode) {
+      scrollRowInContainer(readingAnchorNode.row, "center", behavior);
+      initialPositionedRef.current = true;
+    }
+  }, [
+    focusedBranchId,
+    followMainline,
+    getScrollContainer,
+    layout.nodes,
+    readingAnchorNode,
+    scrollRowInContainer,
+    transcriptAtBottom,
+  ]);
 
   const breakBeforeRow = useMemo(() => {
     const map = new Map<number, number>();
@@ -421,10 +620,19 @@ export function TurnGraphD3({
   }, [hoveredNodeId, layout.edges, layout.nodes]);
 
   const leftPad = expanded ? LEFT_PAD_EXPANDED : LEFT_PAD_COMPACT;
-  const laneSpacing = expanded ? LANE_SPACING_EXPANDED : LANE_SPACING_COMPACT;
-  const railWidth = Math.max(
-    34,
-    leftPad * 2 + Math.max(0, layout.laneCount - 1) * laneSpacing + 4,
+  const baseLaneSpacing = expanded ? LANE_SPACING_EXPANDED : LANE_SPACING_COMPACT;
+  const maxRailWidth = expanded ? 220 : 108;
+  const maxLaneSpan = Math.max(16, maxRailWidth - leftPad * 2 - 4);
+  const laneSpacing =
+    layout.laneCount > 1
+      ? Math.min(baseLaneSpacing, maxLaneSpan / (layout.laneCount - 1))
+      : baseLaneSpacing;
+  const railWidth = Math.min(
+    maxRailWidth,
+    Math.max(
+      34,
+      Math.ceil(leftPad * 2 + Math.max(0, layout.laneCount - 1) * laneSpacing + 4),
+    ),
   );
   const totalHeight = Math.max(ROW_HEIGHT, layout.nodes.length * ROW_HEIGHT);
 
@@ -693,6 +901,24 @@ export function TurnGraphD3({
         </div>
 
         <div className="tg-header-actions">
+          {!followMainline && (
+            <button
+              type="button"
+              data-testid="tg-follow-resume-btn"
+              className="tg-filter-btn active"
+              onClick={() => {
+                onClearFocusedBranch?.();
+                setFollowMainline(true);
+                if (transcriptAtBottom && layout.nodes.length > 0) {
+                  scrollRowInContainer(layout.nodes.length - 1, "end", "smooth");
+                } else if (readingAnchorNode) {
+                  scrollRowInContainer(readingAnchorNode.row, "center", "smooth");
+                }
+              }}
+            >
+              {messages.turnGraphFollowResume}
+            </button>
+          )}
           <button
             type="button"
             className={`tg-filter-btn ${showDetached ? "active" : ""}`}
@@ -945,6 +1171,9 @@ export function TurnGraphD3({
                 (localCheckedOutId && localCheckedOutId === node.branchId) ||
                   (focusedBranchId && focusedBranchId === node.branchId),
               );
+              const isReadingAnchor = Boolean(
+                readingAnchorNode && readingAnchorNode.id === node.id,
+              );
               const isDimmed = Boolean(
                 hoverHighlight && !hoverHighlight.nodeIds.has(node.id),
               );
@@ -979,7 +1208,9 @@ export function TurnGraphD3({
                   aria-selected={isCheckedOut || isSelected}
                   className={`tg-row ${
                     isCheckedOut ? "active-branch" : ""
-                  } ${node.detached ? "detached" : ""} ${isDimmed ? "dimmed" : ""} ${
+                  } ${isReadingAnchor ? "reading-anchor" : ""} ${
+                    node.detached ? "detached" : ""
+                  } ${isDimmed ? "dimmed" : ""} ${
                     skippedTurnsBefore > 0 ? "has-break-before" : ""
                   }`}
                   style={{ height: ROW_HEIGHT }}
@@ -1056,6 +1287,15 @@ export function TurnGraphD3({
                                 : node.status === "detached"
                                   ? messages.turnGraphStatusDetached
                                   : messages.turnGraphStatusActive}
+                          </span>
+                        )}
+                        {node.hasCrossPageContinuation && (
+                          <span
+                            className="tg-status-chip tg-cross-page-chip"
+                            data-testid="tg-cross-page-marker"
+                            title={messages.turnGraphLoadEarlierAnchor}
+                          >
+                            {messages.turnGraphCrossPageMarker}
                           </span>
                         )}
                         {node.landedBy === "agent" && (
@@ -1349,6 +1589,10 @@ export function TurnGraphD3({
                   onInspectBranch={onInspectBranch}
                   onOpenTurnGraph={onOpenTurnGraph}
                   focusedBranchId={focusedBranchId}
+                  onClearFocusedBranch={onClearFocusedBranch}
+                  hasMoreBefore={hasMoreBefore}
+                  activeMainlineEntryId={activeMainlineEntryId}
+                  transcriptAtBottom={transcriptAtBottom}
                   onLoadEarlier={onLoadEarlier}
                   onOpenFile={onOpenFile}
                   imageResolver={imageResolver}
