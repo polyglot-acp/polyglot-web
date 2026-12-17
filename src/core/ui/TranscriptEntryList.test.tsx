@@ -1009,4 +1009,91 @@ describe("TranscriptEntryList virtualizer layout & overlap regression", () => {
       "br_content_example02",
     );
   });
+
+  it("skips empty active side branches in Land All and disables Adopt on branches without assistant text", () => {
+    const onLandBranches = vi.fn();
+    const onLandBranch = vi.fn();
+    const onInspectBranch = vi.fn();
+
+    render(
+      <TranscriptEntryList
+        entries={[
+          {
+            id: "u-empty-land",
+            type: "user_prompt",
+            text: "Recap last night",
+            timestamp: "2026-04-17T13:50:00Z",
+          },
+          {
+            id: "m-astra",
+            type: "assistant_message",
+            branchId: "br-astra",
+            text: "Astra reply",
+            timestamp: "2026-04-17T13:50:05Z",
+          },
+          {
+            id: "m-ds",
+            type: "assistant_message",
+            branchId: "br-ds",
+            text: "DeepSeek reply",
+            timestamp: "2026-04-17T13:50:06Z",
+          },
+          {
+            id: "th-neon",
+            type: "thought",
+            branchId: "br-empty-neon",
+            text: "Thinking before cancelled tool",
+            completedAt: "2026-04-17T13:50:08Z",
+            timestamp: "2026-04-17T13:50:07Z",
+          },
+        ]}
+        sideBranches={[
+          {
+            branchId: "br-astra",
+            anchorEntryId: "u-empty-land",
+            agentProfileId: "codex",
+            title: "6.3 Astra",
+            status: "active",
+            mainlineEpoch: 0,
+            createdAt: "2026-04-17T13:50:00Z",
+            updatedAt: "2026-04-17T13:50:05Z",
+          },
+          {
+            branchId: "br-ds",
+            anchorEntryId: "u-empty-land",
+            agentProfileId: "custom-deepseek",
+            title: "DeepSeek-V4-Pro",
+            status: "active",
+            mainlineEpoch: 0,
+            createdAt: "2026-04-17T13:50:00Z",
+            updatedAt: "2026-04-17T13:50:06Z",
+          },
+          {
+            branchId: "br-empty-neon",
+            anchorEntryId: "u-empty-land",
+            agentProfileId: "agy",
+            title: "Gemini 4 Neon",
+            status: "active",
+            mainlineEpoch: 0,
+            createdAt: "2026-04-17T13:50:00Z",
+            updatedAt: "2026-04-17T13:50:07Z",
+          },
+        ]}
+        messages={MESSAGES.en}
+        onInspectBranch={onInspectBranch}
+        onLandBranch={onLandBranch}
+        onLandBranches={onLandBranches}
+      />,
+    );
+
+    // Land all submits ONLY the 2 branches with non-empty assistant replies
+    fireEvent.click(screen.getByTestId("strip-land-all"));
+    expect(onLandBranches).toHaveBeenCalledWith(["br-astra", "br-ds"], {
+      switchAdopted: false,
+    });
+
+    // Empty branch tab has no checkbox
+    const emptyTab = screen.getByTestId("branch-tab-br-empty-neon");
+    expect(emptyTab.querySelector('[role="checkbox"]')).toBeNull();
+  });
 });

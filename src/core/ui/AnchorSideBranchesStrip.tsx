@@ -25,6 +25,7 @@ import type {
 } from "../api/types";
 import type { Messages } from "../i18n/messages";
 import {
+  branchHasAssistantReply,
   isBranchMultiTurnOrLong,
   resolveAgentDisplayName,
   resolveBranchDisplayLabel,
@@ -139,6 +140,10 @@ function InlineBranchCard({
     () => isBranchMultiTurnOrLong(entries, branch.branchId),
     [branch.branchId, entries],
   );
+  const hasReply = useMemo(
+    () => branchHasAssistantReply(entries, branch.branchId),
+    [branch.branchId, entries],
+  );
 
   const label = resolveBranchDisplayLabel(branch, agentNameById, messages);
   const agentName = resolveAgentDisplayName(branch.agentProfileId, agentNameById);
@@ -163,16 +168,18 @@ function InlineBranchCard({
     >
       <div className="branch-card-header">
         <div className="branch-card-ident">
-          <button
-            type="button"
-            className={`tg-check ${selected ? "checked" : ""}`}
-            role="checkbox"
-            aria-checked={selected}
-            aria-label={messages.turnGraphSelectBranchAria(label)}
-            onClick={onToggleSelect}
-          >
-            {selected && <Check size={10} strokeWidth={3} />}
-          </button>
+          {hasReply && (branch.status === "active" || branch.hasUnlandedUpdates) && (
+            <button
+              type="button"
+              className={`tg-check ${selected ? "checked" : ""}`}
+              role="checkbox"
+              aria-checked={selected}
+              aria-label={messages.turnGraphSelectBranchAria(label)}
+              onClick={onToggleSelect}
+            >
+              {selected && <Check size={10} strokeWidth={3} />}
+            </button>
+          )}
           <ProviderGlyph agentId={branch.agentProfileId} size={14} branded />
           <span className="branch-card-title" title={`${label} (${agentName})`}>
             {label}
@@ -283,7 +290,7 @@ function InlineBranchCard({
             <button
               type="button"
               className="tg-action-btn primary"
-              disabled={isLanding}
+              disabled={isLanding || !hasReply}
               onClick={() => onLand({ switchAdopted: false })}
             >
               {isLanding ? (
@@ -489,19 +496,34 @@ export function AnchorSideBranchesStrip({
     [visibleBranches],
   );
 
-  // Prune stale selections if branches change
+  const landableBranches = useMemo(
+    () =>
+      visibleBranches.filter(
+        (b) =>
+          (b.status === "active" ||
+            (b.status === "landed" && b.hasUnlandedUpdates)) &&
+          branchHasAssistantReply(entries, b.branchId),
+      ),
+    [entries, visibleBranches],
+  );
+
+  const landableIdSet = useMemo(
+    () => new Set(landableBranches.map((b) => b.branchId)),
+    [landableBranches],
+  );
+
+  // Prune stale or non-landable selections if branches/entries change
   useEffect(() => {
-    const valid = new Set(visibleBranches.map((b) => b.branchId));
     setSelectedIds((prev) => {
       let changed = false;
       const next = new Set<string>();
       for (const id of prev) {
-        if (valid.has(id)) next.add(id);
+        if (landableIdSet.has(id)) next.add(id);
         else changed = true;
       }
       return changed ? next : prev;
     });
-  }, [visibleBranches]);
+  }, [landableIdSet]);
 
   const adoptedCount = useMemo(
     () => visibleBranches.filter((b) => b.status === "landed").length,
@@ -569,7 +591,7 @@ export function AnchorSideBranchesStrip({
   }, []);
 
   const handleLandSelected = useCallback(() => {
-    const ordered = visibleBranches
+    const ordered = landableBranches
       .filter((b) => selectedIds.has(b.branchId))
       .map((b) => b.branchId);
     if (ordered.length === 0) return;
@@ -581,10 +603,10 @@ export function AnchorSideBranchesStrip({
       }
     }
     setSelectedIds(new Set());
-  }, [onLandBranch, onLandBranches, selectedIds, visibleBranches]);
+  }, [landableBranches, onLandBranch, onLandBranches, selectedIds]);
 
   const handleLandAllActive = useCallback(() => {
-    const ordered = activeBranches.map((b) => b.branchId);
+    const ordered = landableBranches.map((b) => b.branchId);
     if (ordered.length === 0) return;
     if (onLandBranches) {
       onLandBranches(ordered, { switchAdopted: false });
@@ -594,7 +616,7 @@ export function AnchorSideBranchesStrip({
       }
     }
     setSelectedIds(new Set());
-  }, [activeBranches, onLandBranch, onLandBranches]);
+  }, [landableBranches, onLandBranch, onLandBranches]);
 
   // #4: Auto-hide strip completely when ALL visible branches at this anchor are landed (0 active)
   if (visibleBranches.length === 0 || activeBranches.length === 0) {
@@ -640,7 +662,7 @@ export function AnchorSideBranchesStrip({
             </>
           )}
           {selectedIds.size === 0 &&
-            activeBranches.length >= 2 &&
+            landableBranches.length >= 2 &&
             (onLandBranches || onLandBranch) && (
               <button
                 type="button"
@@ -705,19 +727,21 @@ export function AnchorSideBranchesStrip({
               }`}
               data-testid={`branch-tab-${branch.branchId}`}
             >
-              <button
-                type="button"
-                className={`tg-check ${isSelected ? "checked" : ""}`}
-                role="checkbox"
-                aria-checked={isSelected}
-                aria-label={messages.turnGraphSelectBranchAria(tabLabel)}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  toggleSelect(branch.branchId);
-                }}
-              >
-                {isSelected && <Check size={9.5} strokeWidth={3} />}
-              </button>
+              {landableIdSet.has(branch.branchId) && (
+                <button
+                  type="button"
+                  className={`tg-check ${isSelected ? "checked" : ""}`}
+                  role="checkbox"
+                  aria-checked={isSelected}
+                  aria-label={messages.turnGraphSelectBranchAria(tabLabel)}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    toggleSelect(branch.branchId);
+                  }}
+                >
+                  {isSelected && <Check size={9.5} strokeWidth={3} />}
+                </button>
+              )}
               <button
                 type="button"
                 role="tab"
