@@ -131,6 +131,23 @@ export function isBranchMultiTurnOrLong(
   return assistantTurns > 1 || latestLen > inlineMaxChars;
 }
 
+/**
+ * Returns true when the given side branch has at least one non-detached,
+ * non-empty assistant reply eligible to be landed onto mainline.
+ */
+export function branchHasAssistantReply(
+  entries: readonly TranscriptEntry[],
+  branchId: string,
+): boolean {
+  for (const e of entries) {
+    if (e.branchId !== branchId || e.detached) continue;
+    if (e.type === "assistant_message" && e.text.trim().length > 0) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export interface BranchMcpToolMeta {
   kind: "fanout" | "peek" | "return";
   summary: string;

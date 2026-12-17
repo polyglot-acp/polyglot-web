@@ -30,6 +30,7 @@ import type {
 import { MESSAGES, type Messages } from "../i18n/messages";
 import { AerospaceSelect, type AerospaceSelectOption } from "./AerospaceSelect";
 import {
+  branchHasAssistantReply,
   buildAgentNameMap,
   isImeComposing,
 } from "./branchHelpers";
@@ -336,10 +337,11 @@ export function TurnGraphD3({
           (n) =>
             n.kind === "side_branch" &&
             n.status === "active" &&
-            Boolean(n.branchId),
+            Boolean(n.branchId) &&
+            branchHasAssistantReply(entries, n.branchId!),
         )
         .map((n) => n.branchId!),
-    [layout.nodes],
+    [entries, layout.nodes],
   );
 
   // Scroll to focusedBranchId when routed from polyglot_branch_peek (#11)
