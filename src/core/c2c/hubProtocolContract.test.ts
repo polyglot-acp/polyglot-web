@@ -235,4 +235,80 @@ describe("Hub Protocol v1 golden contract fixtures", () => {
     expect(cases.session_search_branch_scope?.payload.scope).toBe("branch");
     expect(cases.session_search_branch_scope?.payload.branchId).toBe("br-agy-1");
   });
+
+  it("validates all 8 ADR 0007 v2 golden cases (total 43) and projects session_delta_v2_convergence_and_reset", () => {
+    expect(Object.keys(cases)).toHaveLength(43);
+
+    expect(cases.session_mainline_reset_include_anchor?.type).toBe("session.mainline.reset");
+    expect(cases.session_mainline_reset_include_anchor?.payload.includeAnchor).toBe(true);
+    expect(cases.session_mainline_reset_include_anchor?.payload.anchorEntryId).toBe("entry-u2");
+
+    expect(cases.session_mainline_reset_result_v2?.type).toBe("session.mainline.reset.result");
+    expect(cases.session_mainline_reset_result_v2?.correlationId).toBe("golden-reset-v2-1");
+    expect(cases.session_mainline_reset_result_v2?.payload.unlandedBranchIds).toEqual(["br-u1-1"]);
+    expect(cases.session_mainline_reset_result_v2?.payload.noOp).toBe(false);
+
+    expect(cases.session_mainline_reset_result_noop?.type).toBe("session.mainline.reset.result");
+    expect(cases.session_mainline_reset_result_noop?.payload.noOp).toBe(true);
+    expect(cases.session_mainline_reset_result_noop?.payload.detachedEntryIds).toEqual([]);
+
+    expect(cases.session_branch_land_v2?.type).toBe("session.branch.land");
+    expect(cases.session_branch_land_v2?.payload.mergeGroupId).toBe("mg-golden-0001");
+    expect(cases.session_branch_land_v2?.payload.skipSummarization).toBe(true);
+
+    expect(cases.session_branch_land_result_v2?.type).toBe("session.branch.land.result");
+    expect(cases.session_branch_land_result_v2?.payload.mergeGroupId).toBe("mg-golden-0001");
+    expect(cases.session_branch_land_result_v2?.payload.summarized).toBe(true);
+
+    expect(cases.session_branch_land_batch_v2?.type).toBe("session.branch.land_batch");
+    expect(cases.session_branch_land_batch_v2?.payload.mergeGroupId).toBe("mg-golden-0002");
+    expect(cases.session_branch_land_batch_v2?.payload.skipSummarization).toBe(false);
+
+    expect(cases.session_branch_land_batch_result_v2?.type).toBe(
+      "session.branch.land_batch.result",
+    );
+    expect(cases.session_branch_land_batch_result_v2?.payload.mergeGroupId).toBe(
+      "mg-golden-0002",
+    );
+    const batchItems = cases.session_branch_land_batch_result_v2?.payload.items as Array<{
+      branchId: string;
+      summarized?: boolean;
+    }>;
+    expect(batchItems).toHaveLength(2);
+    expect(batchItems[0]?.summarized).toBe(true);
+    expect(batchItems[1]?.summarized).toBe(false);
+
+    // Apply golden v2 convergence + reset delta through remoteSessionState
+    const seed = applySessionSnapshot(undefined, "node-desktop-1", {
+      header: { id: "sess-golden-1", nodeId: "node-desktop-1", status: "idle", mainlineEpoch: 2 },
+      seq: 21,
+      entries: [
+        { type: "user_prompt", id: "entry-u1", text: "Turn 1" },
+        { type: "user_prompt", id: "entry-u2", text: "Turn 2" },
+        {
+          type: "assistant_message",
+          id: "land_1",
+          text: "Initial summary",
+          summaryOfBranchId: "br-agy-1",
+        },
+      ],
+    });
+
+    const v2Delta = cases.session_delta_v2_convergence_and_reset
+      .payload as unknown as SessionDeltaPayload;
+    const projected = applySessionDelta(seed, v2Delta);
+
+    expect(projected.seq).toBe(22);
+    expect(projected.mainlineEpoch).toBe(3);
+    const detachedLand = projected.entries.find((e) => e.id === "land_1");
+    expect(detachedLand?.detached).toBe(true);
+    if (detachedLand?.type === "assistant_message") {
+      expect(detachedLand.mergeGroupId).toBe("mg-golden-0002");
+      expect(detachedLand.modelLabel).toBe("Gemini 4 Neon");
+    }
+    const revertedBranch = projected.sideBranches?.find((b) => b.branchId === "br-agy-1");
+    expect(revertedBranch?.status).toBe("active");
+    expect(revertedBranch?.summaryEntryId).toBeFalsy();
+    expect(revertedBranch?.mergeGroupId).toBeFalsy();
+  });
 });
