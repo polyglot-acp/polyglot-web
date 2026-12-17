@@ -946,4 +946,67 @@ describe("TranscriptEntryList virtualizer layout & overlap regression", () => {
     fireEvent.click(screen.getByTestId("branch-mcp-jump-tc-peek-nested"));
     expect(onOpenTurnGraph).toHaveBeenCalledWith("sess-other-repo", "br-peer-target");
   });
+
+  it("unwraps PascalCase agy acp Arguments and MCP content[].text JSON blocks on polyglot_branch_peek (#11)", () => {
+    const onOpenTurnGraph = vi.fn();
+    render(
+      <TranscriptEntryList
+        sessionId="sess-live-1"
+        entries={[
+          makeToolCall("tc-peek-pascal", {
+            title: "polyglot_branch_peek",
+            rawInput: {
+              Arguments: {
+                includeSiblingSummaries: true,
+                readBranchId: "br_deepseek_example01",
+                sessionId: "sess-live-1",
+              },
+              ServerName: "polyglot_app",
+              ToolName: "polyglot_branch_peek",
+            },
+            rawOutput: {
+              ok: true,
+              sessionId: "sess-live-1",
+              mainlineEpoch: 1,
+            },
+          }),
+          makeToolCall("tc-peek-content-json", {
+            title: "polyglot_branch_peek",
+            rawInput: {
+              args: {
+                data: {
+                  sessionId: "sess-content-2",
+                },
+              },
+            },
+            rawOutput: {
+              content: [
+                {
+                  type: "text",
+                  text: JSON.stringify({ readBranchId: "br_content_example02" }),
+                },
+              ],
+            },
+          }),
+        ]}
+        messages={MESSAGES.en}
+        onOpenTurnGraph={onOpenTurnGraph}
+      />,
+    );
+
+    expect(
+      screen.getByText(/Peeked · sess-live-1 · br_deepseek_example01/),
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId("branch-mcp-jump-tc-peek-pascal"));
+    expect(onOpenTurnGraph).toHaveBeenCalledWith("sess-live-1", "br_deepseek_example01");
+
+    expect(
+      screen.getByText(/Peeked · sess-content-2 · br_content_example02/),
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId("branch-mcp-jump-tc-peek-content-json"));
+    expect(onOpenTurnGraph).toHaveBeenCalledWith(
+      "sess-content-2",
+      "br_content_example02",
+    );
+  });
 });
