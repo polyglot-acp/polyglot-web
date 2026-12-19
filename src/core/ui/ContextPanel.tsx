@@ -42,6 +42,8 @@ export interface ContextPanelProps {
   onStartResize?: (e: React.PointerEvent<HTMLDivElement>) => void;
   onResetWidth?: () => void;
   onSwitchTrack: (target: ExecutionTrack, nodeId?: string) => void;
+  linkedCloudSession?: CloudSessionRecord | null;
+  onStopCloudWorker?: (sessionId: string) => void;
   onForkBranch?: (anchorEntryId: string) => void;
   onLandBranch?: (branchId: string, options?: { switchAdopted?: boolean }) => void;
   onLandBranches?: (
@@ -91,6 +93,8 @@ export function ContextPanel({
   onStartResize,
   onResetWidth,
   onSwitchTrack,
+  linkedCloudSession = null,
+  onStopCloudWorker,
   onForkBranch,
   onLandBranch,
   onLandBranches,
@@ -220,17 +224,38 @@ export function ContextPanel({
             (remoteSession ? (
               <>
                 <div className="tonal-card">
-                  <div className="tonal-card-title">Remote C2C Session</div>
+                  <div className="tonal-card-title">
+                    {linkedCloudSession?.track === "worker"
+                      ? "Cloud Sandbox Worker"
+                      : "Remote C2C Session"}
+                  </div>
                   <div className="kv-row">
                     <span className="kv-key">Node</span>
                     <span className="kv-val">{remoteNode?.name || remoteSession.nodeId}</span>
                   </div>
+                  {linkedCloudSession?.workerId && (
+                    <div className="kv-row">
+                      <span className="kv-key">Worker</span>
+                      <span className="kv-val mono">{linkedCloudSession.workerId}</span>
+                    </div>
+                  )}
                   <div className="kv-row">
                     <span className="kv-key">Status</span>
                     <span className="pill accent mono">
                       {remoteSession.header.status ?? "idle"}
                     </span>
                   </div>
+                  {linkedCloudSession?.track === "worker" && onStopCloudWorker && (
+                    <button
+                      type="button"
+                      className="btn-secondary"
+                      disabled={switching}
+                      onClick={() => onStopCloudWorker(linkedCloudSession.id)}
+                    >
+                      <Zap size={13} />
+                      <span>{messages.downgradeToDirect}</span>
+                    </button>
+                  )}
                   <div className="kv-row">
                     <span className="kv-key">Sync Seq</span>
                     <span className="kv-val">#{remoteSession.seq}</span>

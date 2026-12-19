@@ -25,6 +25,10 @@ export interface UseCloudChatOptions {
   modePreference: ModePreference;
   enableGoogleSearch: boolean;
   onError: (message: string | null) => void;
+  onSessionAttachedToNode?: (
+    session: CloudSessionRecord,
+    initialPrompt?: string,
+  ) => void | Promise<void>;
 }
 
 export function useCloudChat({
@@ -38,6 +42,7 @@ export function useCloudChat({
   modePreference,
   enableGoogleSearch,
   onError,
+  onSessionAttachedToNode,
 }: UseCloudChatOptions) {
   const [sessions, setSessions] = useState<CloudSessionRecord[]>([]);
   const [totalSessions, setTotalSessions] = useState(0);
@@ -351,6 +356,10 @@ export function useCloudChat({
         }
 
         if (targetSession.track !== "direct") {
+          if (targetSession.nodeId && onSessionAttachedToNode) {
+            await onSessionAttachedToNode(targetSession, prompt);
+            return;
+          }
           onError(
             `Session is on ${targetSession.track} track. Switch back to direct track or continue on the attached node.`,
           );
@@ -440,6 +449,7 @@ export function useCloudChat({
       model,
       nodes,
       onError,
+      onSessionAttachedToNode,
       profiles,
       providerId,
       runDemoTurn,
@@ -493,36 +503,41 @@ export function useCloudChat({
   );
 
   const switchTrack = useCallback(
-    async (targetTrack: ExecutionTrack, nodeId?: string) => {
-      if (!activeSession || !connection) return;
+    async (
+      targetTrack: ExecutionTrack,
+      nodeId?: string,
+      sessionIdOverride?: string,
+    ): Promise<CloudSessionRecord | null> => {
+      const targetSession = sessionIdOverride
+        ? sessionsRef.current.find((s) => s.id === sessionIdOverride) ?? null
+        : activeSession;
+      if (!targetSession || !connection) return null;
       onError(null);
       setSwitchingTrack(true);
-      const prevTrack = activeSession.track;
+      const prevTrack = targetSession.track;
 
       try {
+        let updated: CloudSessionRecord;
         if (connection.demoMode || !client) {
+          updated = {
+            ...targetSession,
+            track: targetTrack,
+            upgradedFrom: prevTrack,
+            workerId: targetTrack === "worker" ? "wrk_demo_isolated" : undefined,
+            nodeId:
+              targetTrack === "c2c"
+                ? nodeId ?? nodes[0]?.nodeId
+                : targetTrack === "worker"
+                  ? "worker-demo-1"
+                  : undefined,
+            hydrated: targetTrack !== "direct",
+            updatedAt: new Date().toISOString(),
+          };
           setSessions((prev) =>
-            prev.map((s) =>
-              s.id === activeSession.id
-                ? {
-                    ...s,
-                    track: targetTrack,
-                    upgradedFrom: prevTrack,
-                    workerId: targetTrack === "worker" ? "wrk_demo_isolated" : undefined,
-                    nodeId:
-                      targetTrack === "c2c"
-                        ? nodeId ?? nodes[0]?.nodeId
-                        : targetTrack === "worker"
-                          ? "worker-demo-1"
-                          : undefined,
-                    hydrated: targetTrack !== "direct",
-                    updatedAt: new Date().toISOString(),
-                  }
-                : s,
-            ),
+            prev.map((s) => (s.id === targetSession.id ? updated : s)),
           );
         } else {
-          const updated = await client.switchCloudSessionTrack(activeSession.id, {
+          updated = await client.switchCloudSessionTrack(targetSession.id, {
             targetTrack,
             targetNodeId: nodeId,
             requirements: targetTrack === "worker" ? { needShell: true } : undefined,
@@ -531,7 +546,7 @@ export function useCloudChat({
         }
 
         setTelemetryBySession((prev) => {
-          const cur = prev[activeSession.id] ?? {
+          const cur = prev[targetSession.id] ?? {
             totalInputTokens: 0,
             totalOutputTokens: 0,
             groundingSources: [],
@@ -539,7 +554,7 @@ export function useCloudChat({
           };
           return {
             ...prev,
-            [activeSession.id]: {
+            [targetSession.id]: {
               ...cur,
               trackEvents: [
                 ...cur.trackEvents,
@@ -548,13 +563,24 @@ export function useCloudChat({
             },
           };
         });
+
+        if (
+          !connection.demoMode &&
+          (updated.track === "worker" || updated.track === "c2c") &&
+          updated.nodeId &&
+          onSessionAttachedToNode
+        ) {
+          await onSessionAttachedToNode(updated);
+        }
+        return updated;
       } catch (err) {
         onError(err instanceof Error ? err.message : "Failed to switch execution track");
+        return null;
       } finally {
         setSwitchingTrack(false);
       }
     },
-    [activeSession, client, connection, nodes, onError],
+    [activeSession, client, connection, nodes, onError, onSessionAttachedToNode],
   );
 
   return {
