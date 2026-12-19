@@ -360,6 +360,17 @@ export function App() {
   }, [connection]);
 
   // ── Extension: ext/chat (Cloud Sessions + Direct SSE + Rename/Delete) ───────
+  const onSessionAttachedToNodeRef = useRef<
+    ((session: CloudSessionRecord, initialPrompt?: string) => void | Promise<void>) | null
+  >(null);
+
+  const handleSessionAttachedToNode = useCallback(
+    async (session: CloudSessionRecord, initialPrompt?: string) => {
+      await onSessionAttachedToNodeRef.current?.(session, initialPrompt);
+    },
+    [],
+  );
+
   const cloudChat = useCloudChat({
     client,
     connection,
@@ -371,6 +382,7 @@ export function App() {
     modePreference,
     enableGoogleSearch,
     onError: reportError,
+    onSessionAttachedToNode: handleSessionAttachedToNode,
   });
 
   // ── Core: src/core/c2c (Realtime WebSocket + Desktop Remote Control) ────────
@@ -389,6 +401,29 @@ export function App() {
     onError: reportError,
     onRemoteSelected: handleRemoteSelected,
   });
+
+  onSessionAttachedToNodeRef.current = async (
+    session: CloudSessionRecord,
+    initialPrompt?: string,
+  ) => {
+    if (!session.nodeId) return;
+    c2c.selectRemoteSession(session.nodeId, session.id);
+    if (initialPrompt && initialPrompt.trim()) {
+      await c2c.sendRemotePrompt(initialPrompt, {
+        targetRef: { nodeId: session.nodeId, sessionId: session.id },
+      });
+    }
+  };
+
+  const linkedCloudWorkerSession = useMemo(() => {
+    const remote = c2c.activeRemoteSession;
+    if (!remote) return null;
+    return (
+      cloudChat.sessions.find(
+        (s) => s.id === remote.sessionId && s.track === "worker",
+      ) ?? null
+    );
+  }, [c2c.activeRemoteSession, cloudChat.sessions]);
 
   const activeSession = c2c.activeRemoteRef ? null : cloudChat.activeSession;
   const activeTelemetry = activeSession ? cloudChat.activeTelemetry : null;
@@ -1362,10 +1397,22 @@ export function App() {
             }
           }}
           onSelectSession={(id) => {
+            const found = cloudChat.sessions.find((s) => s.id === id);
+            if (
+              found &&
+              found.track === "worker" &&
+              found.nodeId &&
+              nodes.some((n) => n.nodeId === found.nodeId && n.online)
+            ) {
+              c2c.selectRemoteSession(found.nodeId, found.id);
+              if (typeof window !== "undefined" && window.innerWidth < 900) {
+                setSidebarOpen(false);
+              }
+              return;
+            }
             detachRemote();
             setActivePage("workbench");
             void cloudChat.selectCloudSession(id);
-            const found = cloudChat.sessions.find((s) => s.id === id);
             if (found) {
               setProviderId(found.providerId);
               if (found.model) setModel(found.model);
@@ -1850,6 +1897,16 @@ export function App() {
             onStartResize={handleStartContextResize}
             onResetWidth={handleResetContextWidth}
             onSwitchTrack={(target, nodeId) => void cloudChat.switchTrack(target, nodeId)}
+            linkedCloudSession={linkedCloudWorkerSession}
+            onStopCloudWorker={(sessionId) => {
+              void (async () => {
+                const updated = await cloudChat.switchTrack("direct", undefined, sessionId);
+                if (updated) {
+                  c2c.detachRemote();
+                  void cloudChat.selectCloudSession(updated.id);
+                }
+              })();
+            }}
             onForkBranch={handleOpenForkContext}
             onLandBranch={(branchId, opts) => void c2c.landBranch(branchId, opts)}
             onLandBranches={(branchIds, opts) =>

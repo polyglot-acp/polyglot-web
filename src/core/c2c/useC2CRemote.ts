@@ -1197,6 +1197,7 @@ export function useC2CRemote({
     async (
       prompt: string,
       opts?: {
+        targetRef?: RemoteSessionRef;
         attachments?: ComposerAttachment[];
         workflowModeName?: string;
         dispatchMode?: PromptDispatchMode;
@@ -1205,11 +1206,12 @@ export function useC2CRemote({
         forceInterrupt?: boolean;
       },
     ): Promise<boolean> => {
-      if (!connection || !activeRemoteRef) return false;
+      const target = opts?.targetRef ?? activeRemoteRef;
+      if (!connection || !target) return false;
       const isAwaitingBoundary =
-        activeRemoteSession?.steerPhase === "awaiting_tool_boundary";
+        !opts?.targetRef && activeRemoteSession?.steerPhase === "awaiting_tool_boundary";
       const effectiveDispatchMode: PromptDispatchMode =
-        opts?.dispatchMode ?? (isRemoteBusy ? "enqueue" : "normal");
+        opts?.dispatchMode ?? (!opts?.targetRef && isRemoteBusy ? "enqueue" : "normal");
       const effectiveForceInterrupt = Boolean(
         opts?.forceInterrupt ||
           (effectiveDispatchMode === "steer" && isAwaitingBoundary),
@@ -1223,8 +1225,8 @@ export function useC2CRemote({
       onErrorRef.current(null);
 
       if (connection.demoMode) {
-        const key = remoteSessionKey(activeRemoteRef.nodeId, activeRemoteRef.sessionId);
-        if (isRemoteBusy && effectiveDispatchMode === "enqueue") {
+        const key = remoteSessionKey(target.nodeId, target.sessionId);
+        if (!opts?.targetRef && isRemoteBusy && effectiveDispatchMode === "enqueue") {
           const newItem: QueuedPromptItem = {
             id: `demo_q_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
             text: prompt,
@@ -1235,13 +1237,13 @@ export function useC2CRemote({
           setRemoteSessionsByKey((prev) => {
             const cur =
               prev[key] ??
-              buildDemoRemoteSessionState(activeRemoteRef.nodeId, activeRemoteRef.sessionId);
+              buildDemoRemoteSessionState(target.nodeId, target.sessionId);
             const nextQueue = [...cur.queuedPrompts, newItem];
             return {
               ...prev,
               [key]: applySessionDelta(cur, {
-                nodeId: activeRemoteRef.nodeId,
-                sessionId: activeRemoteRef.sessionId,
+                nodeId: target.nodeId,
+                sessionId: target.sessionId,
                 seq: cur.seq + 1,
                 ops: [
                   {
@@ -1256,14 +1258,14 @@ export function useC2CRemote({
           });
           return true;
         }
-        if (isRemoteBusy && effectiveDispatchMode === "steer") {
+        if (!opts?.targetRef && isRemoteBusy && effectiveDispatchMode === "steer") {
           demoRemoteAbortRef.current?.abort();
           demoRemoteAbortRef.current = null;
           if (!prompt.trim() && effectiveForceInterrupt) {
             return true;
           }
         }
-        await runDemoRemoteTurn(activeRemoteRef.nodeId, activeRemoteRef.sessionId, prompt, opts);
+        await runDemoRemoteTurn(target.nodeId, target.sessionId, prompt, opts);
         return true;
       }
 
@@ -1273,14 +1275,14 @@ export function useC2CRemote({
           throw new Error("Hub WebSocket is not connected.");
         }
         recordPendingSentImages(
-          activeRemoteRef.nodeId,
-          activeRemoteRef.sessionId,
+          target.nodeId,
+          target.sessionId,
           opts?.attachments,
         );
         const wireAttachments = opts?.attachments?.map(stripClientAttachmentFields);
         socket.sendPrompt({
-          nodeId: activeRemoteRef.nodeId,
-          sessionId: activeRemoteRef.sessionId,
+          nodeId: target.nodeId,
+          sessionId: target.sessionId,
           prompt,
           attachments: wireAttachments,
           workflowModeName: opts?.workflowModeName,
