@@ -63,6 +63,8 @@ export interface TranscriptEntryListProps {
    * actively running or block auto-folding.
    */
   sessionSettled?: boolean;
+  /** Whether agent thought cards (`thought` entries) are rendered across mainline, traces, and branches. */
+  showThoughts?: boolean;
   fallbackAgentId?: string;
   fallbackModel?: string;
   trackLabel?: string;
@@ -103,6 +105,7 @@ interface RenderBlockOptions {
   sessionId?: string;
   workspacePath?: string;
   sessionSettled?: boolean;
+  showThoughts: boolean;
   fallbackAgentId?: string;
   fallbackModel?: string;
   trackLabel: string;
@@ -310,10 +313,13 @@ function UserPromptAttachmentChip({
   );
 }
 
-function collectLandedTraceItems(entry: AssistantMessageEntry): TraceItem[] {
+function collectLandedTraceItems(
+  entry: AssistantMessageEntry,
+  showThoughts: boolean,
+): TraceItem[] {
   if (!entry.landedTrace || entry.landedTrace.length === 0) return [];
   const items: TraceItem[] = [];
-  for (const block of groupTranscriptBlocks(entry.landedTrace)) {
+  for (const block of groupTranscriptBlocks(entry.landedTrace, { showThoughts })) {
     if (block.kind === "trace") {
       items.push(...block.items);
     }
@@ -437,7 +443,7 @@ function MainlineMergeGroupCard({
           const paneTitle = sourceBranch
             ? resolveBranchDisplayLabel(sourceBranch, agentNameById, messages)
             : agentNameById.get(agentDisplay) || agentDisplay;
-          const landedTraceItems = collectLandedTraceItems(entry);
+          const landedTraceItems = collectLandedTraceItems(entry, opts.showThoughts);
           const hasBodyText = entry.text.trim().length > 0;
 
           return (
@@ -576,6 +582,7 @@ function renderTranscriptBlock(block: TranscriptBlock, opts: RenderBlockOptions)
     sessionId,
     workspacePath,
     sessionSettled,
+    showThoughts,
     fallbackAgentId,
     fallbackModel,
     trackLabel,
@@ -647,6 +654,7 @@ function renderTranscriptBlock(block: TranscriptBlock, opts: RenderBlockOptions)
               entries={allEntries}
               sessionId={sessionId}
               workspacePath={workspacePath}
+              showThoughts={showThoughts}
               agentNameById={agentNameById}
               streamingBranchIds={streamingBranchIds}
               landingBranchIds={landingBranchIds}
@@ -683,6 +691,7 @@ function renderTranscriptBlock(block: TranscriptBlock, opts: RenderBlockOptions)
         entries={allEntries}
         sessionId={sessionId}
         workspacePath={workspacePath}
+        showThoughts={showThoughts}
         agentNameById={agentNameById}
         streamingBranchIds={streamingBranchIds}
         landingBranchIds={landingBranchIds}
@@ -815,7 +824,7 @@ function renderTranscriptBlock(block: TranscriptBlock, opts: RenderBlockOptions)
       const provenanceTurns = entry.summaryOfBranchId
         ? branchTurnCountById.get(entry.summaryOfBranchId) ?? 0
         : 0;
-      const landedTraceItems = collectLandedTraceItems(entry);
+      const landedTraceItems = collectLandedTraceItems(entry, showThoughts);
       const hasBodyText = Boolean(entry.text?.trim());
 
       return (
@@ -1065,6 +1074,7 @@ const MemoTranscriptBlock = memo(
     prev.opts.sessionId === next.opts.sessionId &&
     prev.opts.workspacePath === next.opts.workspacePath &&
     prev.opts.sessionSettled === next.opts.sessionSettled &&
+    prev.opts.showThoughts === next.opts.showThoughts &&
     prev.opts.fallbackAgentId === next.opts.fallbackAgentId &&
     prev.opts.fallbackModel === next.opts.fallbackModel &&
     prev.opts.trackLabel === next.opts.trackLabel &&
@@ -1241,6 +1251,7 @@ export function TranscriptEntryList({
   sessionKey,
   workspacePath,
   sessionSettled = false,
+  showThoughts = true,
   fallbackAgentId,
   fallbackModel,
   trackLabel = "c2c",
@@ -1285,7 +1296,10 @@ export function TranscriptEntryList({
   const highlightTimerRef = useRef<number | null>(null);
   const jumpNonceRef = useRef(0);
 
-  const blocks = useMemo(() => groupTranscriptBlocks(entries), [entries]);
+  const blocks = useMemo(
+    () => groupTranscriptBlocks(entries, { showThoughts }),
+    [entries, showThoughts],
+  );
   const blockIndexByEntryId = useMemo(() => {
     const map = new Map<string, number>();
     blocks.forEach((block, idx) => {
@@ -1623,6 +1637,7 @@ export function TranscriptEntryList({
       sessionId,
       workspacePath,
       sessionSettled,
+      showThoughts,
       fallbackAgentId,
       fallbackModel,
       trackLabel,
@@ -1655,6 +1670,7 @@ export function TranscriptEntryList({
       sessionId,
       workspacePath,
       sessionSettled,
+      showThoughts,
       fallbackAgentId,
       fallbackModel,
       trackLabel,

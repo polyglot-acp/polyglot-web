@@ -114,6 +114,8 @@ export interface GroupTranscriptBlocksOptions {
   /** When set, selects entries belonging strictly to this side branch instead of mainline. */
   branchId?: string | null;
   includeDetached?: boolean;
+  /** When false, omits `thought` entries from grouped trace blocks (pure display-layer filter). */
+  showThoughts?: boolean;
 }
 
 export function groupTranscriptBlocks(
@@ -125,6 +127,7 @@ export function groupTranscriptBlocks(
   const seenTraceItemKeys = new Set<string>();
   const targetBranchId = options?.branchId ?? null;
   const includeDetached = options?.includeDetached ?? false;
+  const showThoughts = options?.showThoughts ?? true;
 
   let currentTrace: { key: string; items: TraceItem[] } | null = null;
 
@@ -143,6 +146,9 @@ export function groupTranscriptBlocks(
   for (let i = 0; i < entries.length; i += 1) {
     const entry = entries[i];
     if (!includeDetached && entry.detached) {
+      continue;
+    }
+    if (!showThoughts && entry.type === "thought") {
       continue;
     }
     if (targetBranchId) {

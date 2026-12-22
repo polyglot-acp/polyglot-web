@@ -336,12 +336,19 @@ export interface Messages {
   settingsDefaultReturnPolicyHint: string;
   settingsAutonomousBranchingLabel: string;
   settingsAutonomousBranchingHint: string;
+  settingsShowChainOfThoughtLabel: string;
+  settingsShowChainOfThoughtHint: string;
+  settingsShowChainOfThoughtShow: string;
+  settingsShowChainOfThoughtHide: string;
+  toggleChainOfThoughtHide: string;
+  toggleChainOfThoughtShow: string;
   settingsEnabled: string;
   settingsDisabled: string;
 
   // Command Palette ADR 0007 Commands
   cmdToggleTurnGraph: string;
   cmdToggleBroadcast: string;
+  cmdToggleChainOfThought: string;
 }
 
 export const MESSAGES: Record<Locale, Messages> = {
@@ -680,11 +687,18 @@ export const MESSAGES: Record<Locale, Messages> = {
     settingsDefaultReturnPolicyHint: "决定并行派发或分叉回复的默认处理方式（每次派发后均自动退出并行输入）。",
     settingsAutonomousBranchingLabel: "允许 Agent 自主分叉与合入",
     settingsAutonomousBranchingHint: "控制侧分支协作提示与前端自主合入状态展示（需桌面节点支持分支 MCP 工具）。",
+    settingsShowChainOfThoughtLabel: "显示思考过程 (CoT)",
+    settingsShowChainOfThoughtHint: "在对话流、落地轨迹与侧分支中显示或隐藏 Agent 的思考卡片（不会修改已保存的记录）。",
+    settingsShowChainOfThoughtShow: "显示",
+    settingsShowChainOfThoughtHide: "隐藏",
+    toggleChainOfThoughtHide: "隐藏思考过程",
+    toggleChainOfThoughtShow: "显示思考过程",
     settingsEnabled: "开启",
     settingsDisabled: "关闭",
 
     cmdToggleTurnGraph: "切换对话分支图 (Turn Graph)",
     cmdToggleBroadcast: "切换多 Agent 并行派发模式",
+    cmdToggleChainOfThought: "切换显示/隐藏思考过程 (CoT)",
   },
   en: {
     appName: "Polyglot",
@@ -1021,10 +1035,17 @@ export const MESSAGES: Record<Locale, Messages> = {
     settingsDefaultReturnPolicyHint: "Choose where parallel replies go by default. Broadcast closes automatically after each send.",
     settingsAutonomousBranchingLabel: "Autonomous agent branching & merge",
     settingsAutonomousBranchingHint: "Enable agent-decided merge controls and branch MCP collaboration badges when supported by the connected Desktop node.",
+    settingsShowChainOfThoughtLabel: "Show chain of thought",
+    settingsShowChainOfThoughtHint: "Show or hide agent thought cards across transcripts, landed traces, and side branches without altering saved history.",
+    settingsShowChainOfThoughtShow: "Show",
+    settingsShowChainOfThoughtHide: "Hide",
+    toggleChainOfThoughtHide: "Hide chain of thought",
+    toggleChainOfThoughtShow: "Show chain of thought",
     settingsEnabled: "Enabled",
     settingsDisabled: "Disabled",
 
     cmdToggleTurnGraph: "Toggle Turn Graph",
     cmdToggleBroadcast: "Toggle Multi-Agent Broadcast",
+    cmdToggleChainOfThought: "Toggle Chain of Thought",
   },
 };

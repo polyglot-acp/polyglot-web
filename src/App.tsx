@@ -1,6 +1,6 @@
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { MotionConfig, motion } from "motion/react";
-import { ArrowDown, GitBranch, Moon, PanelLeft, PanelRight, Search, Sun } from "lucide-react";
+import { ArrowDown, Brain, GitBranch, Moon, PanelLeft, PanelRight, Search, Sun } from "lucide-react";
 import { Toaster, toast } from "sonner";
 
 import { ApiError, PolyglotClient } from "./core/api/client";
@@ -94,6 +94,7 @@ interface SavedPrefs {
   atmosphereId: string;
   atmosphereOptions: Record<string, string>;
   locale: Locale;
+  showChainOfThought: boolean;
   defaultSingleRoundDispatch: boolean;
   defaultBranchReturnPolicy: UiBranchReturnPolicy;
   agentAutonomousBranchingEnabled: boolean;
@@ -148,6 +149,10 @@ function loadPrefs(): SavedPrefs {
             ? parsed.atmosphereOptions
             : {},
         locale: parsed.locale ?? "zh",
+        showChainOfThought:
+          typeof parsed.showChainOfThought === "boolean"
+            ? parsed.showChainOfThought
+            : true,
         defaultSingleRoundDispatch:
           typeof parsed.defaultSingleRoundDispatch === "boolean"
             ? parsed.defaultSingleRoundDispatch
@@ -173,6 +178,7 @@ function loadPrefs(): SavedPrefs {
     atmosphereId: DEFAULT_ATMOSPHERE_PLUGIN_ID,
     atmosphereOptions: {},
     locale: "zh",
+    showChainOfThought: true,
     defaultSingleRoundDispatch: true,
     defaultBranchReturnPolicy: "direct",
     agentAutonomousBranchingEnabled: true,
@@ -214,6 +220,9 @@ export function App() {
     setAtmosphereOptions((prev) => ({ ...prev, [key]: value }));
   }, []);
   const [locale, setLocale] = useState<Locale>(initialPrefs.locale);
+  const [showChainOfThought, setShowChainOfThought] = useState<boolean>(
+    initialPrefs.showChainOfThought,
+  );
   const defaultSingleRoundDispatch = true;
   const [defaultBranchReturnPolicy, setDefaultBranchReturnPolicy] =
     useState<UiBranchReturnPolicy>(initialPrefs.defaultBranchReturnPolicy);
@@ -441,6 +450,7 @@ export function App() {
           atmosphereId,
           atmosphereOptions,
           locale,
+          showChainOfThought,
           defaultSingleRoundDispatch,
           defaultBranchReturnPolicy,
           agentAutonomousBranchingEnabled,
@@ -456,6 +466,7 @@ export function App() {
     atmosphereId,
     atmosphereOptions,
     locale,
+    showChainOfThought,
     defaultSingleRoundDispatch,
     defaultBranchReturnPolicy,
     agentAutonomousBranchingEnabled,
@@ -1161,6 +1172,12 @@ export function App() {
           ]
         : []),
       {
+        id: "toggle-chain-of-thought",
+        label: messages.cmdToggleChainOfThought,
+        hint: "cot",
+        run: () => setShowChainOfThought((v) => !v),
+      },
+      {
         id: "theme-toggle",
         label:
           resolvedTheme === "dark"
@@ -1344,6 +1361,26 @@ export function App() {
 
           <button
             type="button"
+            className={`icon-btn ${showChainOfThought ? "active" : ""}`}
+            data-testid="topbar-toggle-cot"
+            onClick={() => setShowChainOfThought((v) => !v)}
+            title={
+              showChainOfThought
+                ? messages.toggleChainOfThoughtHide
+                : messages.toggleChainOfThoughtShow
+            }
+            aria-label={
+              showChainOfThought
+                ? messages.toggleChainOfThoughtHide
+                : messages.toggleChainOfThoughtShow
+            }
+            aria-pressed={showChainOfThought}
+          >
+            <Brain size={15} />
+          </button>
+
+          <button
+            type="button"
             className="icon-btn"
             onClick={() => setThemeMode(resolvedTheme === "dark" ? "light" : "dark")}
             title="Toggle Theme"
@@ -1507,6 +1544,7 @@ export function App() {
                       demoMode={connection.demoMode}
                       decidingApprovalIds={c2c.decidingApprovalIds}
                       messages={messages}
+                      showThoughts={showChainOfThought}
                       quickOpenSignal={quickOpenSignal}
                       onDecideApproval={c2c.decideApproval}
                       onOpenFile={(path, line) => void c2c.openRemoteFile(path, line)}
@@ -1643,6 +1681,7 @@ export function App() {
                       activeModel={model}
                       telemetry={activeTelemetry}
                       messages={messages}
+                      showThoughts={showChainOfThought}
                       scrollElementRef={transcriptScrollRef}
                       loadingOlderEntries={cloudChat.loadingOlderEntries}
                       onLoadEarlier={() => void cloudChat.loadOlderCloudEntries(activeSession.id)}
@@ -1853,6 +1892,7 @@ export function App() {
                   atmosphereId={atmosphereId}
                   atmosphereOptions={atmosphereOptions}
                   locale={locale}
+                  showChainOfThought={showChainOfThought}
                   defaultBranchReturnPolicy={defaultBranchReturnPolicy}
                   agentAutonomousBranchingEnabled={agentAutonomousBranchingEnabled}
                   connection={connection}
@@ -1864,6 +1904,7 @@ export function App() {
                   onChangeAtmosphere={setAtmosphereId}
                   onChangeAtmosphereOption={handleChangeAtmosphereOption}
                   onChangeLocale={setLocale}
+                  onChangeShowChainOfThought={setShowChainOfThought}
                   onChangeDefaultBranchReturnPolicy={setDefaultBranchReturnPolicy}
                   onChangeAgentAutonomousBranchingEnabled={setAgentAutonomousBranchingEnabled}
                   onDisconnect={handleDisconnect}
@@ -1949,6 +1990,7 @@ export function App() {
           entries={c2c.activeRemoteSession.entries}
           sessionId={c2c.activeRemoteSession.sessionId}
           workspacePath={c2c.activeRemoteSession.header.workspacePath}
+          showThoughts={showChainOfThought}
           siblingBranches={c2c.activeRemoteSession.sideBranches ?? []}
           agentNameById={buildAgentNameMap(c2c.activeRemoteNode?.agents)}
           isStreaming={Boolean(

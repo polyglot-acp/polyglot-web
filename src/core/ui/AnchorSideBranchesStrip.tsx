@@ -41,6 +41,7 @@ export interface AnchorSideBranchesStripProps {
   entries: TranscriptEntry[];
   sessionId?: string;
   workspacePath?: string;
+  showThoughts?: boolean;
   agentNameById?: ReadonlyMap<string, string>;
   streamingBranchIds?: ReadonlySet<string>;
   landingBranchIds?: ReadonlySet<string>;
@@ -69,6 +70,7 @@ function InlineBranchCard({
   entries,
   sessionId,
   workspacePath,
+  showThoughts,
   hasLandedSibling,
   selected,
   isStreaming,
@@ -94,6 +96,7 @@ function InlineBranchCard({
   entries: TranscriptEntry[];
   sessionId?: string;
   workspacePath?: string;
+  showThoughts: boolean;
   hasLandedSibling: boolean;
   selected: boolean;
   isStreaming: boolean;
@@ -132,8 +135,12 @@ function InlineBranchCard({
   }, [menuOpen]);
 
   const branchBlocks = useMemo(
-    () => groupTranscriptBlocks(entries, { branchId: branch.branchId }),
-    [branch.branchId, entries],
+    () =>
+      groupTranscriptBlocks(entries, {
+        branchId: branch.branchId,
+        showThoughts,
+      }),
+    [branch.branchId, entries, showThoughts],
   );
 
   const willSummarize = useMemo(
@@ -462,6 +469,7 @@ export function AnchorSideBranchesStrip({
   entries,
   sessionId,
   workspacePath,
+  showThoughts = true,
   agentNameById,
   streamingBranchIds,
   landingBranchIds,
@@ -769,6 +777,7 @@ export function AnchorSideBranchesStrip({
             entries={entries}
             sessionId={sessionId}
             workspacePath={workspacePath}
+            showThoughts={showThoughts}
             hasLandedSibling={hasLandedSibling && branch.status !== "landed"}
             selected={selectedIds.has(branch.branchId)}
             isStreaming={Boolean(streamingBranchIds?.has(branch.branchId))}
