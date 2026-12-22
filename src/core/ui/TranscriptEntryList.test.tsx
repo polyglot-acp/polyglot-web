@@ -1197,4 +1197,120 @@ describe("TranscriptEntryList virtualizer layout & overlap regression", () => {
     expect(screen.getByText("Astra finished.")).toBeTruthy();
     expect(screen.getByText(/MCP Tool polyglot_read_session/)).toBeTruthy();
   });
+
+  it("omits thought blocks cleanly when showThoughts is false across mainline, landedTrace, and side branches without mutating entries", () => {
+    const entries: TranscriptEntry[] = [
+      { type: "user_prompt", id: "u-cot-1", text: "Summarize status" },
+      {
+        type: "thought",
+        id: "th-main-1",
+        text: "Inspecting mainline context",
+        startedAt: "2026-12-22T01:00:00Z",
+        completedAt: "2026-12-22T01:00:02Z",
+      },
+      makeToolCall("cot-t1", { title: "Read status.md" }),
+      {
+        type: "thought",
+        id: "th-main-2",
+        text: "Drafting final reply",
+        startedAt: "2026-12-22T01:00:03Z",
+        completedAt: "2026-12-22T01:00:04Z",
+      },
+      {
+        type: "assistant_message",
+        id: "a-cot-1",
+        text: "All systems green.",
+        landedTrace: [
+          {
+            type: "thought",
+            id: "th-landed-only",
+            text: "Landed thought-only reasoning",
+            startedAt: "2026-12-22T01:00:04Z",
+            completedAt: "2026-12-22T01:00:05Z",
+          },
+        ],
+      },
+      {
+        type: "thought",
+        id: "th-branch-1",
+        branchId: "br-cot-1",
+        text: "Side branch private reasoning",
+        startedAt: "2026-12-22T01:00:06Z",
+        completedAt: "2026-12-22T01:00:07Z",
+      },
+      {
+        type: "assistant_message",
+        id: "a-branch-1",
+        branchId: "br-cot-1",
+        text: "Side branch answer.",
+      },
+    ];
+
+    const hiddenBlocks = groupTranscriptBlocks(entries, { showThoughts: false });
+    expect(hiddenBlocks.map((b) => b.kind)).toEqual(["entry", "trace", "entry"]);
+    if (hiddenBlocks[1].kind === "trace") {
+      expect(hiddenBlocks[1].items).toHaveLength(1);
+      expect(hiddenBlocks[1].items[0].kind).toBe("tool_run");
+    }
+
+    const sideBranches = [
+      {
+        branchId: "br-cot-1",
+        anchorEntryId: "u-cot-1",
+        agentProfileId: "agy",
+        title: "Branch CoT",
+        status: "active" as const,
+        mainlineEpoch: 0,
+        createdAt: "2026-12-22T01:00:05Z",
+        updatedAt: "2026-12-22T01:00:08Z",
+      },
+    ];
+
+    const { rerender } = render(
+      <TranscriptEntryList
+        entries={entries}
+        sideBranches={sideBranches}
+        showThoughts={true}
+        messages={MESSAGES.en}
+        onInspectBranch={vi.fn()}
+      />,
+    );
+
+    expect(screen.getAllByText(MESSAGES.en.thoughtLabel).length).toBeGreaterThanOrEqual(4);
+    expect(screen.getByTestId("landed-trace-a-cot-1")).toBeTruthy();
+    expect(screen.getByText(/Read status\.md/)).toBeTruthy();
+    expect(screen.getByText("All systems green.")).toBeTruthy();
+    expect(screen.getByText("Side branch answer.")).toBeTruthy();
+
+    rerender(
+      <TranscriptEntryList
+        entries={entries}
+        sideBranches={sideBranches}
+        showThoughts={false}
+        messages={MESSAGES.en}
+        onInspectBranch={vi.fn()}
+      />,
+    );
+
+    expect(screen.queryAllByText(MESSAGES.en.thoughtLabel)).toHaveLength(0);
+    expect(screen.queryByTestId("landed-trace-a-cot-1")).toBeNull();
+    expect(screen.getByText(/Read status\.md/)).toBeTruthy();
+    expect(screen.getByText("All systems green.")).toBeTruthy();
+    expect(screen.getByText("Side branch answer.")).toBeTruthy();
+    // Underlying entries array remains untouched
+    expect(entries.filter((e) => e.type === "thought")).toHaveLength(3);
+
+    rerender(
+      <TranscriptEntryList
+        entries={entries}
+        sideBranches={sideBranches}
+        showThoughts={true}
+        messages={MESSAGES.en}
+        onInspectBranch={vi.fn()}
+      />,
+    );
+
+    expect(screen.getAllByText(MESSAGES.en.thoughtLabel).length).toBeGreaterThanOrEqual(4);
+    expect(screen.getByTestId("landed-trace-a-cot-1")).toBeTruthy();
+  });
 });

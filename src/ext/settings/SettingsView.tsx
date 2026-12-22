@@ -22,6 +22,7 @@ export interface SettingsViewProps {
   atmosphereId: string;
   atmosphereOptions: Readonly<Record<string, string>>;
   locale: Locale;
+  showChainOfThought: boolean;
   defaultBranchReturnPolicy: UiBranchReturnPolicy;
   agentAutonomousBranchingEnabled: boolean;
   connection: ConnectionConfig;
@@ -33,6 +34,7 @@ export interface SettingsViewProps {
   onChangeAtmosphere: (pluginId: string) => void;
   onChangeAtmosphereOption: (key: string, value: string) => void;
   onChangeLocale: (locale: Locale) => void;
+  onChangeShowChainOfThought: (show: boolean) => void;
   onChangeDefaultBranchReturnPolicy: (policy: UiBranchReturnPolicy) => void;
   onChangeAgentAutonomousBranchingEnabled: (enabled: boolean) => void;
   onDisconnect: () => void;
@@ -45,6 +47,7 @@ export function SettingsView({
   atmosphereId,
   atmosphereOptions,
   locale,
+  showChainOfThought,
   defaultBranchReturnPolicy,
   agentAutonomousBranchingEnabled,
   connection,
@@ -56,6 +59,7 @@ export function SettingsView({
   onChangeAtmosphere,
   onChangeAtmosphereOption,
   onChangeLocale,
+  onChangeShowChainOfThought,
   onChangeDefaultBranchReturnPolicy,
   onChangeAgentAutonomousBranchingEnabled,
   onDisconnect,
@@ -232,6 +236,33 @@ export function SettingsView({
                 English
               </button>
             </div>
+          </div>
+
+          <div className="field">
+            <label>{messages.settingsShowChainOfThoughtLabel}</label>
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+              <button
+                type="button"
+                data-testid="settings-show-cot-on"
+                className={`quiet-toggle ${showChainOfThought ? "active" : ""}`}
+                aria-pressed={showChainOfThought}
+                onClick={() => onChangeShowChainOfThought(true)}
+              >
+                {messages.settingsShowChainOfThoughtShow}
+              </button>
+              <button
+                type="button"
+                data-testid="settings-show-cot-off"
+                className={`quiet-toggle ${!showChainOfThought ? "active" : ""}`}
+                aria-pressed={!showChainOfThought}
+                onClick={() => onChangeShowChainOfThought(false)}
+              >
+                {messages.settingsShowChainOfThoughtHide}
+              </button>
+            </div>
+            <span style={{ fontSize: 11.5, color: "var(--text-muted)", lineHeight: 1.45 }}>
+              {messages.settingsShowChainOfThoughtHint}
+            </span>
           </div>
         </div>
 

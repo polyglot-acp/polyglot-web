@@ -25,6 +25,7 @@ export interface RemoteTranscriptViewProps {
   demoMode: boolean;
   decidingApprovalIds: ReadonlySet<string>;
   messages: Messages;
+  showThoughts?: boolean;
   quickOpenSignal?: number;
   onDecideApproval: (approval: RemoteApprovalRequest, outcome: ApprovalOutcome) => void;
   onOpenFile?: (path: string, line?: number) => void;
@@ -287,6 +288,7 @@ export function RemoteTranscriptView({
   demoMode,
   decidingApprovalIds,
   messages,
+  showThoughts = true,
   quickOpenSignal = 0,
   onDecideApproval,
   onOpenFile,
@@ -472,6 +474,7 @@ export function RemoteTranscriptView({
           sessionKey={`${session.nodeId}:${session.sessionId}`}
           workspacePath={header.workspacePath}
           sessionSettled={status === "idle" || status === "error"}
+          showThoughts={showThoughts}
           entries={session.entries}
           fallbackAgentId={header.agentId}
           fallbackModel={header.currentModelLabel ?? header.currentModelId ?? undefined}

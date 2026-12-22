@@ -49,6 +49,7 @@ export interface BranchInspectorDrawerProps {
   entries: TranscriptEntry[];
   sessionId?: string;
   workspacePath?: string;
+  showThoughts?: boolean;
   siblingBranches?: SideBranchRecord[];
   agentNameById?: ReadonlyMap<string, string>;
   isStreaming?: boolean;
@@ -77,6 +78,7 @@ export function BranchInspectorDrawer({
   entries,
   sessionId,
   workspacePath,
+  showThoughts = true,
   siblingBranches = [],
   agentNameById,
   isStreaming = false,
@@ -158,8 +160,9 @@ export function BranchInspectorDrawer({
     return groupTranscriptBlocks(entries, {
       branchId: branch.branchId,
       includeDetached: branch.status === "detached",
+      showThoughts,
     });
-  }, [branch, entries]);
+  }, [branch, entries, showThoughts]);
 
   const branchEntryCount = useMemo(() => {
     if (!branch) return 0;

@@ -504,4 +504,30 @@ describe("Polyglot Web Aerospace Shell", () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it("toggles and persists chain-of-thought visibility from topbar and Settings", async () => {
+    render(<App />);
+    fireEvent.click(screen.getByRole("button", { name: /本地预览模式/ }));
+
+    const topbarBtn = screen.getByTestId("topbar-toggle-cot");
+    expect(topbarBtn).toHaveAttribute("aria-pressed", "true");
+
+    fireEvent.click(topbarBtn);
+    expect(topbarBtn).toHaveAttribute("aria-pressed", "false");
+    expect(
+      JSON.parse(localStorage.getItem("polyglot_web_prefs_v1") || "{}").showChainOfThought,
+    ).toBe(false);
+
+    // Open Settings and re-enable from SettingsView
+    fireEvent.click(screen.getByRole("button", { name: /偏好设置/ }));
+    expect(await screen.findByRole("heading", { name: "偏好设置" })).toBeInTheDocument();
+    expect(screen.getByTestId("settings-show-cot-off")).toHaveAttribute("aria-pressed", "true");
+
+    fireEvent.click(screen.getByTestId("settings-show-cot-on"));
+    expect(screen.getByTestId("settings-show-cot-on")).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByTestId("topbar-toggle-cot")).toHaveAttribute("aria-pressed", "true");
+    expect(
+      JSON.parse(localStorage.getItem("polyglot_web_prefs_v1") || "{}").showChainOfThought,
+    ).toBe(true);
+  });
 });

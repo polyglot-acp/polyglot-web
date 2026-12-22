@@ -17,6 +17,7 @@ export interface CloudTranscriptViewProps {
   activeModel: string;
   telemetry: SessionTelemetry | null;
   messages: Messages;
+  showThoughts?: boolean;
   scrollElementRef?: RefObject<HTMLDivElement | null>;
   loadingOlderEntries?: boolean;
   onLoadEarlier?: () => void;
@@ -32,6 +33,7 @@ export function CloudTranscriptView({
   activeModel,
   telemetry,
   messages,
+  showThoughts = true,
   scrollElementRef,
   loadingOlderEntries = false,
   onLoadEarlier,
@@ -45,6 +47,7 @@ export function CloudTranscriptView({
         sessionId={session.id}
         sessionKey={session.id}
         entries={session.entries}
+        showThoughts={showThoughts}
         fallbackAgentId={session.providerId}
         fallbackModel={session.model ?? "default"}
         trackLabel={session.track}
