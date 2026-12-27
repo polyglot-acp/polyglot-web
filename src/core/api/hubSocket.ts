@@ -243,6 +243,10 @@ export class HubSocket {
 
   private readonly activeSubscriptions = new Map<string, ActiveSubscription>();
   private readonly pendingRpcs = new Map<string, PendingRpc>();
+  private readonly envelopeListeners = new Set<
+    (envelope: HubEnvelope<Record<string, unknown>>) => void
+  >();
+  private readonly statusListeners = new Set<(status: HubSocketStatus) => void>();
 
   constructor(
     client: Pick<PolyglotClient, "baseUrl" | "issueWSTicket">,
@@ -263,6 +267,22 @@ export class HubSocket {
 
   getStatus(): HubSocketStatus {
     return this.status;
+  }
+
+  addEnvelopeListener(
+    listener: (envelope: HubEnvelope<Record<string, unknown>>) => void,
+  ): () => void {
+    this.envelopeListeners.add(listener);
+    return () => {
+      this.envelopeListeners.delete(listener);
+    };
+  }
+
+  addStatusListener(listener: (status: HubSocketStatus) => void): () => void {
+    this.statusListeners.add(listener);
+    return () => {
+      this.statusListeners.delete(listener);
+    };
   }
 
   connect(): void {
@@ -1236,6 +1256,16 @@ export class HubSocket {
         ? env.payload
         : ({} as Record<string, unknown>);
 
+    if (this.envelopeListeners.size > 0) {
+      for (const listener of this.envelopeListeners) {
+        try {
+          listener(env);
+        } catch {
+          // Isolate extension listeners from core transport dispatch
+        }
+      }
+    }
+
     if (env.type === "ack" && env.correlationId) {
       const pending = this.pendingRpcs.get(env.correlationId);
       if (pending) {
@@ -1256,7 +1286,8 @@ export class HubSocket {
 
     if (
       env.correlationId &&
-      (env.type === "session.mainline.reset.result" ||
+      (env.type.endsWith(".res") ||
+        env.type === "session.mainline.reset.result" ||
         env.type === "session.branch.broadcast.result" ||
         env.type === "session.branch.land.result" ||
         env.type === "session.branch.land_batch.result" ||
@@ -1425,5 +1456,14 @@ export class HubSocket {
     if (this.status === next) return;
     this.status = next;
     this.callbacks.onStatusChange?.(next);
+    if (this.statusListeners.size > 0) {
+      for (const listener of this.statusListeners) {
+        try {
+          listener(next);
+        } catch {
+          // Isolate extension listeners from core socket lifecycle
+        }
+      }
+    }
   }
 }

@@ -349,6 +349,10 @@ export interface Messages {
   cmdToggleTurnGraph: string;
   cmdToggleBroadcast: string;
   cmdToggleChainOfThought: string;
+
+  // Sidebar Projects vs Knowledge Topics Switcher (ADR 0016)
+  sidebarViewProjects: string;
+  sidebarViewTopics: string;
 }
 
 export const MESSAGES: Record<Locale, Messages> = {
@@ -699,6 +703,9 @@ export const MESSAGES: Record<Locale, Messages> = {
     cmdToggleTurnGraph: "切换对话分支图 (Turn Graph)",
     cmdToggleBroadcast: "切换多 Agent 并行派发模式",
     cmdToggleChainOfThought: "切换显示/隐藏思考过程 (CoT)",
+
+    sidebarViewProjects: "项目",
+    sidebarViewTopics: "主题",
   },
   en: {
     appName: "Polyglot",
@@ -1047,5 +1054,8 @@ export const MESSAGES: Record<Locale, Messages> = {
     cmdToggleTurnGraph: "Toggle Turn Graph",
     cmdToggleBroadcast: "Toggle Multi-Agent Broadcast",
     cmdToggleChainOfThought: "Toggle Chain of Thought",
+
+    sidebarViewProjects: "Projects",
+    sidebarViewTopics: "Topics",
   },
 };
