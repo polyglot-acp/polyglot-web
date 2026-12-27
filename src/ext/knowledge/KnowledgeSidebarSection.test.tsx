@@ -84,6 +84,13 @@ const FIXTURE_NODES: HubNodeInfo[] = [
         title: "Coffee Grinder Notes",
         updatedAt: new Date(2026, 11, 8, 10, 0, 0).toISOString(),
       },
+      {
+        id: "sess_unfiled_live",
+        nodeId: "dev_desktop_home",
+        title: "Streaming Remote Session",
+        status: "running",
+        updatedAt: new Date(2026, 11, 27, 14, 55, 0).toISOString(),
+      },
     ],
   },
   {
@@ -123,7 +130,6 @@ describe("KnowledgeSidebarSection", () => {
       />,
     );
 
-    // Topics view displays clean folder names, 1-line digests, canonical tag pills, and zero raw tag- IDs
     expect(screen.getByText("Sports & Table Tennis")).toBeInTheDocument();
     expect(screen.getByText("Polyglot Architecture")).toBeInTheDocument();
     expect(screen.getByText("Inbox")).toBeInTheDocument();
@@ -132,19 +138,16 @@ describe("KnowledgeSidebarSection", () => {
     expect(screen.getByTestId("kb-pinned-badge-sess_tt_pinned")).toBeInTheDocument();
     expect(screen.queryByText("tag-table-tennis")).not.toBeInTheDocument();
 
-    // Clicking pin toggle emits onToggleSessionPin with flipped boolean
     fireEvent.click(screen.getByRole("button", { name: "Pin placement: Fan A Racket Setup" }));
     expect(onToggleSessionPin).toHaveBeenCalledWith(
       { nodeId: "dev_pda_android", sessionId: "sess_tt_pinned", entryId: null },
       false,
     );
 
-    // Filter by canonical tag chip #table-tennis
     fireEvent.click(screen.getByRole("button", { name: "#table-tennis" }));
     expect(screen.getByText("Fan A Racket Setup")).toBeInTheDocument();
     expect(screen.queryByText("ADR 0016 Relay Review")).not.toBeInTheDocument();
 
-    // Clear filter and switch to Dynamic Time View
     fireEvent.click(screen.getByRole("button", { name: /Clear filters/ }));
     fireEvent.click(screen.getByRole("tab", { name: "Time" }));
 
@@ -173,11 +176,11 @@ describe("KnowledgeSidebarSection", () => {
     expect(screen.queryByText("ADR 0016 Relay Review")).not.toBeInTheDocument();
   });
 
-  it("files a session via compact popover with folder, userPinned toggle, and alias-folded tag attachment", async () => {
+  it("preserves unsaved popover edits on unfiled sessions when nodes stream updates (R4) and files cleanly", async () => {
     const state = buildFixtureState();
     const onFileSession = vi.fn(async () => true);
 
-    render(
+    const { rerender } = render(
       <KnowledgeSidebarSection
         state={state}
         authorityNode={FIXTURE_NODES[0]}
@@ -193,45 +196,98 @@ describe("KnowledgeSidebarSection", () => {
       />,
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "File: Coffee Grinder Notes" }));
-
+    fireEvent.click(screen.getByRole("button", { name: "File: Streaming Remote Session" }));
     expect(await screen.findByText("File & Tag Session")).toBeInTheDocument();
 
-    // Select folder "Sports & Table Tennis"
-    const folderSelect = screen.getByLabelText("Topic folder");
+    const folderSelect = screen.getByLabelText("Topic folder") as HTMLSelectElement;
     fireEvent.change(folderSelect, { target: { value: "fld-sports-tt" } });
-
-    // Toggle userPinned on
     fireEvent.click(screen.getByRole("checkbox"));
 
-    // Type retired alias "pingpong" -> shows alias-fold hint and attaches canonical tag-table-tennis
     const tagInput = screen.getByRole("textbox", { name: "Canonical tags" });
     fireEvent.change(tagInput, { target: { value: "pingpong" } });
     expect(screen.getByText("Folds into #table-tennis")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Add" }));
 
-    // Save emits file_session mutation to authority
-    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    const digestInput = screen.getByLabelText("1-line digest") as HTMLInputElement;
+    fireEvent.change(digestInput, { target: { value: "Unsaved user draft" } });
 
+    // Simulate incoming streaming node/session delta while popover stays open
+    const updatedNodes: HubNodeInfo[] = FIXTURE_NODES.map((n) =>
+      n.nodeId === "dev_desktop_home"
+        ? {
+            ...n,
+            sessions: n.sessions?.map((s) =>
+              s.id === "sess_unfiled_live"
+                ? { ...s, updatedAt: new Date(2026, 11, 27, 14, 59, 0).toISOString() }
+                : s,
+            ),
+          }
+        : n,
+    );
+    rerender(
+      <KnowledgeSidebarSection
+        state={state}
+        authorityNode={updatedNodes[0]}
+        wsStatus="connected"
+        nodes={updatedNodes}
+        activeRemoteRef={null}
+        locale="en"
+        nowMs={NOW_MS}
+        onSelectRemoteSession={vi.fn()}
+        onFileSession={onFileSession}
+        onToggleSessionPin={vi.fn(async () => true)}
+        onRefresh={vi.fn()}
+      />,
+    );
+
+    // Unsaved edits must survive the nodes update untouched
+    expect(folderSelect.value).toBe("fld-sports-tt");
+    expect(digestInput.value).toBe("Unsaved user draft");
+
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => {
       expect(onFileSession).toHaveBeenCalledWith({
         anchor: {
           nodeId: "dev_desktop_home",
-          sessionId: "sess_inbox_month",
+          sessionId: "sess_unfiled_live",
           entryId: null,
         },
         folderId: "fld-sports-tt",
         tags: ["tag-table-tennis"],
         userPinned: true,
-        digestSummary: "Draft notes on hand-pour coffee grind curves.",
+        digestSummary: "Unsaved user draft",
       });
     });
   });
 
-  it("renders graceful offline / no-authority empty state without blocking navigation back to Projects", () => {
+  it("renders gracefully on narrow mobile viewport (360x792) and supports offline empty state", () => {
     const onSwitchToProjects = vi.fn();
+    Object.defineProperty(window, "innerWidth", { value: 360, configurable: true });
+    Object.defineProperty(window, "innerHeight", { value: 792, configurable: true });
 
-    render(
+    const { rerender } = render(
+      <div style={{ width: 320 }}>
+        <KnowledgeSidebarSection
+          state={buildFixtureState()}
+          authorityNode={FIXTURE_NODES[0]}
+          wsStatus="connected"
+          nodes={FIXTURE_NODES}
+          activeRemoteRef={{ nodeId: "dev_pda_android", sessionId: "sess_tt_pinned" }}
+          locale="zh"
+          nowMs={NOW_MS}
+          onSelectRemoteSession={vi.fn()}
+          onFileSession={vi.fn(async () => true)}
+          onToggleSessionPin={vi.fn(async () => true)}
+          onRefresh={vi.fn()}
+        />
+      </div>,
+    );
+
+    expect(screen.getByTestId("knowledge-sidebar-section")).toBeInTheDocument();
+    expect(screen.getByTestId("kb-active-session-pill")).toBeInTheDocument();
+    expect(screen.getByText("运行中")).toBeInTheDocument();
+
+    rerender(
       <KnowledgeSidebarSection
         state={createInitialKnowledgeState()}
         authorityNode={null}
@@ -249,7 +305,6 @@ describe("KnowledgeSidebarSection", () => {
 
     expect(screen.getByTestId("kb-offline-empty-state")).toBeInTheDocument();
     expect(screen.getByText("Knowledge authority offline")).toBeInTheDocument();
-
     fireEvent.click(screen.getByRole("button", { name: "Back to Projects" }));
     expect(onSwitchToProjects).toHaveBeenCalledTimes(1);
   });

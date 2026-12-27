@@ -7,7 +7,6 @@ import { KnowledgeClient } from "./knowledgeClient";
 import { createInitialKnowledgeState, knowledgeReducer } from "./knowledgeStore";
 import {
   KNOWLEDGE_MESSAGE_TYPES,
-  parseKnowledgeWireEnvelope,
   type KnowledgeChangedEvent,
   type KnowledgeSnapshot,
 } from "./types";
@@ -93,32 +92,11 @@ describe("ADR 0016 Knowledge wire fixtures & KnowledgeClient", () => {
     vi.restoreAllMocks();
   });
 
-  it("parses all 7 canonical golden wire envelopes and rejects malformed frames", () => {
-    expect(goldenBundle.envelopes).toHaveLength(KNOWLEDGE_MESSAGE_TYPES.length);
-    const seenTypes = new Set<string>();
+  it("aligns golden fixture message types and correlates snapshot, commit, and knowledge.changed over HubSocket", async () => {
+    expect(goldenBundle.envelopes.map((e) => e.type).sort()).toEqual(
+      [...KNOWLEDGE_MESSAGE_TYPES].sort(),
+    );
 
-    for (const raw of goldenBundle.envelopes) {
-      const parsed = parseKnowledgeWireEnvelope(raw);
-      expect(parsed).not.toBeNull();
-      seenTypes.add(parsed!.type);
-    }
-
-    expect(Array.from(seenTypes).sort()).toEqual([...KNOWLEDGE_MESSAGE_TYPES].sort());
-
-    expect(parseKnowledgeWireEnvelope(null)).toBeNull();
-    expect(parseKnowledgeWireEnvelope({ version: 2, id: "x", type: "knowledge.changed" })).toBeNull();
-    expect(
-      parseKnowledgeWireEnvelope({
-        version: 1,
-        id: "bad-evt",
-        type: "knowledge.changed",
-        timestamp: "2026-12-27T04:42:00Z",
-        payload: { authorityNodeId: "", rev: -1 },
-      }),
-    ).toBeNull();
-  });
-
-  it("correlates snapshot, patches, commit (with UUID clientOpId), and inbound knowledge.changed over HubSocket", async () => {
     const { sock, ws } = await openConnectedHubSocket();
     const kbClient = new KnowledgeClient(sock);
 
@@ -144,7 +122,7 @@ describe("ADR 0016 Knowledge wire fixtures & KnowledgeClient", () => {
     expect(snapRes.snapshot.rev).toBe(7);
     expect(snapRes.snapshot.folders).toHaveLength(2);
 
-    // 2. commitPatch -> auto-generates UUID clientOpId and preserves structured conflict response
+    // 2. commitPatch -> auto-generates UUID clientOpId and preserves response
     const commitPromise = kbClient.commitPatch("dev_desktop_home", {
       baseRev: 7,
       actor: "user",
@@ -166,7 +144,8 @@ describe("ADR 0016 Knowledge wire fixtures & KnowledgeClient", () => {
     const commitReq = ws.parsedSent()[1];
     expect(commitReq.type).toBe("knowledge.patch.commit.req");
     expect(commitReq.nodeId).toBe("dev_desktop_home");
-    const sentPatch = (commitReq.payload as { patch: { clientOpId: string; patchId: string } }).patch;
+    const sentPatch = (commitReq.payload as { patch: { clientOpId: string; patchId: string } })
+      .patch;
     expect(sentPatch.clientOpId).toMatch(
       /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i,
     );
@@ -190,19 +169,23 @@ describe("ADR 0016 Knowledge wire fixtures & KnowledgeClient", () => {
     expect(commitRes.response.ok).toBe(true);
     expect(commitRes.response.rev).toBe(8);
 
-    // 3. Inbound knowledge.changed push triggers subscriber immediately (zero polling)
+    // 3. Inbound knowledge.changed push triggers subscriber immediately and ignores malformed payloads
     const receivedEvents: KnowledgeChangedEvent[] = [];
     const unsubscribe = kbClient.subscribeChanged((evt) => receivedEvents.push(evt));
 
     const goldenChanged = goldenBundle.envelopes.find((e) => e.type === "knowledge.changed")!;
     ws.simulateMessage(goldenChanged as unknown as Partial<HubEnvelope>);
+    ws.simulateMessage({
+      type: "knowledge.changed",
+      payload: { authorityNodeId: "", rev: -1 },
+    });
     expect(receivedEvents).toEqual([{ authorityNodeId: "dev_desktop_home", rev: 8 }]);
 
     unsubscribe();
     sock.close();
   });
 
-  it("catches up incrementally on knowledge.changed and falls back to snapshot when requiresSnapshot is true", async () => {
+  it("catches up incrementally, falls back to snapshot on requiresSnapshot or truncated pages, and performs zero idle polling", async () => {
     vi.useFakeTimers();
     const { sock, ws } = await openConnectedHubSocket();
     const kbClient = new KnowledgeClient(sock);
@@ -225,7 +208,7 @@ describe("ADR 0016 Knowledge wire fixtures & KnowledgeClient", () => {
     }
     expect(state.rev).toBe(7);
 
-    // Reactive incremental catch-up after inbound knowledge.changed { rev: 8 }
+    // Incremental catch-up
     const catchUpPromise = kbClient.syncFromAuthority("dev_desktop_home", state);
     const req2 = ws.parsedSent()[1];
     expect(req2.type).toBe("knowledge.patches.req");
@@ -259,8 +242,8 @@ describe("ADR 0016 Knowledge wire fixtures & KnowledgeClient", () => {
     expect(state.rev).toBe(8);
     expect(state.aliasesByNorm["tt"]?.canonicalTagId).toBe("tag-table-tennis");
 
-    // Large gap -> authority responds requiresSnapshot: true -> automatic fallback to snapshot
-    const fallbackPromise = kbClient.syncFromAuthority("dev_desktop_home", state);
+    // Truncated page (maxPatchRev 9 < currentRev 25) -> automatic snapshot fallback (never skip rev 10..25)
+    const truncatedPromise = kbClient.syncFromAuthority("dev_desktop_home", state);
     const req3 = ws.parsedSent()[2];
     expect(req3.type).toBe("knowledge.patches.req");
     ws.simulateMessage({
@@ -269,9 +252,9 @@ describe("ADR 0016 Knowledge wire fixtures & KnowledgeClient", () => {
       correlationId: req3.id,
       payload: {
         ok: true,
-        currentRev: 600,
-        requiresSnapshot: true,
-        patches: [],
+        currentRev: 25,
+        requiresSnapshot: false,
+        patches: [{ ...commitFixturePatch, rev: 9 }],
       },
     });
     await vi.advanceTimersByTimeAsync(0);
@@ -283,13 +266,13 @@ describe("ADR 0016 Knowledge wire fixtures & KnowledgeClient", () => {
       correlationId: req4.id,
       payload: {
         ok: true,
-        snapshot: { ...goldenSnapshot, rev: 600 },
+        snapshot: { ...goldenSnapshot, rev: 25 },
       },
     });
-    const out3 = await fallbackPromise;
+    const out3 = await truncatedPromise;
     expect(out3.mode).toBe("snapshot");
     if (out3.mode === "snapshot") {
-      expect(out3.snapshot.rev).toBe(600);
+      expect(out3.snapshot.rev).toBe(25);
     }
 
     // Zero background polling proof: 10 minutes idle -> zero extra sent frames

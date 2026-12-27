@@ -5,10 +5,8 @@ export interface KnowledgeMessages {
   viewTopics: string;
   viewTime: string;
   inboxLabel: string;
-  allTags: string;
   clearFilters: string;
   refreshTooltip: string;
-  syncingLabel: string;
   syncedRevTooltip: (rev: number, nodeName: string) => string;
   offlineTitle: string;
   offlineBody: string;
@@ -17,8 +15,9 @@ export interface KnowledgeMessages {
   noMatchingSessions: string;
   emptyFolderHint: string;
   pinnedBadge: string;
-  offlineNodeBadge: string;
-  activeSessionPillLabel: string;
+  ageNow: string;
+  statusApproval: string;
+  statusLive: string;
   fileAction: string;
   filePopoverTitle: string;
   folderLabel: string;
@@ -41,20 +40,20 @@ const ZH_MESSAGES: KnowledgeMessages = {
   viewTopics: "主题文件夹",
   viewTime: "时间视图",
   inboxLabel: "收件箱",
-  allTags: "全部标签",
   clearFilters: "清除筛选",
   refreshTooltip: "同步知识视图",
-  syncingLabel: "同步中…",
   syncedRevTooltip: (rev, nodeName) => `已与 ${nodeName} 同步 · 版本 r${rev}`,
   offlineTitle: "知识主节点未在线",
-  offlineBody: "当你的桌面主节点上线后，主题文件夹、动态时间视图与规范标签将自动同步，不影响正常使用项目会话。",
+  offlineBody:
+    "当你的桌面主节点上线后，主题文件夹、动态时间视图与规范标签将自动同步，不影响正常使用项目会话。",
   backToProjects: "返回项目视图",
   retrySync: "重试同步",
   noMatchingSessions: "没有符合当前筛选条件的会话。",
   emptyFolderHint: "暂无归档会话",
   pinnedBadge: "已固定",
-  offlineNodeBadge: "离线节点",
-  activeSessionPillLabel: "当前会话归档",
+  ageNow: "刚刚",
+  statusApproval: "待审批",
+  statusLive: "运行中",
   fileAction: "归档",
   filePopoverTitle: "归档与标签",
   folderLabel: "主题文件夹",
@@ -82,10 +81,8 @@ const EN_MESSAGES: KnowledgeMessages = {
   viewTopics: "Topics",
   viewTime: "Time",
   inboxLabel: "Inbox",
-  allTags: "All tags",
   clearFilters: "Clear filters",
   refreshTooltip: "Sync knowledge view",
-  syncingLabel: "Syncing…",
   syncedRevTooltip: (rev, nodeName) => `Synced with ${nodeName} · rev ${rev}`,
   offlineTitle: "Knowledge authority offline",
   offlineBody:
@@ -95,8 +92,9 @@ const EN_MESSAGES: KnowledgeMessages = {
   noMatchingSessions: "No sessions match the current filter.",
   emptyFolderHint: "No filed sessions yet",
   pinnedBadge: "Pinned",
-  offlineNodeBadge: "Offline node",
-  activeSessionPillLabel: "Active session filing",
+  ageNow: "now",
+  statusApproval: "approval",
+  statusLive: "live",
   fileAction: "File",
   filePopoverTitle: "File & Tag Session",
   folderLabel: "Topic folder",

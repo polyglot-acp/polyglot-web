@@ -1,16 +1,15 @@
 import type { HubSocketStatus } from "../../core/api/hubSocket";
 import type { HubEnvelope } from "../../core/api/types";
 import type { KnowledgeState } from "./knowledgeStore";
-import {
-  parseKnowledgeWireEnvelope,
-  type CurationActor,
-  type CurationOp,
-  type CurationPatch,
-  type KnowledgeChangedEvent,
-  type KnowledgePatchCommitResponse,
-  type KnowledgePatchesResponse,
-  type KnowledgeSnapshot,
-  type KnowledgeSnapshotResponse,
+import type {
+  CurationActor,
+  CurationOp,
+  CurationPatch,
+  KnowledgeChangedEvent,
+  KnowledgePatchCommitResponse,
+  KnowledgePatchesResponse,
+  KnowledgeSnapshot,
+  KnowledgeSnapshotResponse,
 } from "./types";
 
 /**
@@ -28,7 +27,6 @@ export interface KnowledgeSocketTransport {
   addEnvelopeListener(
     listener: (envelope: HubEnvelope<Record<string, unknown>>) => void,
   ): () => void;
-  addStatusListener?(listener: (status: HubSocketStatus) => void): () => void;
 }
 
 export interface FetchSnapshotOptions {
@@ -77,7 +75,8 @@ export type KnowledgeSyncOutcome =
 let fallbackUuidSeq = 0;
 
 /**
- * Generates an RFC 4122 v4 UUID for `clientOpId` idempotency keys.
+ * Generates an RFC 4122 v4 UUID for `clientOpId` idempotency keys,
+ * with a non-secure-context fallback for plain HTTP LAN/Tailscale access.
  */
 export function generateClientOpUuid(): string {
   if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
@@ -110,6 +109,16 @@ export function buildCurationPatch(input: CommitPatchInput): CurationPatch {
   };
 }
 
+function isBuiltCurationPatch(input: CommitPatchInput | CurationPatch): input is CurationPatch {
+  return (
+    typeof input.patchId === "string" &&
+    input.patchId.length > 0 &&
+    typeof input.clientOpId === "string" &&
+    input.clientOpId.length > 0 &&
+    typeof input.createdAtMs === "number"
+  );
+}
+
 /**
  * C2C WebSocket client for ADR 0016 stateless Hub-relayed knowledge sync.
  *
@@ -123,23 +132,17 @@ export class KnowledgeClient {
     this.transport = transport;
   }
 
-  getStatus(): HubSocketStatus {
-    return this.transport.getStatus();
-  }
-
   async fetchSnapshot(
     authorityNodeId: string,
     opts: FetchSnapshotOptions = {},
   ): Promise<KnowledgeSnapshotResponse> {
-    const payload: Record<string, unknown> = {
-      nodeId: authorityNodeId,
-      includePruned: opts.includePruned ?? false,
-      includeArchived: opts.includeArchived ?? false,
-    };
-
     const res = await this.transport.sendRpc<Record<string, unknown>>(
       "knowledge.snapshot.req",
-      payload,
+      {
+        nodeId: authorityNodeId,
+        includePruned: opts.includePruned ?? false,
+        includeArchived: opts.includeArchived ?? false,
+      },
       authorityNodeId,
       opts.timeoutMs,
     );
@@ -188,15 +191,10 @@ export class KnowledgeClient {
     input: CommitPatchInput | CurationPatch,
     opts: CommitPatchOptions = {},
   ): Promise<{ patch: CurationPatch; response: KnowledgePatchCommitResponse }> {
-    const patch = buildCurationPatch(input);
-    const payload: Record<string, unknown> = {
-      nodeId: authorityNodeId,
-      patch,
-    };
-
+    const patch = isBuiltCurationPatch(input) ? input : buildCurationPatch(input);
     const res = await this.transport.sendRpc<Record<string, unknown>>(
       "knowledge.patch.commit.req",
-      payload,
+      { nodeId: authorityNodeId, patch },
       authorityNodeId,
       opts.timeoutMs,
     );
@@ -223,9 +221,15 @@ export class KnowledgeClient {
   subscribeChanged(listener: (event: KnowledgeChangedEvent) => void): () => void {
     return this.transport.addEnvelopeListener((rawEnvelope) => {
       if (rawEnvelope.type !== "knowledge.changed") return;
-      const parsed = parseKnowledgeWireEnvelope(rawEnvelope);
-      if (parsed && parsed.type === "knowledge.changed") {
-        listener(parsed.payload);
+      const payload = rawEnvelope.payload;
+      if (
+        payload &&
+        typeof payload.authorityNodeId === "string" &&
+        payload.authorityNodeId.length > 0 &&
+        typeof payload.rev === "number" &&
+        payload.rev >= 0
+      ) {
+        listener({ authorityNodeId: payload.authorityNodeId, rev: payload.rev });
       }
     });
   }
@@ -234,8 +238,9 @@ export class KnowledgeClient {
    * Performs one zero-polling catch-up pass against `authorityNodeId`:
    * - Cold start, authority switch, or `forceSnapshot` -> `knowledge.snapshot.req`
    * - Hydrated state -> `knowledge.patches.req { afterRev }` with automatic
-   *   fallback to `knowledge.snapshot.req` when `requiresSnapshot` is true or
-   *   when any remote patch is an undo/revert patch.
+   *   fallback to `knowledge.snapshot.req` when `requiresSnapshot` is true,
+   *   when any remote patch is an undo/revert patch, or when a bounded page
+   *   does not reach `currentRev`.
    */
   async syncFromAuthority(
     authorityNodeId: string,
@@ -269,7 +274,14 @@ export class KnowledgeClient {
     const hasRevertPatch = patchesRes.patches.some(
       (p) => typeof p.revertsPatchId === "string" && p.revertsPatchId.length > 0,
     );
-    if (patchesRes.requiresSnapshot || hasRevertPatch) {
+    const maxPatchRev = patchesRes.patches.reduce(
+      (max, p) => (typeof p.rev === "number" ? Math.max(max, p.rev) : max),
+      currentState.rev,
+    );
+    const hasTruncatedPage =
+      patchesRes.patches.length > 0 && maxPatchRev < patchesRes.currentRev;
+
+    if (patchesRes.requiresSnapshot || hasRevertPatch || hasTruncatedPage) {
       const snapRes = await this.fetchSnapshot(authorityNodeId, {
         includePruned: opts?.includePruned ?? false,
         includeArchived: opts?.includeArchived ?? false,

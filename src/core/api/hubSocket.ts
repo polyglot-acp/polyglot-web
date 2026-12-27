@@ -246,7 +246,6 @@ export class HubSocket {
   private readonly envelopeListeners = new Set<
     (envelope: HubEnvelope<Record<string, unknown>>) => void
   >();
-  private readonly statusListeners = new Set<(status: HubSocketStatus) => void>();
 
   constructor(
     client: Pick<PolyglotClient, "baseUrl" | "issueWSTicket">,
@@ -275,13 +274,6 @@ export class HubSocket {
     this.envelopeListeners.add(listener);
     return () => {
       this.envelopeListeners.delete(listener);
-    };
-  }
-
-  addStatusListener(listener: (status: HubSocketStatus) => void): () => void {
-    this.statusListeners.add(listener);
-    return () => {
-      this.statusListeners.delete(listener);
     };
   }
 
@@ -1456,14 +1448,5 @@ export class HubSocket {
     if (this.status === next) return;
     this.status = next;
     this.callbacks.onStatusChange?.(next);
-    if (this.statusListeners.size > 0) {
-      for (const listener of this.statusListeners) {
-        try {
-          listener(next);
-        } catch {
-          // Isolate extension listeners from core socket lifecycle
-        }
-      }
-    }
   }
 }

@@ -13,7 +13,7 @@ import {
   selectPrimaryAuthorityNode,
   type KnowledgeState,
 } from "./knowledgeStore";
-import type { FileSessionOp, SourceAnchor } from "./types";
+import { sourceAnchorSessionKey, type FileSessionOp, type SourceAnchor } from "./types";
 
 export interface FileSessionMutationInput {
   anchor: SourceAnchor;
@@ -28,7 +28,6 @@ export interface UseKnowledgeOptions {
   wsStatus: HubSocketStatus;
   nodes: HubNodeInfo[];
   deviceId?: string;
-  demoMode?: boolean;
   onError?: (message: string | null) => void;
 }
 
@@ -54,7 +53,6 @@ export function useKnowledge({
   wsStatus,
   nodes,
   deviceId,
-  demoMode = false,
   onError,
 }: UseKnowledgeOptions): UseKnowledgeResult {
   const [state, dispatch] = useReducer(
@@ -65,14 +63,14 @@ export function useKnowledge({
   const [mutatingSessionKey, setMutatingSessionKey] = useState<string | null>(null);
 
   const authorityNode = useMemo(
-    () => (demoMode ? null : selectPrimaryAuthorityNode(nodes)),
-    [demoMode, nodes],
+    () => (transport ? selectPrimaryAuthorityNode(nodes) : null),
+    [transport, nodes],
   );
   const authorityNodeId = authorityNode?.nodeId ?? null;
 
   const client = useMemo(
-    () => (transport && !demoMode ? new KnowledgeClient(transport) : null),
-    [transport, demoMode],
+    () => (transport ? new KnowledgeClient(transport) : null),
+    [transport],
   );
 
   const stateRef = useRef<KnowledgeState>(state);
@@ -80,23 +78,58 @@ export function useKnowledge({
   const onErrorRef = useRef(onError);
   onErrorRef.current = onError;
 
-  const inFlightSyncRef = useRef(false);
+  // Synchronously tracked sync metadata so async `finally` / rapid pushes
+  // never observe stale pre-render `{ hydrated, authorityNodeId, rev }`.
+  const syncMetaRef = useRef<{
+    hydrated: boolean;
+    authorityNodeId: string | null;
+    rev: number;
+  }>({
+    hydrated: false,
+    authorityNodeId: null,
+    rev: 0,
+  });
+
+  const syncGenRef = useRef(0);
+  const inFlightGenRef = useRef<number | null>(null);
   const queuedTargetRevRef = useRef<number | null>(null);
+  const queuedForceSnapshotRef = useRef(false);
+  const latestAuthorityIdRef = useRef<string | null>(authorityNodeId);
+  const latestWsStatusRef = useRef<HubSocketStatus>(wsStatus);
   const prevWsStatusRef = useRef<HubSocketStatus>(wsStatus);
   const syncedAuthorityRef = useRef<string | null>(null);
 
+  useEffect(() => {
+    return () => {
+      syncGenRef.current += 1;
+      latestAuthorityIdRef.current = null;
+      inFlightGenRef.current = null;
+    };
+  }, []);
+
   const runSync = useCallback(
     async (targetAuthorityId: string, opts?: { forceSnapshot?: boolean }) => {
-      if (!client || wsStatus !== "connected") return;
-      if (inFlightSyncRef.current) {
+      if (
+        !client ||
+        latestWsStatusRef.current !== "connected" ||
+        targetAuthorityId !== latestAuthorityIdRef.current
+      ) {
+        return;
+      }
+
+      const gen = syncGenRef.current;
+      if (inFlightGenRef.current === gen) {
+        if (opts?.forceSnapshot) {
+          queuedForceSnapshotRef.current = true;
+        }
         queuedTargetRevRef.current = Math.max(
           queuedTargetRevRef.current ?? 0,
-          stateRef.current.rev + 1,
+          syncMetaRef.current.rev + 1,
         );
         return;
       }
 
-      inFlightSyncRef.current = true;
+      inFlightGenRef.current = gen;
       dispatch({
         type: "SET_SYNC_STATUS",
         status: "syncing",
@@ -107,17 +140,38 @@ export function useKnowledge({
       try {
         const outcome = await client.syncFromAuthority(
           targetAuthorityId,
-          stateRef.current,
+          syncMetaRef.current,
           { forceSnapshot: opts?.forceSnapshot },
         );
 
+        if (gen !== syncGenRef.current || targetAuthorityId !== latestAuthorityIdRef.current) {
+          return;
+        }
+
         if (outcome.mode === "snapshot") {
+          syncMetaRef.current = {
+            hydrated: true,
+            authorityNodeId: outcome.snapshot.authorityNodeId || targetAuthorityId,
+            rev: outcome.snapshot.rev,
+          };
           dispatch({
             type: "APPLY_SNAPSHOT",
             snapshot: outcome.snapshot,
             syncedAtMs: Date.now(),
           });
         } else if (outcome.mode === "patches") {
+          const appliedRev =
+            outcome.patches.length === 0
+              ? Math.max(syncMetaRef.current.rev, outcome.currentRev)
+              : outcome.patches.reduce(
+                  (max, p) => (typeof p.rev === "number" ? Math.max(max, p.rev) : max),
+                  syncMetaRef.current.rev,
+                );
+          syncMetaRef.current = {
+            hydrated: true,
+            authorityNodeId: targetAuthorityId,
+            rev: appliedRev,
+          };
           dispatch({
             type: "APPLY_PATCHES",
             patches: outcome.patches,
@@ -125,6 +179,11 @@ export function useKnowledge({
             syncedAtMs: Date.now(),
           });
         } else {
+          syncMetaRef.current = {
+            hydrated: true,
+            authorityNodeId: targetAuthorityId,
+            rev: Math.max(syncMetaRef.current.rev, outcome.currentRev),
+          };
           dispatch({
             type: "SET_SYNC_STATUS",
             status: "synced",
@@ -134,6 +193,9 @@ export function useKnowledge({
         }
         syncedAuthorityRef.current = targetAuthorityId;
       } catch (err) {
+        if (gen !== syncGenRef.current || targetAuthorityId !== latestAuthorityIdRef.current) {
+          return;
+        }
         const msg = err instanceof Error ? err.message : "Knowledge sync failed";
         dispatch({
           type: "SET_SYNC_STATUS",
@@ -142,32 +204,51 @@ export function useKnowledge({
           error: msg,
         });
       } finally {
-        inFlightSyncRef.current = false;
-        const queuedRev = queuedTargetRevRef.current;
-        queuedTargetRevRef.current = null;
-        if (queuedRev !== null && queuedRev > stateRef.current.rev) {
-          void runSync(targetAuthorityId);
+        if (inFlightGenRef.current === gen) {
+          inFlightGenRef.current = null;
+          const queuedRev = queuedTargetRevRef.current;
+          const queuedForce = queuedForceSnapshotRef.current;
+          queuedTargetRevRef.current = null;
+          queuedForceSnapshotRef.current = false;
+
+          const activeAuthority = latestAuthorityIdRef.current;
+          if (
+            activeAuthority &&
+            latestWsStatusRef.current === "connected" &&
+            gen === syncGenRef.current &&
+            (queuedForce ||
+              (queuedRev !== null && queuedRev > syncMetaRef.current.rev))
+          ) {
+            void runSync(activeAuthority, { forceSnapshot: queuedForce });
+          }
         }
       }
     },
-    [client, wsStatus],
+    [client],
   );
 
-  // Trigger 1: Sync on WS connect/reconnect or when Primary Authority node becomes available.
+  // Trigger 1: Sync on WS connect/reconnect or when Primary Authority node changes / returns online.
   useEffect(() => {
     const prevStatus = prevWsStatusRef.current;
     prevWsStatusRef.current = wsStatus;
+    const prevAuthority = latestAuthorityIdRef.current;
+    latestAuthorityIdRef.current = authorityNodeId;
+    latestWsStatusRef.current = wsStatus;
 
-    if (!client || !authorityNodeId || demoMode) {
+    if (prevAuthority !== authorityNodeId) {
+      syncGenRef.current += 1;
+      queuedTargetRevRef.current = null;
+      queuedForceSnapshotRef.current = false;
+    }
+
+    if (!client || !authorityNodeId) {
+      syncedAuthorityRef.current = null;
       if (stateRef.current.syncStatus !== "offline" && stateRef.current.syncStatus !== "idle") {
         dispatch({
           type: "SET_SYNC_STATUS",
           status: "offline",
           authorityNodeId,
         });
-      }
-      if (!client) {
-        syncedAuthorityRef.current = null;
       }
       return;
     }
@@ -185,18 +266,18 @@ export function useKnowledge({
 
     const reconnected = prevStatus !== "connected";
     const authorityChanged = syncedAuthorityRef.current !== authorityNodeId;
-    if (reconnected || authorityChanged || !stateRef.current.hydrated) {
+    if (reconnected || authorityChanged || !syncMetaRef.current.hydrated) {
       void runSync(authorityNodeId);
     }
-  }, [authorityNodeId, client, demoMode, runSync, wsStatus]);
+  }, [authorityNodeId, client, runSync, wsStatus]);
 
   // Trigger 2: Reactive inbound `knowledge.changed { authorityNodeId, rev }` push.
   useEffect(() => {
-    if (!client || !authorityNodeId || demoMode) return;
+    if (!client || !authorityNodeId) return;
     return client.subscribeChanged((evt) => {
-      if (evt.authorityNodeId !== authorityNodeId) return;
-      if (evt.rev <= stateRef.current.rev) return;
-      if (inFlightSyncRef.current) {
+      if (evt.authorityNodeId !== latestAuthorityIdRef.current) return;
+      if (evt.rev <= syncMetaRef.current.rev) return;
+      if (inFlightGenRef.current === syncGenRef.current) {
         queuedTargetRevRef.current = Math.max(
           queuedTargetRevRef.current ?? 0,
           evt.rev,
@@ -205,15 +286,20 @@ export function useKnowledge({
       }
       void runSync(authorityNodeId);
     });
-  }, [authorityNodeId, client, demoMode, runSync]);
+  }, [authorityNodeId, client, runSync]);
 
-  // Reset store cleanly on disconnect / transport teardown.
+  // Reset store cleanly on disconnect / transport teardown (including Demo Mode).
   useEffect(() => {
-    if (!transport && !demoMode) {
-      dispatch({ type: "RESET" });
+    if (!transport) {
+      syncGenRef.current += 1;
+      inFlightGenRef.current = null;
+      queuedTargetRevRef.current = null;
+      queuedForceSnapshotRef.current = false;
       syncedAuthorityRef.current = null;
+      syncMetaRef.current = { hydrated: false, authorityNodeId: null, rev: 0 };
+      dispatch({ type: "RESET" });
     }
-  }, [demoMode, transport]);
+  }, [transport]);
 
   const refresh = useCallback(
     async (forceSnapshot = false) => {
@@ -230,13 +316,18 @@ export function useKnowledge({
       ops: FileSessionOp[],
       reason: string,
     ): Promise<boolean> => {
-      if (!client || !authorityNodeId || wsStatus !== "connected") {
+      if (!client || !authorityNodeId || latestWsStatusRef.current !== "connected") {
         onErrorRef.current?.("Primary knowledge authority is offline.");
         return false;
       }
 
+      const prevRev = syncMetaRef.current.rev;
+      const prevOverlay = stateRef.current.overlaysBySessionKey[sessionKey] ?? null;
+      const prevTagsById = stateRef.current.tagsById;
+      const commitGen = syncGenRef.current;
+
       const patch = buildCurationPatch({
-        baseRev: stateRef.current.rev,
+        baseRev: prevRev,
         actor: "user",
         deviceId: deviceId?.trim() || "polyglot-web",
         ops,
@@ -248,35 +339,73 @@ export function useKnowledge({
 
       try {
         const { response } = await client.commitPatch(authorityNodeId, patch);
+        if (commitGen !== syncGenRef.current) {
+          return false;
+        }
         if (!response.ok) {
+          dispatch({
+            type: "ROLLBACK_OPTIMISTIC",
+            sessionKey,
+            prevOverlay,
+            prevTagsById,
+          });
           onErrorRef.current?.(
             response.error || response.conflictCode || "Knowledge update rejected",
           );
-          await runSync(authorityNodeId, { forceSnapshot: true });
+          if (latestWsStatusRef.current === "connected") {
+            await runSync(authorityNodeId, { forceSnapshot: true });
+          }
           return false;
         }
-        dispatch({
-          type: "APPLY_PATCHES",
-          patches: [{ ...patch, rev: response.rev }],
-          currentRev: response.rev,
-          syncedAtMs: Date.now(),
-        });
+
+        if (response.rev === prevRev + 1 && !response.duplicate) {
+          syncMetaRef.current = {
+            hydrated: true,
+            authorityNodeId,
+            rev: response.rev,
+          };
+          dispatch({
+            type: "ACK_OPTIMISTIC_COMMIT",
+            rev: response.rev,
+            syncedAtMs: Date.now(),
+          });
+        } else if (latestWsStatusRef.current === "connected") {
+          // Concurrent peer commit(s) landed before our patch (rev > prevRev + 1)
+          // or idempotent duplicate: replay exact Authority order from prevRev.
+          dispatch({
+            type: "ROLLBACK_OPTIMISTIC",
+            sessionKey,
+            prevOverlay,
+            prevTagsById,
+          });
+          await runSync(authorityNodeId);
+        }
         return true;
       } catch (err) {
-        const msg = err instanceof Error ? err.message : "Failed to save knowledge update";
-        onErrorRef.current?.(msg);
-        await runSync(authorityNodeId, { forceSnapshot: true });
+        if (commitGen === syncGenRef.current) {
+          dispatch({
+            type: "ROLLBACK_OPTIMISTIC",
+            sessionKey,
+            prevOverlay,
+            prevTagsById,
+          });
+          const msg = err instanceof Error ? err.message : "Failed to save knowledge update";
+          onErrorRef.current?.(msg);
+          if (latestWsStatusRef.current === "connected") {
+            await runSync(authorityNodeId, { forceSnapshot: true });
+          }
+        }
         return false;
       } finally {
         setMutatingSessionKey((cur) => (cur === sessionKey ? null : cur));
       }
     },
-    [authorityNodeId, client, deviceId, runSync, wsStatus],
+    [authorityNodeId, client, deviceId, runSync],
   );
 
   const fileSession = useCallback(
     async (input: FileSessionMutationInput): Promise<boolean> => {
-      const sessionKey = `${input.anchor.nodeId}::${input.anchor.sessionId}`;
+      const sessionKey = sourceAnchorSessionKey(input.anchor);
       const op: FileSessionOp = {
         op: "file_session",
         anchor: {
@@ -299,7 +428,7 @@ export function useKnowledge({
 
   const toggleSessionPin = useCallback(
     async (anchor: SourceAnchor, nextPinned: boolean): Promise<boolean> => {
-      const sessionKey = `${anchor.nodeId}::${anchor.sessionId}`;
+      const sessionKey = sourceAnchorSessionKey(anchor);
       const op: FileSessionOp = {
         op: "file_session",
         anchor: {

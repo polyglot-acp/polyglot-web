@@ -30,8 +30,8 @@ import {
   type KnowledgeState,
 } from "./knowledgeStore";
 import { SessionFilingPopover } from "./SessionFilingPopover";
+import { sourceAnchorSessionKey, type SourceAnchor } from "./types";
 import type { FileSessionMutationInput } from "./useKnowledge";
-import type { SourceAnchor } from "./types";
 import "./knowledge.css";
 
 export type KnowledgeSubViewMode = "topics" | "time";
@@ -68,10 +68,10 @@ function folderColorHex(colorToken?: string | null): string | undefined {
   return FOLDER_COLOR_SWATCH[colorToken.trim().toLowerCase()];
 }
 
-function formatCompactAge(timestampMs: number, nowMs: number): string {
+function formatCompactAge(timestampMs: number, nowMs: number, nowLabel: string): string {
   if (!timestampMs || timestampMs <= 0) return "";
   const diffSec = Math.max(0, Math.floor((nowMs - timestampMs) / 1000));
-  if (diffSec < 60) return "now";
+  if (diffSec < 60) return nowLabel;
   if (diffSec < 3600) return `${Math.floor(diffSec / 60)}m`;
   if (diffSec < 86400) return `${Math.floor(diffSec / 3600)}h`;
   return `${Math.floor(diffSec / 86400)}d`;
@@ -146,7 +146,7 @@ export function KnowledgeSidebarSection({
 
   const activeSessionItem = useMemo(() => {
     if (!activeRemoteRef) return null;
-    const key = `${activeRemoteRef.nodeId}::${activeRemoteRef.sessionId}`;
+    const key = sourceAnchorSessionKey(activeRemoteRef);
     return allItems.find((i) => i.sessionKey === key) ?? null;
   }, [activeRemoteRef, allItems]);
 
@@ -167,10 +167,10 @@ export function KnowledgeSidebarSection({
     const visibleTags = item.topicTags.slice(0, 3);
     const extraTags = Math.max(0, item.topicTags.length - visibleTags.length);
     const ageLabel = item.hasPendingApproval
-      ? "approval"
+      ? km.statusApproval
       : item.isLive
-        ? "live"
-        : formatCompactAge(item.updatedAtMs, effectiveNowMs);
+        ? km.statusLive
+        : formatCompactAge(item.updatedAtMs, effectiveNowMs, km.ageNow);
 
     return (
       <div
@@ -230,7 +230,7 @@ export function KnowledgeSidebarSection({
         <div className="kb-session-actions">
           <button
             type="button"
-            className={`kb-row-action-btn ${item.userPinned ? "active" : ""}`}
+            className={`kb-icon-btn compact ${item.userPinned ? "pinned" : ""}`}
             disabled={!isAuthorityOnline || isMutating}
             title={km.pinLabel}
             aria-label={`${km.pinLabel}: ${item.title}`}
@@ -248,6 +248,8 @@ export function KnowledgeSidebarSection({
           <SessionFilingPopover
             item={item}
             state={state}
+            activeFolders={activeFolders}
+            activeTags={activeTags}
             messages={km}
             disabled={!isAuthorityOnline}
             saving={isMutating}
@@ -255,7 +257,7 @@ export function KnowledgeSidebarSection({
             trigger={
               <button
                 type="button"
-                className="kb-row-action-btn"
+                className="kb-icon-btn compact"
                 disabled={!isAuthorityOnline}
                 title={km.filePopoverTitle}
                 aria-label={`${km.fileAction}: ${item.title}`}
@@ -295,12 +297,16 @@ export function KnowledgeSidebarSection({
     <div className="kb-section" data-testid="knowledge-sidebar-section">
       {/* Sub-view switcher (Topics vs Time) + sync status */}
       <div className="kb-toolbar">
-        <div className="kb-subview-tabs" role="tablist" aria-label="Knowledge view mode">
+        <div
+          className="sidebar-mode-switch kb-subview-tabs"
+          role="tablist"
+          aria-label="Knowledge view mode"
+        >
           <button
             type="button"
             role="tab"
             aria-selected={subView === "topics"}
-            className={`kb-subview-tab ${subView === "topics" ? "active" : ""}`}
+            className={`sidebar-mode-btn kb-subview-tab ${subView === "topics" ? "active" : ""}`}
             onClick={() => setSubView("topics")}
           >
             <Folder size={11.5} />
@@ -310,7 +316,7 @@ export function KnowledgeSidebarSection({
             type="button"
             role="tab"
             aria-selected={subView === "time"}
-            className={`kb-subview-tab ${subView === "time" ? "active" : ""}`}
+            className={`sidebar-mode-btn kb-subview-tab ${subView === "time" ? "active" : ""}`}
             onClick={() => setSubView("time")}
           >
             <Clock size={11.5} />
@@ -370,6 +376,8 @@ export function KnowledgeSidebarSection({
           <SessionFilingPopover
             item={activeSessionItem}
             state={state}
+            activeFolders={activeFolders}
+            activeTags={activeTags}
             messages={km}
             saving={mutatingSessionKey === activeSessionItem.sessionKey}
             onSave={onFileSession}
@@ -387,7 +395,7 @@ export function KnowledgeSidebarSection({
       {activeTags.length > 0 && (
         <div className="kb-tag-bar" role="group" aria-label={km.tagsLabel}>
           <Tag size={10.5} className="kb-tag-bar-icon" aria-hidden="true" />
-          <div className="kb-tag-bar-chips">
+          <div className="kb-chip-list">
             {activeTags.slice(0, 12).map((tag) => {
               const selected = selectedTagFilter === tag.id;
               return (
@@ -395,7 +403,7 @@ export function KnowledgeSidebarSection({
                   key={tag.id}
                   type="button"
                   aria-pressed={selected}
-                  className={`kb-filter-chip ${selected ? "active" : ""}`}
+                  className={`kb-chip sm ${selected ? "active" : ""}`}
                   onClick={() => setSelectedTagFilter(selected ? null : tag.id)}
                 >
                   <span>#{tag.canonicalName}</span>
@@ -408,7 +416,7 @@ export function KnowledgeSidebarSection({
 
       {/* Quick folder filter strip in Time view */}
       {subView === "time" && activeFolders.length > 0 && (
-        <div className="kb-folder-filter-bar">
+        <div className="kb-chip-list">
           {activeFolders.slice(0, 8).map((folder) => {
             const selected = selectedFolderFilter === folder.id;
             const swatch = folderColorHex(folder.colorToken);
@@ -417,7 +425,7 @@ export function KnowledgeSidebarSection({
                 key={folder.id}
                 type="button"
                 aria-pressed={selected}
-                className={`kb-filter-chip ${selected ? "active" : ""}`}
+                className={`kb-chip sm ${selected ? "active" : ""}`}
                 onClick={() => setSelectedFolderFilter(selected ? null : folder.id)}
               >
                 {swatch && (
@@ -434,7 +442,7 @@ export function KnowledgeSidebarSection({
           <button
             type="button"
             aria-pressed={selectedFolderFilter === INBOX_FOLDER_ID}
-            className={`kb-filter-chip ${selectedFolderFilter === INBOX_FOLDER_ID ? "active" : ""}`}
+            className={`kb-chip sm ${selectedFolderFilter === INBOX_FOLDER_ID ? "active" : ""}`}
             onClick={() =>
               setSelectedFolderFilter(
                 selectedFolderFilter === INBOX_FOLDER_ID ? null : INBOX_FOLDER_ID,

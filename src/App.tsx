@@ -420,7 +420,6 @@ export function App() {
     wsStatus: c2c.wsStatus,
     nodes,
     deviceId: me?.device?.id,
-    demoMode: Boolean(connection?.demoMode),
     onError: reportError,
   });
 

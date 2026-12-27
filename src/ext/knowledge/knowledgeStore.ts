@@ -6,8 +6,6 @@ import {
   type CurationOp,
   type CurationPatch,
   type FolderPolicy,
-  type KnowledgeCard,
-  type KnowledgeEdge,
   type KnowledgeSnapshot,
   type SessionOverlay,
   type SourceAnchor,
@@ -17,6 +15,8 @@ import {
 } from "./types";
 
 export const INBOX_FOLDER_ID = "__inbox__" as const;
+
+const EMPTY_TAGS: string[] = [];
 
 export type KnowledgeSyncStatus = "idle" | "syncing" | "synced" | "offline" | "error";
 
@@ -40,8 +40,6 @@ export interface KnowledgeState {
   tagsById: Record<string, TagEntry>;
   aliasesByNorm: Record<string, TagAlias>;
   overlaysBySessionKey: Record<string, SessionOverlay>;
-  cardsById: Record<string, KnowledgeCard>;
-  edgesById: Record<string, KnowledgeEdge>;
 }
 
 export type KnowledgeAction =
@@ -66,6 +64,17 @@ export type KnowledgeAction =
   | {
       type: "APPLY_OPTIMISTIC_PATCH";
       patch: CurationPatch;
+    }
+  | {
+      type: "ACK_OPTIMISTIC_COMMIT";
+      rev: number;
+      syncedAtMs?: number;
+    }
+  | {
+      type: "ROLLBACK_OPTIMISTIC";
+      sessionKey: string;
+      prevOverlay: SessionOverlay | null;
+      prevTagsById: Record<string, TagEntry>;
     };
 
 export interface KnowledgeSessionItem {
@@ -207,7 +216,7 @@ export function getTagDisplayLabel(
 }
 
 // ============================================================================
-// Pure Reducer & Patch Application
+// Pure Reducer & Patch Application (Stage 1 parity with polyglot_core)
 // ============================================================================
 
 export function createInitialKnowledgeState(): KnowledgeState {
@@ -222,8 +231,6 @@ export function createInitialKnowledgeState(): KnowledgeState {
     tagsById: {},
     aliasesByNorm: {},
     overlaysBySessionKey: {},
-    cardsById: {},
-    edgesById: {},
   };
 }
 
@@ -239,29 +246,11 @@ function listEquals(a: readonly string[], b: readonly string[]): boolean {
   return true;
 }
 
-function mergeAnchors(
-  existing: readonly SourceAnchor[],
-  incoming: readonly SourceAnchor[],
-): SourceAnchor[] {
-  const byKey = new Map<string, SourceAnchor>();
-  for (const anchor of [...existing, ...incoming]) {
-    const key = anchor.entryId
-      ? `${sourceAnchorSessionKey(anchor)}::${anchor.entryId}`
-      : sourceAnchorSessionKey(anchor);
-    if (!byKey.has(key)) {
-      byKey.set(key, anchor);
-    }
-  }
-  return Array.from(byKey.values());
-}
-
 interface MutableKnowledgeDraft {
   foldersById: Record<string, TopicFolder>;
   tagsById: Record<string, TagEntry>;
   aliasesByNorm: Record<string, TagAlias>;
   overlaysBySessionKey: Record<string, SessionOverlay>;
-  cardsById: Record<string, KnowledgeCard>;
-  edgesById: Record<string, KnowledgeEdge>;
 }
 
 function ensureResolvedTags(
@@ -295,27 +284,6 @@ function ensureResolvedTags(
     }
   }
   return resolved;
-}
-
-function recomputeTagUsageCounts(draft: MutableKnowledgeDraft): void {
-  const counts = new Map<string, number>();
-  for (const overlay of Object.values(draft.overlaysBySessionKey)) {
-    for (const tagId of overlay.topicTags) {
-      counts.set(tagId, (counts.get(tagId) ?? 0) + 1);
-    }
-  }
-  for (const card of Object.values(draft.cardsById)) {
-    if (card.deletedAtMs != null) continue;
-    for (const tagId of card.topicTags) {
-      counts.set(tagId, (counts.get(tagId) ?? 0) + 1);
-    }
-  }
-  for (const [tagId, tag] of Object.entries(draft.tagsById)) {
-    const usageCount = counts.get(tagId) ?? 0;
-    if (tag.usageCount !== usageCount) {
-      draft.tagsById[tagId] = { ...tag, usageCount };
-    }
-  }
 }
 
 function applySingleOp(
@@ -456,14 +424,16 @@ function applySingleOp(
       }
 
       let nextPinned = existing?.userPinned ?? false;
-      if (typeof op.userPinned === "boolean") {
-        if (isHumanActor(actor)) {
-          nextPinned = op.userPinned;
-        }
+      if (typeof op.userPinned === "boolean" && isHumanActor(actor)) {
+        nextPinned = op.userPinned;
       }
 
       draft.overlaysBySessionKey[key] = {
-        anchor: { nodeId: anchor.nodeId, sessionId: anchor.sessionId, entryId: anchor.entryId ?? null },
+        anchor: {
+          nodeId: anchor.nodeId,
+          sessionId: anchor.sessionId,
+          entryId: anchor.entryId ?? null,
+        },
         folderId: nextFolderId,
         topicTags: nextTags,
         digestSummary: nextDigest,
@@ -554,7 +524,7 @@ function applySingleOp(
         draft.tagsById[aliasTagId] = { ...oldTag, status: "pruned" };
       }
 
-      // Fold references across overlays, folders, and cards transparently
+      // Fold references across overlays and folders transparently
       for (const [key, overlay] of Object.entries(draft.overlaysBySessionKey)) {
         const folded = resolveAndCapTags(
           overlay.topicTags,
@@ -576,16 +546,6 @@ function applySingleOp(
           draft.foldersById[fId] = { ...folder, anchorTags: folded };
         }
       }
-      for (const [cId, card] of Object.entries(draft.cardsById)) {
-        const folded = resolveAndCapTags(
-          card.topicTags,
-          draft.tagsById,
-          draft.aliasesByNorm,
-        );
-        if (!listEquals(folded, card.topicTags)) {
-          draft.cardsById[cId] = { ...card, topicTags: folded };
-        }
-      }
       return;
     }
 
@@ -597,87 +557,9 @@ function applySingleOp(
       return;
     }
 
-    case "upsert_card": {
-      const incoming = (op.card ?? op) as unknown as Partial<KnowledgeCard>;
-      if (
-        !incoming.id?.trim() ||
-        !incoming.title?.trim() ||
-        !Array.isArray(incoming.anchors) ||
-        incoming.anchors.length === 0
-      ) {
-        return;
-      }
-      const existing = draft.cardsById[incoming.id];
-      if (existing && existing.userPinned && !isHumanActor(actor)) {
-        draft.cardsById[incoming.id] = {
-          ...existing,
-          anchors: mergeAnchors(existing.anchors, incoming.anchors),
-          topicTags: ensureResolvedTags(
-            draft,
-            [...existing.topicTags, ...(incoming.topicTags ?? [])],
-            nowMs,
-          ),
-          updatedAtMs: nowMs,
-        };
-        return;
-      }
-      draft.cardsById[incoming.id] = {
-        id: incoming.id,
-        folderId: incoming.folderId ?? existing?.folderId ?? null,
-        title: incoming.title,
-        summary: incoming.summary ?? existing?.summary ?? "",
-        entities: Array.isArray(incoming.entities) ? incoming.entities : (existing?.entities ?? []),
-        topicTags: ensureResolvedTags(
-          draft,
-          [...(existing?.topicTags ?? []), ...(incoming.topicTags ?? [])],
-          nowMs,
-        ),
-        anchors: existing
-          ? mergeAnchors(existing.anchors, incoming.anchors)
-          : incoming.anchors,
-        scope: incoming.scope ?? existing?.scope ?? null,
-        userPinned: isHumanActor(actor)
-          ? Boolean(incoming.userPinned)
-          : (existing?.userPinned ?? false),
-        createdAtMs: existing?.createdAtMs ?? incoming.createdAtMs ?? nowMs,
-        updatedAtMs: nowMs,
-        deletedAtMs: null,
-      };
+    default:
+      // Stage 2+ ops (e.g. cards/edges) are safely no-ops in Stage 1 projection.
       return;
-    }
-
-    case "delete_card": {
-      const cardId = (op.cardId ?? op.id ?? "").trim();
-      const existing = draft.cardsById[cardId];
-      if (!existing || existing.deletedAtMs != null) return;
-      if (existing.userPinned && !isHumanActor(actor)) return;
-      draft.cardsById[cardId] = { ...existing, deletedAtMs: nowMs, updatedAtMs: nowMs };
-      return;
-    }
-
-    case "upsert_edge": {
-      const incoming = (op.edge ?? op) as unknown as Partial<KnowledgeEdge>;
-      if (!incoming.id?.trim() || !incoming.fromId?.trim() || !incoming.toId?.trim()) return;
-      draft.edgesById[incoming.id] = {
-        id: incoming.id,
-        fromId: incoming.fromId,
-        toId: incoming.toId,
-        kind: incoming.kind ?? "related_to",
-        scope: incoming.scope ?? null,
-        createdBy: actor,
-        createdAtMs: incoming.createdAtMs && incoming.createdAtMs > 0 ? incoming.createdAtMs : nowMs,
-        deletedAtMs: null,
-      };
-      return;
-    }
-
-    case "delete_edge": {
-      const edgeId = (op.edgeId ?? op.id ?? "").trim();
-      const existing = draft.edgesById[edgeId];
-      if (!existing || existing.deletedAtMs != null) return;
-      draft.edgesById[edgeId] = { ...existing, deletedAtMs: nowMs };
-      return;
-    }
   }
 }
 
@@ -686,7 +568,6 @@ function applyPatchToDraft(draft: MutableKnowledgeDraft, patch: CurationPatch): 
   for (const op of patch.ops) {
     applySingleOp(draft, op, patch.actor, nowMs);
   }
-  recomputeTagUsageCounts(draft);
 }
 
 export function applyKnowledgeSnapshot(
@@ -710,14 +591,6 @@ export function applyKnowledgeSnapshot(
   for (const overlay of snapshot.overlays) {
     overlaysBySessionKey[sourceAnchorSessionKey(overlay.anchor)] = overlay;
   }
-  const cardsById: Record<string, KnowledgeCard> = {};
-  for (const card of snapshot.cards ?? []) {
-    cardsById[card.id] = card;
-  }
-  const edgesById: Record<string, KnowledgeEdge> = {};
-  for (const edge of snapshot.edges ?? []) {
-    edgesById[edge.id] = edge;
-  }
 
   return {
     ...state,
@@ -731,8 +604,6 @@ export function applyKnowledgeSnapshot(
     tagsById,
     aliasesByNorm,
     overlaysBySessionKey,
-    cardsById,
-    edgesById,
   };
 }
 
@@ -746,8 +617,6 @@ export function applyKnowledgePatches(
     tagsById: { ...state.tagsById },
     aliasesByNorm: { ...state.aliasesByNorm },
     overlaysBySessionKey: { ...state.overlaysBySessionKey },
-    cardsById: { ...state.cardsById },
-    edgesById: { ...state.edgesById },
   };
 
   let nextRev = state.rev;
@@ -763,7 +632,9 @@ export function applyKnowledgePatches(
     }
   }
 
-  if (advanceRev && typeof opts?.currentRev === "number") {
+  // Only advance directly to `currentRev` when no patches were returned;
+  // non-empty pages advance strictly to the highest applied patch rev.
+  if (advanceRev && patches.length === 0 && typeof opts?.currentRev === "number") {
     nextRev = Math.max(nextRev, opts.currentRev);
   }
 
@@ -807,6 +678,28 @@ export function knowledgeReducer(
       return applyKnowledgePatches(state, [action.patch], {
         advanceRev: false,
       });
+    case "ACK_OPTIMISTIC_COMMIT":
+      return {
+        ...state,
+        rev: Math.max(state.rev, action.rev),
+        hydrated: true,
+        syncStatus: "synced",
+        lastSyncedAtMs: action.syncedAtMs ?? state.lastSyncedAtMs,
+        lastError: null,
+      };
+    case "ROLLBACK_OPTIMISTIC": {
+      const nextOverlays = { ...state.overlaysBySessionKey };
+      if (action.prevOverlay) {
+        nextOverlays[action.sessionKey] = action.prevOverlay;
+      } else {
+        delete nextOverlays[action.sessionKey];
+      }
+      return {
+        ...state,
+        overlaysBySessionKey: nextOverlays,
+        tagsById: action.prevTagsById,
+      };
+    }
   }
 }
 
@@ -947,7 +840,7 @@ export function buildKnowledgeSessionItems(
       isOnlineNode: Boolean(node && node.online !== false && node.status !== "offline"),
       folderId: activeFolder ? activeFolder.id : null,
       folderName: activeFolder ? activeFolder.name : null,
-      topicTags: overlay?.topicTags ?? [],
+      topicTags: overlay?.topicTags ?? EMPTY_TAGS,
       digestSummary: overlay?.digestSummary ?? null,
       userPinned: Boolean(overlay?.userPinned),
       updatedAtMs,

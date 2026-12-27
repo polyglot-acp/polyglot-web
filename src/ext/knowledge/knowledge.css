@@ -1,9 +1,10 @@
 /* ============================================================================
  * ADR 0016 Knowledge & Session Taxonomy Thin Sidebar Projection
- * Strictly scoped under `.kb-*` classes using shared Aerospace tokens.
+ * Scoped under `.kb-*` using shared Aerospace tokens & `.sidebar-mode-*`.
  * ============================================================================ */
 
-.kb-section {
+.kb-section,
+.kb-groups {
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -17,38 +18,15 @@
 }
 
 .kb-subview-tabs {
-  display: inline-flex;
   flex: 1;
-  padding: 2px;
-  border-radius: var(--radius-xs);
-  background: var(--bg-canvas);
-  border: 1px solid var(--border-subtle);
-  gap: 2px;
 }
 
 .kb-subview-tab {
-  flex: 1;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 5px;
-  height: 24px;
-  padding: 0 7px;
-  border-radius: 4px;
   font-size: 11px;
-  font-weight: 500;
-  color: var(--text-secondary);
-  transition: background var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
-}
-
-.kb-subview-tab:hover {
-  color: var(--text-primary);
-}
-
-.kb-subview-tab.active {
-  background: var(--bg-elevated);
-  color: var(--text-primary);
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.16);
 }
 
 .kb-icon-btn {
@@ -62,13 +40,27 @@
   transition: background var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
 }
 
+.kb-icon-btn.compact {
+  width: 24px;
+  height: 24px;
+  border-radius: 5px;
+}
+
 .kb-icon-btn:hover:not(:disabled) {
   background: var(--bg-hover);
   color: var(--text-primary);
 }
 
+.kb-icon-btn.compact:hover:not(:disabled) {
+  background: var(--bg-elevated);
+}
+
+.kb-icon-btn.pinned {
+  color: var(--accent-secondary);
+}
+
 .kb-icon-btn:disabled {
-  opacity: 0.45;
+  opacity: 0.4;
   cursor: not-allowed;
 }
 
@@ -94,7 +86,13 @@
   font-size: 11px;
 }
 
-.kb-error-text {
+.kb-error-text,
+.kb-active-pill-folder,
+.kb-active-pill-tags,
+.kb-group-name,
+.kb-session-title,
+.kb-session-digest,
+.kb-popover-session-preview {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -133,18 +131,12 @@
   gap: 4px;
   font-weight: 500;
   color: var(--text-primary);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 
 .kb-active-pill-tags {
   font-family: var(--font-mono);
   font-size: 10px;
   color: var(--text-muted);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 
 .kb-active-pill-btn {
@@ -177,38 +169,48 @@
   flex-shrink: 0;
 }
 
-.kb-tag-bar-chips,
-.kb-folder-filter-bar {
+.kb-chip-list {
   display: flex;
   flex-wrap: wrap;
   gap: 4px;
   min-width: 0;
 }
 
-.kb-filter-chip {
+.kb-chip {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  height: 20px;
+  gap: 3px;
+  height: 22px;
   padding: 0 7px;
   border-radius: var(--radius-pill);
   background: var(--bg-canvas);
   border: 1px solid var(--border-subtle);
   color: var(--text-secondary);
   font-family: var(--font-mono);
-  font-size: 10px;
+  font-size: 10.5px;
   transition: background var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
 }
 
-.kb-filter-chip:hover {
+.kb-chip.sm {
+  height: 20px;
+  gap: 4px;
+  font-size: 10px;
+}
+
+.kb-chip:hover:not(:disabled) {
   background: var(--bg-hover);
   color: var(--text-primary);
 }
 
-.kb-filter-chip.active {
+.kb-chip.active {
   background: var(--bg-accent-subtle);
   border-color: color-mix(in srgb, var(--accent-primary) 50%, transparent);
   color: var(--accent-primary);
+}
+
+.kb-chip:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 .kb-color-dot {
@@ -238,13 +240,8 @@
   color: var(--text-primary);
 }
 
-.kb-groups {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.kb-group {
+.kb-group,
+.kb-group-items {
   display: flex;
   flex-direction: column;
   gap: 2px;
@@ -278,12 +275,10 @@
 .kb-group-name {
   flex: 1;
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
-.kb-folder-pin-icon {
+.kb-folder-pin-icon,
+.kb-row-pin-badge {
   color: var(--accent-secondary);
   flex-shrink: 0;
 }
@@ -308,12 +303,6 @@
   color: var(--text-muted);
 }
 
-.kb-group-items {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
 .kb-group-empty {
   padding: 3px 20px;
   font-size: 11px;
@@ -325,6 +314,7 @@
   display: flex;
   align-items: flex-start;
   gap: 2px;
+  min-width: 0;
   border-radius: var(--radius-sm);
   transition: background var(--dur-fast) var(--ease-out);
 }
@@ -366,20 +356,12 @@
   min-width: 0;
 }
 
-.kb-row-pin-badge {
-  color: var(--accent-secondary);
-  flex-shrink: 0;
-}
-
 .kb-session-title {
   flex: 1;
   min-width: 0;
   font-size: 12px;
   font-weight: 500;
   color: var(--text-primary);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .kb-session-age {
@@ -401,9 +383,6 @@
   font-size: 11px;
   line-height: 1.35;
   color: var(--text-secondary);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .kb-session-meta {
@@ -449,6 +428,7 @@
   gap: 1px;
   padding: 5px 4px 0 0;
   opacity: 0.65;
+  flex-shrink: 0;
   transition: opacity var(--dur-fast) var(--ease-out);
 }
 
@@ -457,28 +437,10 @@
   opacity: 1;
 }
 
-.kb-row-action-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 22px;
-  height: 22px;
-  border-radius: 5px;
-  color: var(--text-muted);
-}
-
-.kb-row-action-btn:hover:not(:disabled) {
-  background: var(--bg-elevated);
-  color: var(--text-primary);
-}
-
-.kb-row-action-btn.active {
-  color: var(--accent-secondary);
-}
-
-.kb-row-action-btn:disabled {
-  opacity: 0.35;
-  cursor: not-allowed;
+@media (max-width: 640px) {
+  .kb-session-actions {
+    opacity: 1;
+  }
 }
 
 /* Offline / No-Authority Empty State */
@@ -537,7 +499,8 @@
   gap: 10px;
 }
 
-.kb-popover-header {
+.kb-popover-header,
+.kb-field-label-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -551,9 +514,6 @@
 .kb-popover-session-preview {
   font-size: 11.5px;
   color: var(--text-secondary);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
   padding-bottom: 6px;
   border-bottom: 1px solid var(--border-subtle);
 }
@@ -562,12 +522,6 @@
   display: flex;
   flex-direction: column;
   gap: 5px;
-}
-
-.kb-field-label-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
 }
 
 .kb-field-label {
@@ -645,42 +599,6 @@
 .kb-pin-hint {
   font-size: 10.5px;
   color: var(--text-muted);
-}
-
-.kb-chip-list {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-}
-
-.kb-tag-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  height: 22px;
-  padding: 0 7px;
-  border-radius: var(--radius-pill);
-  background: var(--bg-canvas);
-  border: 1px solid var(--border-subtle);
-  color: var(--text-secondary);
-  font-family: var(--font-mono);
-  font-size: 10.5px;
-}
-
-.kb-tag-chip:hover:not(:disabled) {
-  background: var(--bg-hover);
-  color: var(--text-primary);
-}
-
-.kb-tag-chip.selected {
-  background: var(--bg-accent-subtle);
-  border-color: color-mix(in srgb, var(--accent-primary) 48%, transparent);
-  color: var(--accent-primary);
-}
-
-.kb-tag-chip:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
 }
 
 .kb-tag-input-row {

@@ -25,7 +25,7 @@ const goldenSnapshot = (
 ).snapshot;
 
 describe("knowledgeStore", () => {
-  it("hydrates golden snapshot, folds aliases on merge_tag_alias, and filters via alias folding", () => {
+  it("hydrates golden snapshot, folds aliases without corrupting tag counts, and does not skip revs on partial patch pages", () => {
     let state = knowledgeReducer(createInitialKnowledgeState(), {
       type: "APPLY_SNAPSHOT",
       snapshot: goldenSnapshot,
@@ -37,13 +37,14 @@ describe("knowledgeStore", () => {
     expect(Object.keys(state.foldersById)).toHaveLength(2);
     expect(getTagDisplayLabel("tag-table-tennis", state.tagsById)).toBe("table-tennis");
     expect(normalizeTagName("  #Table_Tennis  ")).toBe("table-tennis");
+    expect(state.tagsById["tag-polyglot"]?.usageCount).toBe(12);
 
     // Alias "pingpong" already exists in golden snapshot
     expect(
       resolveTagToCanonicalId("#PingPong", state.tagsById, state.aliasesByNorm),
     ).toBe("tag-table-tennis");
 
-    // Apply rev 8 merge_tag_alias patch ("tt" -> "tag-table-tennis")
+    // Apply rev 8 merge_tag_alias patch with currentRev=10 -> rev stops at 8 (never skips 9..10)
     const aliasPatch: CurationPatch = {
       patchId: "patch-compact-8",
       clientOpId: "op-compact-008",
@@ -64,10 +65,11 @@ describe("knowledgeStore", () => {
     state = knowledgeReducer(state, {
       type: "APPLY_PATCHES",
       patches: [aliasPatch],
-      currentRev: 8,
+      currentRev: 10,
     });
 
     expect(state.rev).toBe(8);
+    expect(state.tagsById["tag-polyglot"]?.usageCount).toBe(12);
     expect(resolveTagToCanonicalId("TT", state.tagsById, state.aliasesByNorm)).toBe(
       "tag-table-tennis",
     );
@@ -116,7 +118,7 @@ describe("knowledgeStore", () => {
     expect(inbox.map((i) => i.sessionId)).toEqual(["sess_arch_1"]);
   });
 
-  it("enforces userPinned immutability against non-human agent patches while permitting user updates", () => {
+  it("enforces userPinned immutability during authority patch replay while permitting user updates", () => {
     let state = knowledgeReducer(createInitialKnowledgeState(), {
       type: "APPLY_SNAPSHOT",
       snapshot: goldenSnapshot,
@@ -155,7 +157,7 @@ describe("knowledgeStore", () => {
     const key = "dev_pda_android::sess_bca13bde1ae0e133";
     expect(state.overlaysBySessionKey[key]?.userPinned).toBe(true);
 
-    // Agent attempts to move folder and unpin -> MUST be blocked
+    // Agent attempts to move folder and unpin -> MUST be blocked to stay converged with Authority
     state = knowledgeReducer(state, {
       type: "APPLY_PATCHES",
       currentRev: 9,
@@ -261,7 +263,6 @@ describe("knowledgeStore", () => {
     const timeGroups = groupSessionsByTimeWindow(items, nowMs);
 
     expect(timeGroups.map((g) => g.bucket)).toEqual(["today", "week", "month", "earlier"]);
-    // Within Today, pinned session ranks ahead of newer unpinned session
     expect(timeGroups[0].items.map((i) => i.sessionId)).toEqual([
       "s-today-pinned",
       "s-today-newer",
