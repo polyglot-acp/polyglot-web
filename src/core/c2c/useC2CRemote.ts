@@ -134,6 +134,7 @@ export function useC2CRemote({
   onRemoteSelected,
 }: UseC2CRemoteOptions) {
   const [wsStatus, setWsStatus] = useState<HubSocketStatus>("disconnected");
+  const [hubSocket, setHubSocket] = useState<HubSocket | null>(null);
   const [activeRemoteRef, setActiveRemoteRef] = useState<RemoteSessionRef | null>(null);
   const [remoteSessionsByKey, setRemoteSessionsByKey] = useState<
     Record<string, RemoteSessionState>
@@ -242,6 +243,7 @@ export function useC2CRemote({
     if (!client || !connection || connection.demoMode) {
       hubSocketRef.current?.close();
       hubSocketRef.current = null;
+      setHubSocket(null);
       setWsStatus("disconnected");
       return;
     }
@@ -618,6 +620,7 @@ export function useC2CRemote({
     });
 
     hubSocketRef.current = socket;
+    setHubSocket(socket);
     socket.connect();
 
     const currentRef = activeRemoteRefCurrent.current;
@@ -631,6 +634,7 @@ export function useC2CRemote({
       socket.close();
       if (hubSocketRef.current === socket) {
         hubSocketRef.current = null;
+        setHubSocket(null);
       }
       setWsStatus("disconnected");
     };
@@ -659,6 +663,7 @@ export function useC2CRemote({
     demoRemoteAbortRef.current = null;
     hubSocketRef.current?.close();
     hubSocketRef.current = null;
+    setHubSocket(null);
     setWsStatus("disconnected");
     setActiveRemoteRef(null);
     setRemoteSessionsByKey({});
@@ -4026,6 +4031,7 @@ export function useC2CRemote({
 
   return {
     wsStatus,
+    hubSocket,
     activeRemoteRef,
     activeRemoteSession,
     activeRemoteNode,

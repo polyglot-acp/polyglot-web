@@ -54,9 +54,11 @@ import { AerospaceAtmosphere } from "./core/ui/AerospaceAtmosphere";
 import { ProviderGlyph } from "./core/ui/ProviderGlyph";
 import { SupernovaCompassMark } from "./core/ui/SupernovaCompassMark";
 import { DEFAULT_ATMOSPHERE_PLUGIN_ID } from "./core/ui/atmosphere/registry";
-import { Sidebar, type ActivePage } from "./core/ui/Sidebar";
+import { Sidebar, type ActivePage, type SidebarViewMode } from "./core/ui/Sidebar";
 import { CloudTranscriptView } from "./ext/chat/CloudTranscriptView";
 import { useCloudChat } from "./ext/chat/useCloudChat";
+import { KnowledgeSidebarSection } from "./ext/knowledge/KnowledgeSidebarSection";
+import { useKnowledge } from "./ext/knowledge/useKnowledge";
 
 const AdminView = lazy(() =>
   import("./ext/admin/AdminView").then((m) => ({ default: m.AdminView })),
@@ -250,6 +252,7 @@ export function App() {
 
   const [connection, setConnection] = useState<ConnectionConfig | null>(loadConnection);
   const [activePage, setActivePage] = useState<ActivePage>("workbench");
+  const [sidebarMode, setSidebarMode] = useState<SidebarViewMode>("projects");
   const [sidebarOpen, setSidebarOpen] = useState<boolean>(() =>
     typeof window !== "undefined" ? window.innerWidth >= 900 : true,
   );
@@ -409,6 +412,16 @@ export function App() {
     locale,
     onError: reportError,
     onRemoteSelected: handleRemoteSelected,
+  });
+
+  // ── Extension: ext/knowledge (ADR 0016 Session Taxonomy & Topics Projection) ──
+  const knowledge = useKnowledge({
+    transport: c2c.hubSocket,
+    wsStatus: c2c.wsStatus,
+    nodes,
+    deviceId: me?.device?.id,
+    demoMode: Boolean(connection?.demoMode),
+    onError: reportError,
   });
 
   onSessionAttachedToNodeRef.current = async (
@@ -1484,6 +1497,30 @@ export function App() {
             }
             window.setTimeout(() => composerRef.current?.focus(), 0);
           }}
+          sidebarMode={sidebarMode}
+          onSidebarModeChange={setSidebarMode}
+          renderKnowledgeView={(searchQuery) => (
+            <KnowledgeSidebarSection
+              state={knowledge.state}
+              authorityNode={knowledge.authorityNode}
+              wsStatus={c2c.wsStatus}
+              nodes={nodes}
+              activeRemoteRef={c2c.activeRemoteRef}
+              searchQuery={searchQuery}
+              locale={locale}
+              mutatingSessionKey={knowledge.mutatingSessionKey}
+              onSelectRemoteSession={(nodeId, sessionId) => {
+                c2c.selectRemoteSession(nodeId, sessionId);
+                if (typeof window !== "undefined" && window.innerWidth < 900) {
+                  setSidebarOpen(false);
+                }
+              }}
+              onFileSession={knowledge.fileSession}
+              onToggleSessionPin={knowledge.toggleSessionPin}
+              onRefresh={knowledge.refresh}
+              onSwitchToProjects={() => setSidebarMode("projects")}
+            />
+          )}
         />
 
         {(sidebarOpen || contextOpen) && (

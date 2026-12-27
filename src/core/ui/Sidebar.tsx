@@ -30,6 +30,7 @@ import { AERO_ACCORDION, AERO_SPRING, AeroPresence } from "./motionPresets";
 import { ProviderGlyph } from "./ProviderGlyph";
 
 export type ActivePage = "workbench" | "admin" | "settings";
+export type SidebarViewMode = "projects" | "knowledge";
 
 export interface CreateRemoteSessionFormInput {
   projectId?: string;
@@ -65,6 +66,9 @@ export interface SidebarProps {
     nodeId: string,
     opts?: { projectId?: string; workspacePath?: string },
   ) => void;
+  sidebarMode?: SidebarViewMode;
+  onSidebarModeChange?: (mode: SidebarViewMode) => void;
+  renderKnowledgeView?: (searchQuery: string) => React.ReactNode;
 }
 
 function formatRelative(iso?: string | null): string {
@@ -190,6 +194,9 @@ export function Sidebar({
   onDeleteSession,
   onSelectRemoteSession,
   onOpenCreateRemote,
+  sidebarMode = "projects",
+  onSidebarModeChange,
+  renderKnowledgeView,
 }: SidebarProps) {
   const [query, setQuery] = useState("");
   const [editingSessionId, setEditingSessionId] = useState<string | null>(null);
@@ -354,7 +361,36 @@ export function Sidebar({
           )}
         </div>
 
+        {renderKnowledgeView && onSidebarModeChange && (
+          <div className="sidebar-mode-switch" role="tablist" aria-label="Sidebar view">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={sidebarMode === "projects"}
+              data-testid="sidebar-mode-projects"
+              className={`sidebar-mode-btn ${sidebarMode === "projects" ? "active" : ""}`}
+              onClick={() => onSidebarModeChange("projects")}
+            >
+              {messages.sidebarViewProjects}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={sidebarMode === "knowledge"}
+              data-testid="sidebar-mode-knowledge"
+              className={`sidebar-mode-btn ${sidebarMode === "knowledge" ? "active" : ""}`}
+              onClick={() => onSidebarModeChange("knowledge")}
+            >
+              {messages.sidebarViewTopics}
+            </button>
+          </div>
+        )}
+
         <div className="sidebar-scroll">
+          {sidebarMode === "knowledge" && renderKnowledgeView ? (
+            renderKnowledgeView(query)
+          ) : (
+            <>
           <div>
             <div className="sidebar-section-label">
               <span>{messages.cloudSessions}</span>
@@ -761,6 +797,8 @@ export function Sidebar({
               })
             )}
           </div>
+            </>
+          )}
         </div>
 
         <nav className="sidebar-footer" aria-label="Primary navigation">
