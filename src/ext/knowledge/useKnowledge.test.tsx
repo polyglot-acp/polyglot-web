@@ -233,6 +233,103 @@ describe("useKnowledge", () => {
     expect(result.current.state.aliasesByNorm["tt"]?.canonicalTagId).toBe("tag-table-tennis");
   });
 
+  it("forces snapshot catch-up without clobbering interleaved rev 8 tags when knowledge.changed races commitPatch (R1-delta)", async () => {
+    let resolveCommit: ((res: Record<string, unknown>) => void) | null = null;
+    let snapshotCalls = 0;
+
+    const mock = createMockTransport(async (type) => {
+      if (type === "knowledge.snapshot.req") {
+        snapshotCalls += 1;
+        if (snapshotCalls === 1) {
+          return { ok: true, snapshot: goldenSnapshot };
+        }
+        return {
+          ok: true,
+          snapshot: {
+            ...goldenSnapshot,
+            rev: 9,
+            tags: [
+              ...goldenSnapshot.tags,
+              {
+                id: "tag-rev8",
+                canonicalName: "rev8",
+                usageCount: 1,
+                lastUsedAtMs: 1798344700000,
+                status: "active",
+              },
+            ],
+          },
+        };
+      }
+      if (type === "knowledge.patches.req") {
+        return {
+          ok: true,
+          currentRev: 8,
+          requiresSnapshot: false,
+          patches: [
+            {
+              patchId: "p-peer-8",
+              clientOpId: "op-peer-8",
+              rev: 8,
+              baseRev: 7,
+              actor: "agent",
+              deviceId: "dev_desktop_home",
+              ops: [{ op: "upsert_tag", canonicalName: "rev8" }],
+              createdAtMs: 1798344700000,
+            },
+          ],
+        };
+      }
+      if (type === "knowledge.patch.commit.req") {
+        return new Promise<Record<string, unknown>>((res) => {
+          resolveCommit = res;
+        });
+      }
+      throw new Error(`Unexpected ${type}`);
+    });
+
+    const nodes: HubNodeInfo[] = [
+      { nodeId: "dev_desktop_home", name: "Home Desktop", online: true, sessions: [] },
+    ];
+    const { result } = renderHook(() =>
+      useKnowledge({ transport: mock.transport, wsStatus: "connected", nodes }),
+    );
+    await waitFor(() => expect(result.current.state.rev).toBe(7));
+
+    // Start user commit at prevRev = 7
+    let commitPromise!: Promise<boolean>;
+    act(() => {
+      commitPromise = result.current.fileSession({
+        anchor: {
+          nodeId: "dev_pda_android",
+          sessionId: "sess_bca13bde1ae0e133",
+          entryId: null,
+        },
+        folderId: "fld-polyglot-dev",
+        tags: ["tag-polyglot"],
+        userPinned: true,
+      });
+    });
+    await waitFor(() => expect(resolveCommit).not.toBeNull());
+
+    // Interleaved knowledge.changed { rev: 8 } lands and syncs rev 8 before commitPatch returns rev 9
+    act(() => mock.emitChanged("dev_desktop_home", 8));
+    await waitFor(() => {
+      expect(result.current.state.rev).toBe(8);
+      expect(result.current.state.tagsById["tag-rev8"]).toBeDefined();
+    });
+
+    // Now commitPatch resolves at rev 9 -> must NOT clobber tag-rev8 and must forceSnapshot to rev 9
+    await act(async () => {
+      resolveCommit!({ ok: true, rev: 9, duplicate: false, appliedOpCount: 1 });
+      expect(await commitPromise).toBe(true);
+    });
+
+    expect(snapshotCalls).toBe(2);
+    expect(result.current.state.rev).toBe(9);
+    expect(result.current.state.tagsById["tag-rev8"]).toBeDefined();
+  });
+
   it("resumes sync when Primary Authority node goes offline and returns online while Hub WS stays connected (R2)", async () => {
     let patchCalls = 0;
     const mock = createMockTransport(async (type) => {

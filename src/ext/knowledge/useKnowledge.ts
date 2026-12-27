@@ -347,7 +347,8 @@ export function useKnowledge({
             type: "ROLLBACK_OPTIMISTIC",
             sessionKey,
             prevOverlay,
-            prevTagsById,
+            prevTagsById:
+              syncMetaRef.current.rev === prevRev ? prevTagsById : stateRef.current.tagsById,
           });
           onErrorRef.current?.(
             response.error || response.conflictCode || "Knowledge update rejected",
@@ -371,14 +372,21 @@ export function useKnowledge({
           });
         } else if (latestWsStatusRef.current === "connected") {
           // Concurrent peer commit(s) landed before our patch (rev > prevRev + 1)
-          // or idempotent duplicate: replay exact Authority order from prevRev.
-          dispatch({
-            type: "ROLLBACK_OPTIMISTIC",
-            sessionKey,
-            prevOverlay,
-            prevTagsById,
+          // or idempotent duplicate: avoid clobbering newer concurrent sync state
+          // with stale pre-commit tags, and force snapshot when sync interleaved.
+          const concurrentSyncActiveOrAdvanced =
+            syncMetaRef.current.rev !== prevRev || inFlightGenRef.current === commitGen;
+          if (!concurrentSyncActiveOrAdvanced) {
+            dispatch({
+              type: "ROLLBACK_OPTIMISTIC",
+              sessionKey,
+              prevOverlay,
+              prevTagsById,
+            });
+          }
+          await runSync(authorityNodeId, {
+            forceSnapshot: concurrentSyncActiveOrAdvanced,
           });
-          await runSync(authorityNodeId);
         }
         return true;
       } catch (err) {
@@ -387,7 +395,8 @@ export function useKnowledge({
             type: "ROLLBACK_OPTIMISTIC",
             sessionKey,
             prevOverlay,
-            prevTagsById,
+            prevTagsById:
+              syncMetaRef.current.rev === prevRev ? prevTagsById : stateRef.current.tagsById,
           });
           const msg = err instanceof Error ? err.message : "Failed to save knowledge update";
           onErrorRef.current?.(msg);
