@@ -907,4 +907,94 @@ describe("HubSocket", () => {
     );
     sock.close();
   });
+
+  it("dispatches orchestration.child_completed push frames with childTitle without consuming pending RPCs", async () => {
+    const onChildCompleted = vi.fn();
+    const sock = new HubSocket(
+      {
+        baseUrl: "http://localhost:8787",
+        issueWSTicket: vi.fn(async () => ({
+          ok: true,
+          ticket: "pgtkt_child_evt",
+          expiresAt: new Date(Date.now() + 30_000).toISOString(),
+          ttlSeconds: 30,
+        })),
+      },
+      { onChildCompleted },
+      { WebSocketImpl: FakeWebSocket as unknown as typeof WebSocket },
+    );
+
+    sock.connect();
+    await Promise.resolve();
+    const ws = FakeWebSocket.instances[0];
+    ws.simulateOpen();
+
+    const rpcPromise = sock.sendRpc<{ ok: boolean }>("custom.probe", {}, "node-desktop-1");
+    const rpcEnv = ws.parsedSent()[0];
+
+    ws.simulateMessage({
+      type: "orchestration.child_completed",
+      nodeId: "node-worker-2",
+      correlationId: rpcEnv.id,
+      timestamp: "2026-12-28T09:31:00Z",
+      payload: {
+        parentNodeId: "node-desktop-1",
+        parentSessionId: "sess-parent-1",
+        childSessionId: "sess-child-100",
+        childTitle: "Acme Utils CI Audit",
+        sourceNodeId: "node-worker-2",
+        sourceSessionId: "sess-child-100",
+        status: "failed",
+        summary: "Build failed: missing lockfile entry.",
+        completedAt: "2026-12-28T09:31:00Z",
+        notifyParentOnComplete: true,
+      },
+    });
+
+    expect(onChildCompleted).toHaveBeenCalledTimes(1);
+    expect(onChildCompleted).toHaveBeenCalledWith(
+      expect.objectContaining({
+        parentNodeId: "node-desktop-1",
+        parentSessionId: "sess-parent-1",
+        childSessionId: "sess-child-100",
+        childTitle: "Acme Utils CI Audit",
+        sourceNodeId: "node-worker-2",
+        status: "failed",
+        summary: "Build failed: missing lockfile entry.",
+      }),
+    );
+
+    // When payload.parentNodeId is omitted/null, HubSocket must NOT fall back to child worker env.nodeId
+    ws.simulateMessage({
+      type: "orchestration.child_completed",
+      nodeId: "node-worker-2",
+      timestamp: "2026-12-28T09:32:00Z",
+      payload: {
+        parentNodeId: null,
+        parentSessionId: "sess-parent-1",
+        childSessionId: "sess-child-101",
+        sourceNodeId: "node-worker-2",
+        status: "completed",
+        summary: "Cross-node done",
+        completedAt: "2026-12-28T09:32:00Z",
+      },
+    });
+    expect(onChildCompleted).toHaveBeenCalledTimes(2);
+    expect(onChildCompleted).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        parentNodeId: null,
+        parentSessionId: "sess-parent-1",
+        childSessionId: "sess-child-101",
+        sourceNodeId: "node-worker-2",
+      }),
+    );
+
+    ws.simulateMessage({
+      type: "ack",
+      correlationId: rpcEnv.id,
+      payload: { ok: true },
+    });
+    await expect(rpcPromise).resolves.toEqual({ ok: true });
+    sock.close();
+  });
 });

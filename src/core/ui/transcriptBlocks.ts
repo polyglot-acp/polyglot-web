@@ -1,5 +1,6 @@
 import type {
   AssistantMessageEntry,
+  ChildCompletionEntry,
   LocalShellEntry,
   ProviderHandoffEntry,
   ThoughtEntry,
@@ -43,7 +44,8 @@ export type StandaloneTranscriptEntry =
   | UserPromptEntry
   | AssistantMessageEntry
   | LocalShellEntry
-  | ProviderHandoffEntry;
+  | ProviderHandoffEntry
+  | ChildCompletionEntry;
 
 export type TranscriptBlock =
   | {
@@ -533,6 +535,8 @@ export function estimateBlockHeight(block: TranscriptBlock | undefined): number 
       return 44 + (entry.stdout || entry.stderr ? 104 : 0);
     case "provider_handoff":
       return 28;
+    case "child_completion":
+      return entry.summary || entry.error ? 52 : 36;
   }
 }
 

@@ -2235,7 +2235,9 @@ export function Composer({
       </button>
     ) : null;
 
-  const queuedPrompts = remoteContext?.queuedPrompts ?? [];
+  const queuedPrompts = (remoteContext?.queuedPrompts ?? []).filter(
+    (item) => !item.isChildCompletionNotification,
+  );
   const isQueuePaused = Boolean(remoteContext?.isQueuePaused);
   const steerPhase = remoteContext?.steerPhase ?? "idle";
   const steerBuffer = remoteContext?.steerBuffer ?? [];

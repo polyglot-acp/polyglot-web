@@ -1309,4 +1309,217 @@ describe("C2C Desktop WebSocket Remote Workbench", () => {
     expect(Array.isArray(saved.savedBroadcastTargets)).toBe(true);
     expect((saved.savedBroadcastTargets as unknown[]).length).toBeGreaterThanOrEqual(3);
   });
+
+  it("renders persisted child_completion capsules, strictly dedupes transient orchestration.child_completed pushes, and navigates to the child session on click", async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const pathname = new URL(url, "http://localhost").pathname;
+      const method = (init?.method ?? "GET").toUpperCase();
+      if (pathname === "/v1/health") {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            service: "polyglot-server",
+            version: "0.4.0",
+            protocolVersion: 1,
+            onlineNodes: 2,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (pathname === "/v1/me") {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            device: { id: "dev_web", name: "Web", role: "member", createdAt: "" },
+            user: { id: "u_1", username: "dev", displayName: "Dev", roleId: "r_1", createdAt: "", updatedAt: "" },
+            role: { id: "r_1", name: "Member", baseTier: "M", isPreset: true, permissions: [], capabilityPolicy: { allowShell: true, allowFileWrite: true, allowNetwork: true, allowComputerUse: false, monthlyBudgetCents: 0 }, createdAt: "", updatedAt: "" },
+            vaultConfigured: false,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (pathname === "/v1/profiles") {
+        return new Response(JSON.stringify({ ok: true, profiles: [] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (pathname === "/v1/cloud-sessions") {
+        return new Response(
+          JSON.stringify({ ok: true, sessions: [], providers: [], totalCount: 0, hasMore: false, nextOffset: 0 }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (pathname === "/v1/nodes") {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            nodes: [
+              {
+                nodeId: "node-parent",
+                name: "Primary Desktop",
+                online: true,
+                agents: [{ id: "agy", name: "Antigravity", installed: true }],
+                sessions: [
+                  {
+                    id: "sess-parent",
+                    nodeId: "node-parent",
+                    title: "Coordinator Session",
+                    agentId: "agy",
+                    status: "idle",
+                  },
+                ],
+              },
+              {
+                nodeId: "node-worker-2",
+                name: "Worker Rig 2",
+                online: true,
+                agents: [{ id: "agy", name: "Antigravity", installed: true }],
+                sessions: [
+                  {
+                    id: "sess-child-99",
+                    nodeId: "node-worker-2",
+                    title: "Integration Audit Worker",
+                    agentId: "agy",
+                    status: "idle",
+                  },
+                ],
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (pathname === "/v1/ws-ticket" && method === "POST") {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            ticket: "pgtkt_child_nav",
+            expiresAt: new Date(Date.now() + 30_000).toISOString(),
+            ttlSeconds: 30,
+          }),
+          { status: 201, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response(JSON.stringify({ ok: true }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    });
+
+    vi.stubGlobal("fetch", fetchMock);
+    vi.stubGlobal("WebSocket", MockBrowserWebSocket);
+    localStorage.setItem(
+      "polyglot_web_connection_v1",
+      JSON.stringify({ hubUrl: "http://localhost:8787", token: "pgt_test", demoMode: false }),
+    );
+
+    render(<App />);
+    await waitFor(() => expect(MockBrowserWebSocket.instances).toHaveLength(1));
+    const ws = MockBrowserWebSocket.instances[0];
+    act(() => ws.emitOpen());
+
+    const parentNodeBtn = await screen.findByRole("button", { name: /^Primary Desktop/ });
+    fireEvent.click(parentNodeBtn);
+    const parentSessBtn = await screen.findByRole("button", { name: /Coordinator Session/ });
+    fireEvent.click(parentSessBtn);
+
+    act(() => {
+      ws.emitFrame({
+        type: "session.snapshot",
+        nodeId: "node-parent",
+        payload: {
+          header: {
+            id: "sess-parent",
+            nodeId: "node-parent",
+            title: "Coordinator Session",
+            agentId: "agy",
+            status: "running",
+          },
+          seq: 10,
+          entries: [
+            { type: "user_prompt", id: "u-1", text: "Kick off audit worker" },
+          ],
+        },
+      });
+    });
+
+    expect(await screen.findByText("Kick off audit worker")).toBeInTheDocument();
+
+    // 1. Cross-node transient orchestration.child_completed with omitted parentNodeId arrives first ->
+    //    MUST route to active parent on node-parent (NOT misrouted to child worker env.nodeId) and render 1 transient capsule
+    act(() => {
+      ws.emitFrame({
+        type: "orchestration.child_completed",
+        nodeId: "node-worker-2",
+        timestamp: "2026-12-28T09:30:00Z",
+        payload: {
+          parentSessionId: "sess-parent",
+          childSessionId: "sess-child-99",
+          childTitle: "Integration Audit Worker",
+          sourceNodeId: "node-worker-2",
+          sourceSessionId: "sess-child-99",
+          status: "completed",
+          summary: "All 14 integration checks passed.",
+          completedAt: "2026-12-28T09:30:00Z",
+          notifyParentOnComplete: true,
+        },
+      });
+    });
+
+    const transientWrap = await screen.findByTestId("transient-child-completions");
+    expect(transientWrap).toHaveTextContent("Worker Rig 2");
+    expect(document.querySelectorAll('[data-child-session-id="sess-child-99"]')).toHaveLength(1);
+
+    // 2. Persisted type: "child_completion" arrives via session.delta -> dedupes transient, still ONLY 1 capsule!
+    act(() => {
+      ws.emitFrame({
+        type: "session.delta",
+        nodeId: "node-parent",
+        payload: {
+          nodeId: "node-parent",
+          sessionId: "sess-parent",
+          seq: 11,
+          ops: [
+            {
+              op: "entry_append",
+              entry: {
+                type: "child_completion",
+                id: "child_completion_1",
+                timestamp: "2026-12-28T09:30:00Z",
+                childSessionId: "sess-child-99",
+                childTitle: "Integration Audit Worker",
+                sourceNodeId: "node-worker-2",
+                status: "completed",
+                summary: "All 14 integration checks passed.",
+              },
+            },
+          ],
+        },
+      });
+    });
+
+    await waitFor(() => {
+      expect(screen.queryByTestId("transient-child-completions")).toBeNull();
+    });
+    const persisted = screen.getByTestId("child-completion-child_completion_1");
+    expect(persisted).toHaveAttribute("data-child-completion-source", "persisted");
+    expect(document.querySelectorAll('[data-child-session-id="sess-child-99"]')).toHaveLength(1);
+
+    // 3. Clicking the open button subscribes to the child session on node-worker-2
+    fireEvent.click(
+      screen.getByRole("button", { name: /打开子会话: Integration Audit Worker/ }),
+    );
+    await waitFor(() => {
+      const subs = ws.parsedSent().filter((f) => f.type === "session.subscribe");
+      expect(
+        subs.some(
+          (f) =>
+            f.payload?.nodeId === "node-worker-2" &&
+            f.payload?.sessionId === "sess-child-99",
+        ),
+      ).toBe(true);
+    });
+  });
 });

@@ -5,12 +5,14 @@ import type { HubNodeAgent, HubNodeInfo, RemoteApprovalRequest } from "../api/ty
 import {
   BYPASS_PERMISSIONS_MODE_ID,
   applyBranchDisposed,
+  applyChildCompletedEvent,
   applyNodeInventory,
   applySessionDelta,
   applySessionSnapshot,
   backfillNodeAgentCapabilities,
   createInitialRemoteSessionState,
   getStreamingBranchIds,
+  getUnpersistedChildCompletions,
   hasDeltaSeqGap,
   hydrateNodesWithAgentCache,
   isActiveTurnSessionStatus,
@@ -26,6 +28,7 @@ import {
   resolveRemoteConfigSlots,
   saveCachedNodeAgents,
   shouldResyncFromInventory,
+  toTransientChildCompletionEntry,
 } from "./remoteSessionState";
 import {
   isPermissionOutcomeApproved,
@@ -832,5 +835,239 @@ describe("remoteSessionState capability caching and pagination preservation", ()
         optionId: "nonexistent",
       }),
     ).toBe(false);
+  });
+
+  it("dedupes transient orchestration.child_completed against persisted child_completion entries without suppressing later turns", () => {
+    const initial = applySessionSnapshot(undefined, "node-parent", {
+      header: { id: "sess-parent", nodeId: "node-parent", status: "running" },
+      seq: 10,
+      entries: [],
+    });
+
+    const firstEvent = {
+      parentNodeId: "node-parent",
+      parentSessionId: "sess-parent",
+      childSessionId: "sess-child-1",
+      childTitle: "Worker A",
+      sourceNodeId: "node-worker-2",
+      status: "completed" as const,
+      summary: "Round 1 done",
+      completedAt: "2026-12-28T10:00:00Z",
+    };
+
+    // Duplicate transient pushes collapse to 1
+    const withTransient = applyChildCompletedEvent(
+      applyChildCompletedEvent(initial, firstEvent),
+      firstEvent,
+    );
+    expect(withTransient.transientChildCompletions).toHaveLength(1);
+
+    // Persisted entry arriving via delta clears the matching transient event
+    const withPersisted = applySessionDelta(withTransient, {
+      sessionId: "sess-parent",
+      seq: 11,
+      ops: [
+        {
+          op: "entry_append",
+          entry: {
+            type: "child_completion",
+            id: "cc-1",
+            timestamp: "2026-12-28T10:00:00Z",
+            childSessionId: "sess-child-1",
+            childTitle: "Worker A",
+            sourceNodeId: "node-worker-2",
+            status: "completed",
+            summary: "Round 1 done",
+          },
+        },
+      ],
+    });
+    expect(withPersisted.entries).toHaveLength(1);
+    expect(withPersisted.transientChildCompletions).toHaveLength(0);
+
+    // A second turn from the SAME child 5 minutes later must NOT be swallowed by round 1
+    const secondTurnEvent = {
+      ...firstEvent,
+      summary: "Round 2 done",
+      completedAt: "2026-12-28T10:05:00Z",
+    };
+    const withSecondTransient = applyChildCompletedEvent(withPersisted, secondTurnEvent);
+    expect(withSecondTransient.transientChildCompletions).toHaveLength(1);
+    expect(
+      getUnpersistedChildCompletions(
+        withSecondTransient.entries,
+        withSecondTransient.transientChildCompletions,
+      ),
+    ).toHaveLength(1);
+
+    // Mainline reset detaches child_completion and undo restores it cleanly
+    const afterReset = applySessionDelta(withPersisted, {
+      sessionId: "sess-parent",
+      seq: 12,
+      ops: [
+        {
+          op: "mainline_reset",
+          mainlineEpoch: 1,
+          detachedEntryIds: ["cc-1"],
+          detachedBranchIds: [],
+        },
+      ],
+    });
+    expect(afterReset.entries[0]?.detached).toBe(true);
+
+    const afterUndo = applySessionDelta(afterReset, {
+      sessionId: "sess-parent",
+      seq: 13,
+      ops: [
+        {
+          op: "mainline_undo_reset",
+          mainlineEpoch: 0,
+          restoredEntryIds: ["cc-1"],
+          restoredBranchIds: [],
+        },
+      ],
+    });
+    expect(afterUndo.entries[0]?.detached).toBe(false);
+
+    // If a matching transient event arrived while cc-1 was detached, undo_reset prunes it immediately
+    const withTransientWhileDetached = applyChildCompletedEvent(afterReset, firstEvent);
+    expect(withTransientWhileDetached.transientChildCompletions).toHaveLength(1);
+    const afterUndoPruned = applySessionDelta(withTransientWhileDetached, {
+      sessionId: "sess-parent",
+      seq: 13,
+      ops: [
+        {
+          op: "mainline_undo_reset",
+          mainlineEpoch: 0,
+          restoredEntryIds: ["cc-1"],
+          restoredBranchIds: [],
+        },
+      ],
+    });
+    expect(afterUndoPruned.transientChildCompletions).toHaveLength(0);
+
+    // Side-branch child_completion entries must NEVER cover mainline transient notifications
+    const withSideBranchEntry = applySessionSnapshot(undefined, "node-parent", {
+      header: { id: "sess-parent", nodeId: "node-parent", status: "running" },
+      seq: 20,
+      entries: [
+        {
+          type: "child_completion",
+          id: "cc-branch",
+          branchId: "br-1",
+          timestamp: "2026-12-28T10:00:00Z",
+          childSessionId: "sess-child-1",
+          sourceNodeId: "node-worker-2",
+          status: "completed",
+        },
+      ],
+    });
+    const mainlineAfterBranch = applyChildCompletedEvent(withSideBranchEntry, firstEvent);
+    expect(mainlineAfterBranch.transientChildCompletions).toHaveLength(1);
+
+    // Different sourceNodeId must NOT be falsely deduped by another node's entry
+    const diffNodeEvent = { ...firstEvent, sourceNodeId: "node-worker-9" };
+    const afterDiffNode = applyChildCompletedEvent(withPersisted, diffNodeEvent);
+    expect(afterDiffNode.transientChildCompletions).toHaveLength(1);
+
+    // Transient projection IDs remain distinct across sourceNodeId and status even when timestamp matches/omits
+    const idA = toTransientChildCompletionEntry({
+      ...firstEvent,
+      status: "completed",
+      completedAt: "2026-12-28T10:00:00Z",
+    }).id;
+    const idB = toTransientChildCompletionEntry({
+      ...firstEvent,
+      status: "failed",
+      completedAt: "2026-12-28T10:00:00Z",
+    }).id;
+    const idC = toTransientChildCompletionEntry({
+      ...firstEvent,
+      sourceNodeId: "node-worker-9",
+      status: "completed",
+      completedAt: "",
+    }).id;
+    const idD = toTransientChildCompletionEntry({
+      ...firstEvent,
+      sourceNodeId: "node-worker-2",
+      status: "completed",
+      completedAt: "",
+    }).id;
+    expect(new Set([idA, idB, idC, idD]).size).toBe(4);
+
+    // queuedPromptCount excludes internal isChildCompletionNotification items on snapshot and queue_replace
+    const snapWithHiddenQueue = applySessionSnapshot(undefined, "node-parent", {
+      header: { id: "sess-parent", nodeId: "node-parent", status: "running" },
+      seq: 30,
+      entries: [],
+      queuedPrompts: [
+        { id: "q-user", text: "Visible follow-up" },
+        { id: "q-child", text: "Hidden completion", isChildCompletionNotification: true },
+      ],
+    });
+    expect(snapWithHiddenQueue.queuedPrompts).toHaveLength(2);
+    expect(snapWithHiddenQueue.header.queuedPromptCount).toBe(1);
+
+    // Fast second turn (<15s) with different summary must NOT be dropped (neither vs persisted nor vs transient)
+    const fastSecondTurn = {
+      ...firstEvent,
+      summary: "Round 2 fast follow-up",
+      completedAt: "2026-12-28T10:00:05Z",
+    };
+    const afterFastSecond = applyChildCompletedEvent(withPersisted, fastSecondTurn);
+    expect(afterFastSecond.transientChildCompletions).toHaveLength(1);
+    const twoFastTransients = applyChildCompletedEvent(
+      applyChildCompletedEvent(initial, firstEvent),
+      fastSecondTurn,
+    );
+    expect(twoFastTransients.transientChildCompletions).toHaveLength(2);
+    expect(
+      toTransientChildCompletionEntry({ ...firstEvent, summary: "Same second A" }).id,
+    ).not.toBe(
+      toTransientChildCompletionEntry({ ...firstEvent, summary: "Same second B" }).id,
+    );
+
+    // Delayed persisted entry (+60s busy-parent wakeup) with matching summary DOES clear the transient capsule
+    const delayedPersisted = applySessionDelta(withTransient, {
+      sessionId: "sess-parent",
+      seq: 11,
+      ops: [
+        {
+          op: "entry_append",
+          entry: {
+            type: "child_completion",
+            id: "cc-delayed",
+            timestamp: "2026-12-28T10:01:00Z",
+            childSessionId: "sess-child-1",
+            childTitle: "Worker A",
+            sourceNodeId: "node-worker-2",
+            status: "completed",
+            summary: "Round 1 done",
+          },
+        },
+      ],
+    });
+    expect(delayedPersisted.transientChildCompletions).toHaveLength(0);
+
+    // Persisted entry without timestamp must NOT suppress a later turn with a different summary
+    const timelessSnap = applySessionSnapshot(undefined, "node-parent", {
+      header: { id: "sess-parent", nodeId: "node-parent", status: "running" },
+      seq: 40,
+      entries: [
+        {
+          type: "child_completion",
+          id: "cc-no-ts",
+          childSessionId: "sess-child-1",
+          sourceNodeId: "node-worker-2",
+          status: "completed",
+          summary: "Round 1 done",
+        },
+      ],
+    });
+    const afterTimelessDiffSummary = applyChildCompletedEvent(timelessSnap, {
+      ...firstEvent,
+      summary: "Round 2 different output",
+    });
+    expect(afterTimelessDiffSummary.transientChildCompletions).toHaveLength(1);
   });
 });

@@ -52,10 +52,12 @@ export interface BranchInspectorDrawerProps {
   showThoughts?: boolean;
   siblingBranches?: SideBranchRecord[];
   agentNameById?: ReadonlyMap<string, string>;
+  nodeNameById?: ReadonlyMap<string, string>;
   isStreaming?: boolean;
   isLanding?: boolean;
   initialReopened?: boolean;
   messages: Messages;
+  onOpenChildSession?: (nodeId: string, sessionId: string) => void;
   onClose: () => void;
   onLand?: (branchId: string, options?: { switchAdopted?: boolean }) => void;
   onPrune?: (branchId: string) => void;
@@ -81,10 +83,12 @@ export function BranchInspectorDrawer({
   showThoughts = true,
   siblingBranches = [],
   agentNameById,
+  nodeNameById,
   isStreaming = false,
   isLanding = false,
   initialReopened = false,
   messages,
+  onOpenChildSession,
   onClose,
   onLand,
   onPrune,
@@ -704,10 +708,12 @@ export function BranchInspectorDrawer({
               blocks={branchBlocks}
               fallbackAgentId={branch.agentProfileId}
               agentNameById={agentNameById}
+              nodeNameById={nodeNameById}
               sessionId={sessionId}
               workspacePath={workspacePath}
               sessionSettled={!isStreaming}
               messages={messages}
+              onOpenChildSession={onOpenChildSession}
               onOpenFile={onOpenFile}
               imageResolver={imageResolver}
               onOpenLightbox={onOpenLightbox}

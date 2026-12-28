@@ -55,6 +55,7 @@ import {
   applyApprovalRequested,
   applyApprovalResolved,
   applyBranchDisposed,
+  applyChildCompletedEvent,
   applyNodeInventory,
   applySessionDelta,
   applySessionSnapshot,
@@ -648,6 +649,51 @@ export function useC2CRemote({
           const next = applyBranchDisposed(base, disposed);
           if (next === base) return prev;
           return { ...prev, [key]: next };
+        });
+      },
+      onChildCompleted: (event) => {
+        const parentSessionId = event.parentSessionId.trim();
+        if (!parentSessionId) return;
+        setRemoteSessionsByKey((prev) => {
+          const explicitNodeId = event.parentNodeId?.trim();
+          let targetKey: string | null = null;
+          if (explicitNodeId) {
+            const candidate = remoteSessionKey(explicitNodeId, parentSessionId);
+            if (prev[candidate]) {
+              targetKey = candidate;
+            }
+          } else {
+            const active = activeRemoteRefCurrent.current;
+            if (active && active.sessionId === parentSessionId) {
+              const activeKey = remoteSessionKey(active.nodeId, active.sessionId);
+              if (prev[activeKey]) {
+                targetKey = activeKey;
+              }
+            }
+            if (!targetKey) {
+              const sourceNodeId = event.sourceNodeId.trim();
+              if (sourceNodeId) {
+                const sameNodeKey = remoteSessionKey(sourceNodeId, parentSessionId);
+                if (prev[sameNodeKey]) {
+                  targetKey = sameNodeKey;
+                }
+              }
+            }
+            if (!targetKey) {
+              for (const [k, st] of Object.entries(prev)) {
+                if (st.sessionId === parentSessionId) {
+                  targetKey = k;
+                  break;
+                }
+              }
+            }
+          }
+          if (!targetKey) return prev;
+          const base = prev[targetKey];
+          if (!base) return prev;
+          const next = applyChildCompletedEvent(base, event);
+          if (next === base) return prev;
+          return { ...prev, [targetKey]: next };
         });
       },
     });

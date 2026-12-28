@@ -43,9 +43,11 @@ export interface AnchorSideBranchesStripProps {
   workspacePath?: string;
   showThoughts?: boolean;
   agentNameById?: ReadonlyMap<string, string>;
+  nodeNameById?: ReadonlyMap<string, string>;
   streamingBranchIds?: ReadonlySet<string>;
   landingBranchIds?: ReadonlySet<string>;
   messages: Messages;
+  onOpenChildSession?: (nodeId: string, sessionId: string) => void;
   onInspectBranch: (branchId: string) => void;
   onReopenBranch?: (branchId: string) => void;
   onLandBranch?: (branchId: string, options?: { switchAdopted?: boolean }) => void;
@@ -76,7 +78,9 @@ function InlineBranchCard({
   isStreaming,
   isLanding,
   agentNameById,
+  nodeNameById,
   messages,
+  onOpenChildSession,
   onToggleSelect,
   onInspect,
   onReopen,
@@ -102,7 +106,9 @@ function InlineBranchCard({
   isStreaming: boolean;
   isLanding: boolean;
   agentNameById?: ReadonlyMap<string, string>;
+  nodeNameById?: ReadonlyMap<string, string>;
   messages: Messages;
+  onOpenChildSession?: (nodeId: string, sessionId: string) => void;
   onToggleSelect: () => void;
   onInspect: () => void;
   onReopen?: () => void;
@@ -252,11 +258,13 @@ function InlineBranchCard({
             blocks={branchBlocks}
             fallbackAgentId={branch.agentProfileId}
             agentNameById={agentNameById}
+            nodeNameById={nodeNameById}
             sessionId={sessionId}
             workspacePath={workspacePath}
             sessionSettled={!isStreaming}
             compact
             messages={messages}
+            onOpenChildSession={onOpenChildSession}
             onOpenFile={onOpenFile}
             imageResolver={imageResolver}
             onOpenLightbox={onOpenLightbox}
@@ -471,9 +479,11 @@ export function AnchorSideBranchesStrip({
   workspacePath,
   showThoughts = true,
   agentNameById,
+  nodeNameById,
   streamingBranchIds,
   landingBranchIds,
   messages,
+  onOpenChildSession,
   onInspectBranch,
   onReopenBranch,
   onLandBranch,
@@ -783,7 +793,9 @@ export function AnchorSideBranchesStrip({
             isStreaming={Boolean(streamingBranchIds?.has(branch.branchId))}
             isLanding={Boolean(landingBranchIds?.has(branch.branchId))}
             agentNameById={agentNameById}
+            nodeNameById={nodeNameById}
             messages={messages}
+            onOpenChildSession={onOpenChildSession}
             onToggleSelect={() => toggleSelect(branch.branchId)}
             onInspect={() => onInspectBranch(branch.branchId)}
             onReopen={

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import type { RefObject } from "react";
 import { motion } from "motion/react";
 import { FileSearch, GitBranch, RefreshCw, Satellite, ShieldAlert } from "lucide-react";
@@ -17,18 +17,22 @@ import { buildAgentNameMap, resolveBranchDisplayLabel } from "../ui/branchHelper
 import type { RemoteImageResolver } from "../ui/MarkdownView";
 import { AERO_SNAPPY, AeroPresence } from "../ui/motionPresets";
 import { TranscriptEntryList, pathBasename } from "../ui/TranscriptEntryList";
+import { ChildCompletionCapsule } from "../ui/TranscriptTracePrimitives";
 import {
+  getUnpersistedChildCompletions,
   isActiveTurnSessionStatus,
   isNeedsPermissionSessionStatus,
   isPermissionOptionAllow,
   isPermissionOptionReject,
   isSettledSessionStatus,
   normalizeSessionStatus,
+  toTransientChildCompletionEntry,
 } from "./remoteSessionState";
 
 export interface RemoteTranscriptViewProps {
   session: RemoteSessionState;
   node: HubNodeInfo | null;
+  nodes?: HubNodeInfo[];
   wsStatus: HubSocketStatus;
   demoMode: boolean;
   decidingApprovalIds: ReadonlySet<string>;
@@ -36,6 +40,7 @@ export interface RemoteTranscriptViewProps {
   showThoughts?: boolean;
   quickOpenSignal?: number;
   onDecideApproval: (approval: RemoteApprovalRequest, outcome: ApprovalOutcome) => void;
+  onOpenChildSession?: (nodeId: string, sessionId: string) => void;
   onOpenFile?: (path: string, line?: number) => void;
   imageResolver?: RemoteImageResolver;
   onOpenLightbox?: (src: string, alt: string, resolvedPath?: string) => void;
@@ -290,6 +295,7 @@ function ApprovalCard({
 export function RemoteTranscriptView({
   session,
   node,
+  nodes,
   wsStatus,
   demoMode,
   decidingApprovalIds,
@@ -297,6 +303,7 @@ export function RemoteTranscriptView({
   showThoughts = true,
   quickOpenSignal = 0,
   onDecideApproval,
+  onOpenChildSession,
   onOpenFile,
   imageResolver,
   onOpenLightbox,
@@ -329,6 +336,28 @@ export function RemoteTranscriptView({
 
   const { header } = session;
   const nodeName = node?.name || session.nodeId;
+  const knownNodes = useMemo(() => {
+    if (!nodes || nodes.length === 0) return node ? [node] : undefined;
+    if (!node || nodes.some((n) => n.nodeId === node.nodeId)) return nodes;
+    return [node, ...nodes];
+  }, [node, nodes]);
+  const nodeNameById = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const n of knownNodes ?? []) {
+      if (n.nodeId && n.name) {
+        map.set(n.nodeId, n.name);
+      }
+    }
+    return map;
+  }, [knownNodes]);
+  const unpersistedChildCompletions = useMemo(
+    () =>
+      getUnpersistedChildCompletions(
+        session.entries,
+        session.transientChildCompletions,
+      ),
+    [session.entries, session.transientChildCompletions],
+  );
   const workspaceLabel = header.worktreeBranch || pathBasename(header.workspacePath);
   const normalizedStatus = normalizeSessionStatus(header.status) ?? "idle";
   const statusDotClass = isActiveTurnSessionStatus(normalizedStatus)
@@ -455,7 +484,8 @@ export function RemoteTranscriptView({
           )}
         </div>
       ) : !session.entries.some((e) => !e.branchId && !e.detached) &&
-        session.pendingApprovals.length === 0 ? (
+        session.pendingApprovals.length === 0 &&
+        unpersistedChildCompletions.length === 0 ? (
         <div className="tonal-card" style={{ padding: "18px 16px" }}>
           <div className="tonal-card-title">C2C Desktop Session</div>
           <span style={{ fontSize: 13, color: "var(--text-secondary)" }}>
@@ -498,8 +528,10 @@ export function RemoteTranscriptView({
           onLoadEarlier={onLoadEarlier}
           sideBranches={session.sideBranches}
           agents={node?.agents}
+          nodes={knownNodes}
           streamingBranchIds={streamingBranchIds}
           landingBranchIds={landingBranchIds}
+          onOpenChildSession={onOpenChildSession}
           onForkBranch={onForkBranch}
           onLandBranch={onLandBranch}
           onLandBranches={onLandBranches}
@@ -510,6 +542,30 @@ export function RemoteTranscriptView({
           onReopenBranch={onReopenBranch}
           onOpenTurnGraph={onOpenTurnGraph}
         />
+      )}
+
+      {unpersistedChildCompletions.length > 0 && (
+        <div
+          className="transient-child-completions"
+          data-testid="transient-child-completions"
+        >
+          {unpersistedChildCompletions.map((ev) => {
+            const synthetic = toTransientChildCompletionEntry(ev);
+            return (
+              <ChildCompletionCapsule
+                key={synthetic.id}
+                entry={synthetic}
+                nodeNameById={nodeNameById}
+                messages={messages}
+                source="transient"
+                onOpenChildSession={onOpenChildSession}
+                onOpenFile={onOpenFile}
+                imageResolver={imageResolver}
+                onOpenLightbox={onOpenLightbox}
+              />
+            );
+          })}
+        </div>
       )}
 
       <AeroPresence initial={false}>

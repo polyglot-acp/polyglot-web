@@ -2,15 +2,18 @@ import { describe, expect, it } from "vitest";
 
 import type {
   HubNodeInfo,
+  OrchestrationChildCompletedEvent,
   RemoteSessionSnapshot,
   SessionDeltaPayload,
 } from "../api/types";
 import goldenBundle from "./__fixtures__/hub_protocol_v1_golden.json";
 import {
+  applyChildCompletedEvent,
   applyNodeInventory,
   applySessionDelta,
   applySessionSnapshot,
   createInitialRemoteSessionState,
+  getUnpersistedChildCompletions,
 } from "./remoteSessionState";
 
 interface GoldenEnvelope {
@@ -74,8 +77,16 @@ describe("Hub Protocol v1 golden contract fixtures", () => {
     expect(afterQueue.seq).toBe(13);
     expect(afterQueue.isQueuePaused).toBe(true);
     expect(afterQueue.queuePauseReason).toBe("manual");
-    expect(afterQueue.queuedPrompts).toHaveLength(1);
+    expect(afterQueue.queuedPrompts).toHaveLength(2);
+    expect(afterQueue.header.queuedPromptCount).toBe(1);
     expect(afterQueue.queuedPrompts[0]?.id).toBe("q-2");
+    expect(afterQueue.queuedPrompts[1]).toMatchObject({
+      id: "q-3",
+      sourceSessionId: "child-golden-1",
+      sourceSessionTitle: "Benchmark Worker",
+      isChildCompletionNotification: true,
+      createdAtMs: 1797314425000,
+    });
 
     const settleDelta = cases.session_delta_settlement
       .payload as unknown as SessionDeltaPayload;
@@ -345,11 +356,80 @@ describe("Hub Protocol v1 golden contract fixtures", () => {
     expect(cases.host_hook_result?.type).toBe("host.hook.result");
     expect(cases.session_background_task_cancel?.type).toBe("session.background_task.cancel");
     expect(cases.orchestration_child_completed_default?.type).toBe("orchestration.child_completed");
+    expect(cases.orchestration_child_completed_notify?.type).toBe("orchestration.child_completed");
+    expect(cases.orchestration_child_completed_notify?.payload.childTitle).toBe(
+      "Acme Utils CI Audit",
+    );
+    expect(cases.session_delta_child_completion?.type).toBe("session.delta");
     expect(cases.session_evicted?.type).toBe("session.evicted");
     expect(cases.provider_auth_stderr?.type).toBe("provider.auth.stderr");
     expect(cases.provider_auth_cancel?.type).toBe("provider.auth.cancel");
     expect(cases.provider_query?.type).toBe("provider.query");
     expect(cases.session_goal_control?.type).toBe("session.goal.control");
     expect(cases.prompt_queue_control?.type).toBe("prompt.queue.control");
+  });
+
+  it("projects golden session_delta_child_completion entries and dedupes against transient orchestration.child_completed", () => {
+    const base = applySessionSnapshot(undefined, "node-desktop-1", {
+      header: { id: "sess-golden-1", nodeId: "node-desktop-1", status: "idle" },
+      seq: 210,
+      entries: [],
+    });
+
+    const childDelta = cases.session_delta_child_completion
+      ?.payload as unknown as SessionDeltaPayload;
+    expect(childDelta).toBeTruthy();
+
+    const projected = applySessionDelta(base, childDelta);
+    expect(projected.seq).toBe(211);
+    expect(projected.entries).toHaveLength(2);
+
+    const first = projected.entries[0];
+    expect(first?.type).toBe("child_completion");
+    if (first?.type === "child_completion") {
+      expect(first).toMatchObject({
+        id: "child_completion_1",
+        childSessionId: "sess-child-99",
+        childTitle: "Integration Audit Worker",
+        sourceNodeId: "node-worker-2",
+        status: "completed",
+        summary: "All 14 integration checks passed with zero regressions.",
+      });
+    }
+
+    const second = projected.entries[1];
+    expect(second?.type).toBe("child_completion");
+    if (second?.type === "child_completion") {
+      expect(second).toMatchObject({
+        id: "child_completion_2",
+        childSessionId: "sess-child-100",
+        childTitle: "Acme Utils CI Audit",
+        sourceNodeId: "node-worker-2",
+        status: "failed",
+        error: "Build failed: missing lockfile entry for acme-utils.",
+      });
+    }
+
+    // Matching transient orchestration.child_completed (same timestamp as persisted entry) is strictly deduped
+    const notifyEvent = {
+      ...(cases.orchestration_child_completed_notify
+        ?.payload as unknown as OrchestrationChildCompletedEvent),
+      completedAt: "2026-12-28T09:31:00Z",
+    };
+    const afterTransient = applyChildCompletedEvent(projected, notifyEvent);
+    expect(afterTransient).toBe(projected);
+    expect(
+      getUnpersistedChildCompletions(
+        afterTransient.entries,
+        afterTransient.transientChildCompletions,
+      ),
+    ).toHaveLength(0);
+
+    // Reverse arrival order: transient arrives before persisted delta -> cleared once delta lands
+    const transientFirst = applyChildCompletedEvent(base, notifyEvent);
+    expect(transientFirst.transientChildCompletions).toHaveLength(1);
+    const afterDelta = applySessionDelta(transientFirst, childDelta);
+    expect(afterDelta.transientChildCompletions).toHaveLength(0);
+    expect(afterDelta.entries).toHaveLength(2);
   });
 });

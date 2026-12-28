@@ -3,10 +3,12 @@ import type {
   BackgroundTaskRecord,
   BackgroundTaskStatus,
   BranchDisposedPayload,
+  ChildCompletionEntry,
   DeltaOp,
   HubNodeAgent,
   HubNodeInfo,
   NodeInventoryPayload,
+  OrchestrationChildCompletedEvent,
   QueuedPromptItem,
   RemoteApprovalRequest,
   RemoteCommandSummary,
@@ -1063,9 +1065,19 @@ function normalizeQueuedPrompts(raw: unknown): QueuedPromptItem[] {
       ...(typeof obj.senderDeviceName === "string"
         ? { senderDeviceName: obj.senderDeviceName }
         : {}),
+      ...(typeof obj.sourceSessionId === "string"
+        ? { sourceSessionId: obj.sourceSessionId }
+        : {}),
+      ...(typeof obj.sourceSessionTitle === "string"
+        ? { sourceSessionTitle: obj.sourceSessionTitle }
+        : {}),
+      ...(typeof obj.isChildCompletionNotification === "boolean"
+        ? { isChildCompletionNotification: obj.isChildCompletionNotification }
+        : {}),
       ...(configOverrides ? { configOverrides } : {}),
       ...(restoreConfigAfterTurn ? { restoreConfigAfterTurn } : {}),
       ...(typeof obj.createdAt === "string" ? { createdAt: obj.createdAt } : {}),
+      ...(typeof obj.createdAtMs === "number" ? { createdAtMs: obj.createdAtMs } : {}),
     });
   }
   return out;
@@ -1142,6 +1154,7 @@ export function createInitialRemoteSessionState(
     steerPhase: "idle",
     steerBuffer: [],
     backgroundTasks: [],
+    transientChildCompletions: [],
     mainlineEpoch: seedHeader?.mainlineEpoch ?? 0,
     sideBranches: [],
     branchHandles: [],
@@ -1248,7 +1261,7 @@ export function applySessionSnapshot(
     : current?.loading
       ? current.backgroundTasks
       : [];
-  mergedHeader.queuedPromptCount = queuedPrompts.length;
+  mergedHeader.queuedPromptCount = countVisibleQueuedPrompts(queuedPrompts);
   if (
     !mergedHeader.customTitle &&
     isPlaceholderTitle(mergedHeader.title, sessionId)
@@ -1300,6 +1313,10 @@ export function applySessionSnapshot(
     steerPhase,
     steerBuffer,
     backgroundTasks,
+    transientChildCompletions: filterUncoveredTransientCompletions(
+      entries,
+      current?.transientChildCompletions,
+    ),
     mainlineEpoch:
       typeof mergedHeader.mainlineEpoch === "number"
         ? mergedHeader.mainlineEpoch
@@ -1331,6 +1348,10 @@ export function prependRemoteEntriesPage(
   return {
     ...state,
     entries: merged,
+    transientChildCompletions: filterUncoveredTransientCompletions(
+      merged,
+      state.transientChildCompletions,
+    ),
     totalEntryCount: Math.max(page.totalEntryCount, merged.length),
     hasMoreBefore: page.hasMoreBefore,
     oldestSeq: page.oldestSeq,
@@ -1402,10 +1423,15 @@ function applySingleDeltaOp(state: RemoteSessionState, op: DeltaOp): RemoteSessi
       const prevMainlineCount = state.entries.filter(isActiveMainlineEntry).length;
       const nextMainlineCount = nextEntries.filter(isActiveMainlineEntry).length;
       const prevTotal = state.totalEntryCount ?? prevMainlineCount;
+      const nextTransient =
+        op.entry.type === "child_completion"
+          ? filterUncoveredTransientCompletions(nextEntries, state.transientChildCompletions)
+          : state.transientChildCompletions;
       return {
         ...state,
         header: nextHeader,
         entries: nextEntries,
+        transientChildCompletions: nextTransient,
         totalEntryCount:
           isMainline && idx < 0
             ? Math.max(prevTotal + 1, nextMainlineCount)
@@ -1421,7 +1447,15 @@ function applySingleDeltaOp(state: RemoteSessionState, op: DeltaOp): RemoteSessi
         idx >= 0
           ? state.entries.map((e, i) => (i === idx ? op.entry! : e))
           : [...state.entries, op.entry];
-      return { ...state, entries: nextEntries };
+      const nextTransient =
+        op.entry.type === "child_completion"
+          ? filterUncoveredTransientCompletions(nextEntries, state.transientChildCompletions)
+          : state.transientChildCompletions;
+      return {
+        ...state,
+        entries: nextEntries,
+        transientChildCompletions: nextTransient,
+      };
     }
 
     case "text_append":
@@ -1592,7 +1626,7 @@ function applySingleDeltaOp(state: RemoteSessionState, op: DeltaOp): RemoteSessi
         queuePauseReason: nextReason,
         header: {
           ...state.header,
-          queuedPromptCount: nextQueue.length,
+          queuedPromptCount: countVisibleQueuedPrompts(nextQueue),
         },
       };
     }
@@ -1757,6 +1791,10 @@ function applySingleDeltaOp(state: RemoteSessionState, op: DeltaOp): RemoteSessi
         },
         entries: nextEntries,
         sideBranches: nextBranches,
+        transientChildCompletions: filterUncoveredTransientCompletions(
+          nextEntries,
+          state.transientChildCompletions,
+        ),
       };
     }
 
@@ -1907,6 +1945,195 @@ export function applyBranchDisposed(
     ...state,
     ...(changed ? { branchHandles: nextHandles } : {}),
     ...(branchChanged ? { sideBranches: nextBranches } : {}),
+  };
+}
+
+const CHILD_COMPLETION_DEDUPE_WINDOW_MS = 15_000;
+const MAX_TRANSIENT_CHILD_COMPLETIONS = 20;
+
+function timestampsMatchWithinWindow(
+  a?: string | null,
+  b?: string | null,
+): boolean | null {
+  const ta = a?.trim() ?? "";
+  const tb = b?.trim() ?? "";
+  if (!ta || !tb) return null;
+  if (ta === tb) return true;
+  const pa = Date.parse(ta);
+  const pb = Date.parse(tb);
+  if (Number.isFinite(pa) && Number.isFinite(pb)) {
+    return Math.abs(pa - pb) <= CHILD_COMPLETION_DEDUPE_WINDOW_MS;
+  }
+  return null;
+}
+
+function countVisibleQueuedPrompts(prompts: QueuedPromptItem[]): number {
+  let count = 0;
+  for (const item of prompts) {
+    if (!item.isChildCompletionNotification) {
+      count += 1;
+    }
+  }
+  return count;
+}
+
+function normalizeChildCompletionDetail(text?: string | null): string {
+  return (text ?? "").trim();
+}
+
+function getEntryChildCompletionDetail(entry: ChildCompletionEntry): string {
+  return normalizeChildCompletionDetail(
+    entry.status === "failed"
+      ? entry.error || entry.summary
+      : entry.summary || entry.error,
+  );
+}
+
+function shortDetailHash(text: string): string {
+  let h = 2166136261;
+  for (let i = 0; i < text.length; i += 1) {
+    h ^= text.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return (h >>> 0).toString(36);
+}
+
+/**
+ * Returns true when an active mainline persisted `type: "child_completion"` entry
+ * in `entries` already represents the given transient `orchestration.child_completed`
+ * event, ensuring persisted entries and transient pushes never render duplicates.
+ */
+export function isChildCompletionCoveredByEntries(
+  entries: TranscriptEntry[],
+  event: OrchestrationChildCompletedEvent,
+): boolean {
+  const eventDetail = normalizeChildCompletionDetail(event.summary);
+  const eventMs = event.completedAt?.trim() ? Date.parse(event.completedAt.trim()) : Number.NaN;
+
+  for (const entry of entries) {
+    if (entry.type !== "child_completion" || !isActiveMainlineEntry(entry)) {
+      continue;
+    }
+    if (entry.childSessionId !== event.childSessionId) continue;
+    if (entry.status !== event.status) continue;
+    if (
+      event.sourceNodeId &&
+      entry.sourceNodeId &&
+      entry.sourceNodeId !== event.sourceNodeId
+    ) {
+      continue;
+    }
+
+    const entryDetail = getEntryChildCompletionDetail(entry);
+    if (entryDetail && eventDetail && entryDetail !== eventDetail) {
+      continue;
+    }
+
+    const tsMatch = timestampsMatchWithinWindow(entry.timestamp, event.completedAt);
+    if (tsMatch === true) return true;
+
+    if (entryDetail && eventDetail && entryDetail === eventDetail) {
+      if (tsMatch === null) return true;
+      const entryMs = entry.timestamp?.trim() ? Date.parse(entry.timestamp.trim()) : Number.NaN;
+      if (
+        Number.isFinite(entryMs) &&
+        Number.isFinite(eventMs) &&
+        entryMs >= eventMs - CHILD_COMPLETION_DEDUPE_WINDOW_MS
+      ) {
+        return true;
+      }
+      continue;
+    }
+
+    if (!entryDetail && !eventDetail && tsMatch === null) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isSameTransientChildCompletion(
+  a: OrchestrationChildCompletedEvent,
+  b: OrchestrationChildCompletedEvent,
+): boolean {
+  if (a.childSessionId !== b.childSessionId || a.status !== b.status) return false;
+  if (a.sourceNodeId && b.sourceNodeId && a.sourceNodeId !== b.sourceNodeId) {
+    return false;
+  }
+  const detailA = normalizeChildCompletionDetail(a.summary);
+  const detailB = normalizeChildCompletionDetail(b.summary);
+  if (detailA && detailB && detailA !== detailB) {
+    return false;
+  }
+  const tsMatch = timestampsMatchWithinWindow(a.completedAt, b.completedAt);
+  if (tsMatch !== null) return tsMatch;
+  return a.sourceNodeId === b.sourceNodeId && detailA === detailB;
+}
+
+function filterUncoveredTransientCompletions(
+  entries: TranscriptEntry[],
+  transient?: OrchestrationChildCompletedEvent[],
+): OrchestrationChildCompletedEvent[] {
+  if (!transient || transient.length === 0) return transient ?? [];
+  const filtered = transient.filter(
+    (ev) => !isChildCompletionCoveredByEntries(entries, ev),
+  );
+  return filtered.length === transient.length ? transient : filtered;
+}
+
+/**
+ * Returns only transient `orchestration.child_completed` notifications that are
+ * not already represented by a persisted `type: "child_completion"` transcript entry.
+ */
+export function getUnpersistedChildCompletions(
+  entries: TranscriptEntry[],
+  transient?: OrchestrationChildCompletedEvent[],
+): OrchestrationChildCompletedEvent[] {
+  return filterUncoveredTransientCompletions(entries, transient);
+}
+
+/**
+ * Projects an unpersisted transient `orchestration.child_completed` event onto
+ * the canonical `ChildCompletionEntry` shape so UI renderers share one component.
+ */
+export function toTransientChildCompletionEntry(
+  event: OrchestrationChildCompletedEvent,
+): ChildCompletionEntry {
+  const trimmedSummary = normalizeChildCompletionDetail(event.summary);
+  const detailSuffix = trimmedSummary ? `_${shortDetailHash(trimmedSummary)}` : "";
+  return {
+    type: "child_completion",
+    id: `transient_child_completion_${event.sourceNodeId || "unknown"}_${event.childSessionId}_${event.status}_${event.completedAt || "notime"}${detailSuffix}`,
+    timestamp: event.completedAt,
+    childSessionId: event.childSessionId,
+    childTitle: event.childTitle ?? null,
+    sourceNodeId: event.sourceNodeId,
+    status: event.status,
+    summary: event.status === "failed" ? null : trimmedSummary || null,
+    error: event.status === "failed" ? trimmedSummary || null : null,
+  };
+}
+
+/**
+ * Records a transient `orchestration.child_completed` push onto a parent session
+ * state unless a persisted `child_completion` entry or identical transient notice
+ * already covers it.
+ */
+export function applyChildCompletedEvent(
+  state: RemoteSessionState,
+  event: OrchestrationChildCompletedEvent,
+): RemoteSessionState {
+  if (isChildCompletionCoveredByEntries(state.entries, event)) {
+    return state;
+  }
+  const existing = state.transientChildCompletions ?? [];
+  if (existing.some((item) => isSameTransientChildCompletion(item, event))) {
+    return state;
+  }
+  const next = [...existing, event].slice(-MAX_TRANSIENT_CHILD_COMPLETIONS);
+  return {
+    ...state,
+    transientChildCompletions: next,
   };
 }
 

@@ -1,7 +1,10 @@
 import { useEffect, useMemo, useState } from "react";
 import Anser from "anser";
 import {
+  ArrowUpRight,
+  Ban,
   Check,
+  CheckCircle2,
   ChevronRight,
   Copy,
   FileCode2,
@@ -9,9 +12,11 @@ import {
   Quote,
   Sparkles,
   Terminal,
+  XCircle,
 } from "lucide-react";
 
 import type {
+  ChildCompletionEntry,
   ComposerAttachment,
   LocalShellEntry,
   ThoughtEntry,
@@ -980,6 +985,166 @@ export function LocalShellCard({
   );
 }
 
+export function ChildCompletionCapsule({
+  entry,
+  nodeNameById,
+  messages,
+  source = "persisted",
+  onOpenChildSession,
+  onOpenFile,
+  imageResolver,
+  onOpenLightbox,
+}: {
+  entry: ChildCompletionEntry;
+  nodeNameById?: ReadonlyMap<string, string>;
+  messages: Messages;
+  source?: "persisted" | "transient";
+  onOpenChildSession?: (nodeId: string, sessionId: string) => void;
+  onOpenFile?: (path: string, line?: number) => void;
+  imageResolver?: RemoteImageResolver;
+  onOpenLightbox?: (src: string, alt: string, resolvedPath?: string) => void;
+}) {
+  const [expanded, setExpanded] = useState(false);
+
+  const summaryText = entry.summary?.trim() || "";
+  const errorText = entry.error?.trim() || "";
+  const hasDetails = summaryText.length > 0 || errorText.length > 0;
+  const displayTitle = entry.childTitle?.trim() || entry.childSessionId;
+  const resolvedNodeName =
+    nodeNameById?.get(entry.sourceNodeId)?.trim() || entry.sourceNodeId;
+
+  const statusLabel =
+    entry.status === "failed"
+      ? messages.childCompletionFailed
+      : entry.status === "cancelled"
+        ? messages.childCompletionCancelled
+        : messages.childCompletionCompleted;
+
+  const StatusIcon =
+    entry.status === "failed"
+      ? XCircle
+      : entry.status === "cancelled"
+        ? Ban
+        : CheckCircle2;
+
+  const titleTooltip =
+    entry.childTitle?.trim() && entry.childTitle.trim() !== entry.childSessionId
+      ? `${entry.childTitle.trim()} (${entry.childSessionId})`
+      : entry.childSessionId;
+
+  return (
+    <div
+      className={`child-completion-capsule is-${entry.status}${expanded ? " is-expanded" : ""}`}
+      data-testid={`child-completion-${entry.id}`}
+      data-child-session-id={entry.childSessionId}
+      data-child-completion-status={entry.status}
+      data-child-completion-source={source}
+    >
+      <div className="child-completion-head">
+        {hasDetails ? (
+          <button
+            type="button"
+            className="child-completion-trigger"
+            aria-expanded={expanded}
+            aria-label={
+              expanded
+                ? messages.childCompletionCollapseDetails
+                : messages.childCompletionExpandDetails
+            }
+            onClick={() => setExpanded((v) => !v)}
+          >
+            <ChevronRight size={12} className="trace-row-chevron" />
+            <StatusIcon
+              size={13}
+              className={`child-completion-status-icon is-${entry.status}`}
+            />
+            <span className="child-completion-title" title={titleTooltip}>
+              {displayTitle}
+            </span>
+            <span className={`child-completion-status-pill is-${entry.status}`}>
+              {statusLabel}
+            </span>
+            {resolvedNodeName && (
+              <span
+                className="child-completion-node-pill mono"
+                title={entry.sourceNodeId}
+              >
+                {resolvedNodeName}
+              </span>
+            )}
+          </button>
+        ) : (
+          <div className="child-completion-trigger is-static">
+            <StatusIcon
+              size={13}
+              className={`child-completion-status-icon is-${entry.status}`}
+            />
+            <span className="child-completion-title" title={titleTooltip}>
+              {displayTitle}
+            </span>
+            <span className={`child-completion-status-pill is-${entry.status}`}>
+              {statusLabel}
+            </span>
+            {resolvedNodeName && (
+              <span
+                className="child-completion-node-pill mono"
+                title={entry.sourceNodeId}
+              >
+                {resolvedNodeName}
+              </span>
+            )}
+          </div>
+        )}
+
+        {onOpenChildSession && entry.childSessionId && (
+          <button
+            type="button"
+            className="child-completion-open-btn"
+            title={`${messages.childCompletionOpenSession}: ${displayTitle}`}
+            aria-label={`${messages.childCompletionOpenSession}: ${displayTitle}`}
+            onClick={() =>
+              onOpenChildSession(entry.sourceNodeId, entry.childSessionId)
+            }
+          >
+            <span>{messages.childCompletionOpenSession}</span>
+            <ArrowUpRight size={11.5} />
+          </button>
+        )}
+      </div>
+
+      {expanded && hasDetails && (
+        <div className={`child-completion-details is-${entry.status}`}>
+          {errorText && (
+            <div className="child-completion-error" role="status">
+              <span className="child-completion-detail-label">
+                {messages.childCompletionErrorLabel}
+              </span>
+              <div className="child-completion-error-text">{errorText}</div>
+            </div>
+          )}
+          {summaryText && (
+            <div className="child-completion-summary">
+              {errorText && (
+                <span className="child-completion-detail-label">
+                  {messages.childCompletionSummaryLabel}
+                </span>
+              )}
+              <MarkdownView
+                content={summaryText}
+                copyLabel={messages.copyCode}
+                copiedLabel={messages.copied}
+                onOpenFile={onOpenFile}
+                imageResolver={imageResolver}
+                onOpenLightbox={onOpenLightbox}
+              />
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
 /**
  * Mainline-parity side-branch transcript renderer (#13):
  * Shared single source of truth used by BOTH `AnchorSideBranchesStrip` (`compact`)
@@ -992,11 +1157,13 @@ export function BranchThreadBlocksView({
   blocks,
   fallbackAgentId,
   agentNameById,
+  nodeNameById,
   sessionId,
   workspacePath,
   sessionSettled = false,
   compact = false,
   messages,
+  onOpenChildSession,
   onOpenFile,
   imageResolver,
   onOpenLightbox,
@@ -1007,11 +1174,13 @@ export function BranchThreadBlocksView({
   blocks: TranscriptBlock[];
   fallbackAgentId: string;
   agentNameById?: ReadonlyMap<string, string>;
+  nodeNameById?: ReadonlyMap<string, string>;
   sessionId?: string;
   workspacePath?: string;
   sessionSettled?: boolean;
   compact?: boolean;
   messages: Messages;
+  onOpenChildSession?: (nodeId: string, sessionId: string) => void;
   onOpenFile?: (path: string, line?: number) => void;
   imageResolver?: RemoteImageResolver;
   onOpenLightbox?: (src: string, alt: string, resolvedPath?: string) => void;
@@ -1058,6 +1227,20 @@ export function BranchThreadBlocksView({
         }
         if (entry.type === "local_shell") {
           return <LocalShellCard key={block.key} entry={entry} messages={messages} />;
+        }
+        if (entry.type === "child_completion") {
+          return (
+            <ChildCompletionCapsule
+              key={block.key}
+              entry={entry}
+              nodeNameById={nodeNameById}
+              messages={messages}
+              onOpenChildSession={onOpenChildSession}
+              onOpenFile={onOpenFile}
+              imageResolver={imageResolver}
+              onOpenLightbox={onOpenLightbox}
+            />
+          );
         }
         if (entry.type === "assistant_message") {
           const agentDisplay = entry.agentId || fallbackAgentId;

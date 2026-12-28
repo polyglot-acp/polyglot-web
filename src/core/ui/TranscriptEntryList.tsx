@@ -17,6 +17,7 @@ import type {
   AssistantMessageEntry,
   ComposerAttachment,
   HubNodeAgent,
+  HubNodeInfo,
   PromptAttachmentSummary,
   SideBranchRecord,
   TranscriptEntry,
@@ -42,6 +43,7 @@ import {
   type TranscriptBlock,
 } from "./transcriptBlocks";
 import {
+  ChildCompletionCapsule,
   CopyMessageButton,
   LocalShellCard,
   TraceCluster,
@@ -83,8 +85,11 @@ export interface TranscriptEntryListProps {
   /** Optional ADR 0007 side-branch metadata & inline handlers */
   sideBranches?: SideBranchRecord[];
   agents?: HubNodeAgent[];
+  /** Known Hub nodes for resolving `sourceNodeId` display names on `child_completion` capsules. */
+  nodes?: HubNodeInfo[];
   streamingBranchIds?: ReadonlySet<string>;
   landingBranchIds?: ReadonlySet<string>;
+  onOpenChildSession?: (nodeId: string, sessionId: string) => void;
   onForkBranch?: (anchorEntryId: string) => void;
   onLandBranch?: (branchId: string, options?: { switchAdopted?: boolean }) => void;
   onLandBranches?: (
@@ -117,8 +122,10 @@ interface RenderBlockOptions {
   branchById: ReadonlyMap<string, SideBranchRecord>;
   branchTurnCountById: ReadonlyMap<string, number>;
   agentNameById: ReadonlyMap<string, string>;
+  nodeNameById: ReadonlyMap<string, string>;
   streamingBranchIds?: ReadonlySet<string>;
   landingBranchIds?: ReadonlySet<string>;
+  onOpenChildSession?: (nodeId: string, sessionId: string) => void;
   onJumpToEntry: (entryId: string) => void;
   onOpenFile?: (path: string, line?: number) => void;
   imageResolver?: RemoteImageResolver;
@@ -594,8 +601,10 @@ function renderTranscriptBlock(block: TranscriptBlock, opts: RenderBlockOptions)
     branchById,
     branchTurnCountById,
     agentNameById,
+    nodeNameById,
     streamingBranchIds,
     landingBranchIds,
+    onOpenChildSession,
     onJumpToEntry,
     onOpenFile,
     imageResolver,
@@ -656,9 +665,11 @@ function renderTranscriptBlock(block: TranscriptBlock, opts: RenderBlockOptions)
               workspacePath={workspacePath}
               showThoughts={showThoughts}
               agentNameById={agentNameById}
+              nodeNameById={nodeNameById}
               streamingBranchIds={streamingBranchIds}
               landingBranchIds={landingBranchIds}
               messages={messages}
+              onOpenChildSession={onOpenChildSession}
               onInspectBranch={onInspectBranch}
               onReopenBranch={onReopenBranch}
               onLandBranch={onLandBranch}
@@ -693,9 +704,11 @@ function renderTranscriptBlock(block: TranscriptBlock, opts: RenderBlockOptions)
         workspacePath={workspacePath}
         showThoughts={showThoughts}
         agentNameById={agentNameById}
+        nodeNameById={nodeNameById}
         streamingBranchIds={streamingBranchIds}
         landingBranchIds={landingBranchIds}
         messages={messages}
+        onOpenChildSession={onOpenChildSession}
         onInspectBranch={onInspectBranch}
         onReopenBranch={onReopenBranch}
         onLandBranch={onLandBranch}
@@ -805,6 +818,23 @@ function renderTranscriptBlock(block: TranscriptBlock, opts: RenderBlockOptions)
             {entry.summaryNote ? ` · ${entry.summaryNote}` : ""}
           </span>
         </div>
+      );
+
+    case "child_completion":
+      return (
+        <>
+          <ChildCompletionCapsule
+            entry={entry}
+            nodeNameById={nodeNameById}
+            messages={messages}
+            source="persisted"
+            onOpenChildSession={onOpenChildSession}
+            onOpenFile={onOpenFile}
+            imageResolver={imageResolver}
+            onOpenLightbox={onOpenLightbox}
+          />
+          {inlineStrip}
+        </>
       );
 
     case "assistant_message": {
@@ -1092,6 +1122,8 @@ const MemoTranscriptBlock = memo(
     prev.opts.onInspectBranch === next.opts.onInspectBranch &&
     prev.opts.onReopenBranch === next.opts.onReopenBranch &&
     prev.opts.onOpenTurnGraph === next.opts.onOpenTurnGraph &&
+    prev.opts.onOpenChildSession === next.opts.onOpenChildSession &&
+    prev.opts.nodeNameById === next.opts.nodeNameById &&
     prev.opts.branchesByAnchor === next.opts.branchesByAnchor &&
     prev.opts.branchById === next.opts.branchById &&
     prev.opts.streamingBranchIds === next.opts.streamingBranchIds &&
@@ -1269,8 +1301,10 @@ export function TranscriptEntryList({
   onLoadEarlier,
   sideBranches,
   agents,
+  nodes,
   streamingBranchIds,
   landingBranchIds,
+  onOpenChildSession,
   onForkBranch,
   onLandBranch,
   onLandBranches,
@@ -1385,6 +1419,15 @@ export function TranscriptEntryList({
   }, [entries]);
 
   const agentNameById = useMemo(() => buildAgentNameMap(agents), [agents]);
+  const nodeNameById = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const n of nodes ?? []) {
+      if (n.nodeId && n.name) {
+        map.set(n.nodeId, n.name);
+      }
+    }
+    return map;
+  }, [nodes]);
 
   const branchesByAnchor = useMemo(() => {
     const map = new Map<string, SideBranchRecord[]>();
@@ -1649,8 +1692,10 @@ export function TranscriptEntryList({
       branchById,
       branchTurnCountById,
       agentNameById,
+      nodeNameById,
       streamingBranchIds,
       landingBranchIds,
+      onOpenChildSession,
       onJumpToEntry: handleJumpToEntry,
       onOpenFile,
       imageResolver,
@@ -1682,8 +1727,10 @@ export function TranscriptEntryList({
       branchById,
       branchTurnCountById,
       agentNameById,
+      nodeNameById,
       streamingBranchIds,
       landingBranchIds,
+      onOpenChildSession,
       handleJumpToEntry,
       onOpenFile,
       imageResolver,

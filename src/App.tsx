@@ -690,6 +690,7 @@ export function App() {
     c2c.activeRemoteSession?.entries.length,
     c2c.activeRemoteSession?.seq,
     c2c.activeRemoteSession?.pendingApprovals.length,
+    c2c.activeRemoteSession?.transientChildCompletions?.length,
   ]);
 
   function handleConnected(cfg: ConnectionConfig) {
@@ -975,6 +976,14 @@ export function App() {
           "```",
           "",
         );
+      } else if (entry.type === "child_completion") {
+        const label = entry.childTitle || entry.childSessionId;
+        const detail = entry.error || entry.summary || "";
+        mdLines.push(
+          `> **Child session (${entry.status})**: ${label} (\`${entry.sourceNodeId}\`)`,
+          ...(detail ? [">", `> ${detail.replace(/\r?\n/g, "\n> ")}`] : []),
+          "",
+        );
       }
     }
     const blob = new Blob([mdLines.join("\n")], { type: "text/markdown;charset=utf-8" });
@@ -1027,7 +1036,34 @@ export function App() {
     c2c.remoteShellInfo?.shellName,
   ]);
 
+  const nodeNameById = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const node of nodes) {
+      if (node.nodeId && node.name?.trim()) {
+        map.set(node.nodeId, node.name.trim());
+      }
+    }
+    return map;
+  }, [nodes]);
+
   const selectRemoteSession = c2c.selectRemoteSession;
+
+  const handleOpenChildSession = useCallback(
+    (sourceNodeId: string, childSessionId: string) => {
+      const targetSessionId = childSessionId.trim();
+      if (!targetSessionId) return;
+      const trimmedNodeId = sourceNodeId.trim();
+      const matchingNode =
+        (trimmedNodeId ? nodes.find((n) => n.nodeId === trimmedNodeId) : undefined) ??
+        nodes.find((n) => (n.sessions ?? []).some((s) => s.id === targetSessionId));
+      const resolvedNodeId =
+        matchingNode?.nodeId || trimmedNodeId || c2c.activeRemoteRef?.nodeId || "";
+      if (!resolvedNodeId) return;
+      setActivePage("workbench");
+      selectRemoteSession(resolvedNodeId, targetSessionId);
+    },
+    [c2c.activeRemoteRef?.nodeId, nodes, selectRemoteSession],
+  );
 
   // #10: Unified Fork Context Strip in the main Composer (reuses Model+Effort slot picker)
   const handleOpenForkContext = useCallback(
@@ -1046,7 +1082,9 @@ export function App() {
               ? entry.text
               : entry.type === "local_shell"
                 ? entry.command
-                : "";
+                : entry.type === "child_completion"
+                  ? entry.childTitle || entry.childSessionId
+                  : "";
           const compact = raw.replace(/\s+/g, " ").trim();
           snippet =
             compact.length > 48 ? `${compact.slice(0, 47)}…` : compact;
@@ -1576,6 +1614,7 @@ export function App() {
                     <RemoteTranscriptView
                       session={c2c.activeRemoteSession}
                       node={c2c.activeRemoteNode}
+                      nodes={nodes}
                       wsStatus={c2c.wsStatus}
                       demoMode={connection.demoMode}
                       decidingApprovalIds={c2c.decidingApprovalIds}
@@ -1583,6 +1622,7 @@ export function App() {
                       showThoughts={showChainOfThought}
                       quickOpenSignal={quickOpenSignal}
                       onDecideApproval={c2c.decideApproval}
+                      onOpenChildSession={handleOpenChildSession}
                       onOpenFile={(path, line) => void c2c.openRemoteFile(path, line)}
                       imageResolver={c2c.remoteImageResolver}
                       onOpenLightbox={(src, alt, resolvedPath) =>
@@ -2029,6 +2069,7 @@ export function App() {
           showThoughts={showChainOfThought}
           siblingBranches={c2c.activeRemoteSession.sideBranches ?? []}
           agentNameById={buildAgentNameMap(c2c.activeRemoteNode?.agents)}
+          nodeNameById={nodeNameById}
           isStreaming={Boolean(
             inspectedBranchId && c2c.streamingBranchIds.has(inspectedBranchId),
           )}
@@ -2037,6 +2078,7 @@ export function App() {
           )}
           initialReopened={inspectedBranchReopen}
           messages={messages}
+          onOpenChildSession={handleOpenChildSession}
           onClose={() => {
             setInspectedBranchId(null);
             setInspectedBranchReopen(false);

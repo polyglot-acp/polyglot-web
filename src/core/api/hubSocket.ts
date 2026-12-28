@@ -31,6 +31,7 @@ import type {
   NodeInventoryPayload,
   NodePresencePayload,
   NodeSkillsListResult,
+  OrchestrationChildCompletedEvent,
   PromptDispatchMode,
   PromptQueueControlAction,
   RemoteApprovalRequest,
@@ -117,6 +118,7 @@ export interface HubSocketCallbacks {
   onApprovalRequested?: (approval: RemoteApprovalRequest) => void;
   onApprovalResolved?: (resolved: ApprovalResolvedPayload) => void;
   onBranchDisposed?: (nodeId: string, disposed: BranchDisposedPayload) => void;
+  onChildCompleted?: (event: OrchestrationChildCompletedEvent) => void;
   onError?: (code: string, message: string) => void;
   onAuthError?: (message: string) => void;
 }
@@ -1468,6 +1470,50 @@ export class HubSocket {
         const nodeId = disposed.nodeId || env.nodeId || "";
         if (disposed.sessionId && disposed.branchId) {
           this.callbacks.onBranchDisposed?.(nodeId, { ...disposed, nodeId });
+        }
+        break;
+      }
+
+      case "orchestration.child_completed": {
+        const ev = payload as unknown as Partial<OrchestrationChildCompletedEvent>;
+        const status = ev.status;
+        if (
+          typeof ev.parentSessionId === "string" &&
+          ev.parentSessionId.trim() &&
+          typeof ev.childSessionId === "string" &&
+          ev.childSessionId.trim() &&
+          (status === "completed" || status === "failed" || status === "cancelled")
+        ) {
+          this.callbacks.onChildCompleted?.({
+            parentNodeId:
+              typeof ev.parentNodeId === "string" && ev.parentNodeId.trim()
+                ? ev.parentNodeId.trim()
+                : null,
+            parentSessionId: ev.parentSessionId.trim(),
+            childSessionId: ev.childSessionId.trim(),
+            childTitle:
+              typeof ev.childTitle === "string" && ev.childTitle.trim()
+                ? ev.childTitle.trim()
+                : null,
+            sourceNodeId:
+              typeof ev.sourceNodeId === "string" && ev.sourceNodeId.trim()
+                ? ev.sourceNodeId.trim()
+                : env.nodeId || "",
+            sourceSessionId:
+              typeof ev.sourceSessionId === "string" && ev.sourceSessionId.trim()
+                ? ev.sourceSessionId.trim()
+                : ev.childSessionId.trim(),
+            status,
+            summary: typeof ev.summary === "string" ? ev.summary : undefined,
+            completedAt:
+              typeof ev.completedAt === "string" && ev.completedAt.trim()
+                ? ev.completedAt.trim()
+                : env.timestamp || "",
+            notifyParentOnComplete:
+              typeof ev.notifyParentOnComplete === "boolean"
+                ? ev.notifyParentOnComplete
+                : undefined,
+          });
         }
         break;
       }

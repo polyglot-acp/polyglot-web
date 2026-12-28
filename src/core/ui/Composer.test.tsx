@@ -321,6 +321,13 @@ describe("Composer ! / @ / / capabilities", () => {
               configOverrides: { model: "gemini-4-carbon" },
               attachments: [{ kind: "file", displayName: "hub.rs" }],
             },
+            {
+              id: "q_child_hidden",
+              text: "[Child session child-1 (node-worker-2) completed]\nDone",
+              sourceSessionId: "child-1",
+              sourceSessionTitle: "Benchmark Worker",
+              isChildCompletionNotification: true,
+            },
             { id: "q_2", text: "顺便看下日志" },
           ],
           isQueuePaused: false,

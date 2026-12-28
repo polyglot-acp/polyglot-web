@@ -102,6 +102,8 @@ function summarizeEntry(entry: TranscriptEntry): string {
       return `$ ${entry.command}`.slice(0, 96);
     case "provider_handoff":
       return `Switched to ${entry.toAgentName}`;
+    case "child_completion":
+      return `${entry.childTitle || entry.childSessionId} (${entry.status})`.slice(0, 96);
   }
 }
 

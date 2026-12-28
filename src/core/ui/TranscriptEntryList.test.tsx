@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { ToolCallEntry, TranscriptEntry } from "../api/types";
@@ -1312,5 +1312,160 @@ describe("TranscriptEntryList virtualizer layout & overlap regression", () => {
 
     expect(screen.getAllByText(MESSAGES.en.thoughtLabel).length).toBeGreaterThanOrEqual(4);
     expect(screen.getByTestId("landed-trace-a-cot-1")).toBeTruthy();
+  });
+
+  it("renders persisted child_completion capsules with status, fallback title, node name, expandable summary/error, and navigation", () => {
+    const onOpenChildSession = vi.fn();
+    const entries: TranscriptEntry[] = [
+      {
+        type: "child_completion",
+        id: "cc-ok",
+        timestamp: "2026-12-28T09:30:00Z",
+        childSessionId: "sess-child-99",
+        childTitle: "Integration Audit Worker",
+        sourceNodeId: "node-worker-2",
+        status: "completed",
+        summary: "All **14** checks passed.",
+      },
+      {
+        type: "child_completion",
+        id: "cc-fail",
+        timestamp: "2026-12-28T09:31:00Z",
+        childSessionId: "sess-child-100",
+        sourceNodeId: "node-worker-2",
+        status: "failed",
+        error: "Build failed: missing lockfile entry.",
+      },
+      {
+        type: "child_completion",
+        id: "cc-cancel",
+        timestamp: "2026-12-28T09:32:00Z",
+        childSessionId: "sess-child-101",
+        childTitle: "Canceled Probe",
+        sourceNodeId: "node-unknown",
+        status: "cancelled",
+      },
+      {
+        type: "child_completion",
+        id: "cc-detached",
+        timestamp: "2026-12-28T09:33:00Z",
+        childSessionId: "sess-child-102",
+        childTitle: "Detached Hidden Worker",
+        sourceNodeId: "node-worker-2",
+        status: "completed",
+        detached: true,
+        detachedAtEpoch: 1,
+      },
+    ];
+
+    render(
+      <TranscriptEntryList
+        entries={entries}
+        nodes={[
+          { nodeId: "node-worker-2", name: "Build Worker West", online: true },
+        ]}
+        messages={MESSAGES.en}
+        onOpenChildSession={onOpenChildSession}
+      />,
+    );
+
+    // Detached entry is filtered out on active mainline
+    expect(screen.queryByTestId("child-completion-cc-detached")).toBeNull();
+
+    // 1. Completed entry with childTitle, resolved node name, expandable summary, and navigation
+    const okCapsule = screen.getByTestId("child-completion-cc-ok");
+    expect(okCapsule).toHaveAttribute("data-child-completion-status", "completed");
+    expect(okCapsule).toHaveAttribute("data-child-completion-source", "persisted");
+    // Must NOT stamp data-mainline-entry-id (Turn Graph scroll-spy only tracks user/assistant turns)
+    expect(okCapsule).not.toHaveAttribute("data-mainline-entry-id");
+    expect(okCapsule).toHaveTextContent("Integration Audit Worker");
+    expect(okCapsule).toHaveTextContent("Completed");
+    expect(okCapsule).toHaveTextContent("Build Worker West");
+    expect(screen.queryByText(/checks passed/)).toBeNull();
+
+    const expandOkBtn = within(okCapsule).getByRole("button", { name: MESSAGES.en.childCompletionExpandDetails });
+    fireEvent.click(expandOkBtn);
+    expect(within(okCapsule).getByText(/checks passed/)).toBeTruthy();
+    fireEvent.click(within(okCapsule).getByRole("button", { name: MESSAGES.en.childCompletionCollapseDetails }));
+    expect(within(okCapsule).queryByText(/checks passed/)).toBeNull();
+
+    fireEvent.click(
+      within(okCapsule).getByRole("button", {
+        name: `${MESSAGES.en.childCompletionOpenSession}: Integration Audit Worker`,
+      }),
+    );
+    expect(onOpenChildSession).toHaveBeenCalledWith("node-worker-2", "sess-child-99");
+
+    // 2. Failed entry without childTitle falls back to childSessionId and expands error detail
+    const failCapsule = screen.getByTestId("child-completion-cc-fail");
+    expect(failCapsule).toHaveAttribute("data-child-completion-status", "failed");
+    expect(failCapsule).toHaveTextContent("sess-child-100");
+    expect(failCapsule).toHaveTextContent("Failed");
+    fireEvent.click(
+      within(failCapsule).getByRole("button", { name: MESSAGES.en.childCompletionExpandDetails }),
+    );
+    expect(within(failCapsule).getByText("Build failed: missing lockfile entry.")).toBeTruthy();
+
+    // 3. Cancelled entry without summary/error falls back to sourceNodeId and renders no expand toggle
+    const cancelCapsule = screen.getByTestId("child-completion-cc-cancel");
+    expect(cancelCapsule).toHaveAttribute("data-child-completion-status", "cancelled");
+    expect(cancelCapsule).toHaveTextContent("Canceled Probe");
+    expect(cancelCapsule).toHaveTextContent("Cancelled");
+    expect(cancelCapsule).toHaveTextContent("node-unknown");
+    expect(
+      within(cancelCapsule).queryByRole("button", { name: MESSAGES.en.childCompletionExpandDetails }),
+    ).toBeNull();
+  });
+
+  it("threads node display names and onOpenChildSession into side-branch child_completion capsules", () => {
+    const onOpenChildSession = vi.fn();
+    render(
+      <TranscriptEntryList
+        entries={[
+          { type: "user_prompt", id: "u-br-cc", text: "Run side branch check" },
+          {
+            type: "child_completion",
+            id: "cc-in-branch",
+            branchId: "br-cc-1",
+            timestamp: "2026-12-28T10:15:00Z",
+            childSessionId: "sess-child-br",
+            childTitle: "Branch Worker",
+            sourceNodeId: "node-worker-2",
+            status: "completed",
+            summary: "Branch child finished.",
+          },
+        ]}
+        sideBranches={[
+          {
+            branchId: "br-cc-1",
+            anchorEntryId: "u-br-cc",
+            agentProfileId: "agy",
+            title: "Side Check",
+            status: "active",
+            mainlineEpoch: 0,
+            createdAt: "2026-12-28T10:14:00Z",
+            updatedAt: "2026-12-28T10:15:00Z",
+          },
+        ]}
+        nodes={[
+          { nodeId: "node-worker-2", name: "Build Worker West", online: true },
+        ]}
+        messages={MESSAGES.en}
+        onInspectBranch={vi.fn()}
+        onOpenChildSession={onOpenChildSession}
+      />,
+    );
+
+    const branchCapsule = screen.getByTestId("child-completion-cc-in-branch");
+    expect(branchCapsule).not.toHaveAttribute("data-mainline-entry-id");
+    expect(branchCapsule).toHaveTextContent("Branch Worker");
+    expect(branchCapsule).toHaveTextContent("Build Worker West");
+
+    fireEvent.click(
+      within(branchCapsule).getByRole("button", {
+        name: `${MESSAGES.en.childCompletionOpenSession}: Branch Worker`,
+      }),
+    );
+    expect(onOpenChildSession).toHaveBeenCalledWith("node-worker-2", "sess-child-br");
   });
 });

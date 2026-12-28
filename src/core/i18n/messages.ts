@@ -353,6 +353,17 @@ export interface Messages {
   // Sidebar Projects vs Knowledge Topics Switcher (ADR 0016)
   sidebarViewProjects: string;
   sidebarViewTopics: string;
+
+  // Child Session Completion Capsule (TD-002a)
+  childCompletionBadgeLabel: string;
+  childCompletionCompleted: string;
+  childCompletionFailed: string;
+  childCompletionCancelled: string;
+  childCompletionOpenSession: string;
+  childCompletionExpandDetails: string;
+  childCompletionCollapseDetails: string;
+  childCompletionSummaryLabel: string;
+  childCompletionErrorLabel: string;
 }
 
 export const MESSAGES: Record<Locale, Messages> = {
@@ -706,6 +717,16 @@ export const MESSAGES: Record<Locale, Messages> = {
 
     sidebarViewProjects: "项目",
     sidebarViewTopics: "主题",
+
+    childCompletionBadgeLabel: "子会话",
+    childCompletionCompleted: "已完成",
+    childCompletionFailed: "失败",
+    childCompletionCancelled: "已取消",
+    childCompletionOpenSession: "打开子会话",
+    childCompletionExpandDetails: "展开详情",
+    childCompletionCollapseDetails: "收起详情",
+    childCompletionSummaryLabel: "摘要",
+    childCompletionErrorLabel: "错误",
   },
   en: {
     appName: "Polyglot",
@@ -1057,5 +1078,15 @@ export const MESSAGES: Record<Locale, Messages> = {
 
     sidebarViewProjects: "Projects",
     sidebarViewTopics: "Topics",
+
+    childCompletionBadgeLabel: "Child session",
+    childCompletionCompleted: "Completed",
+    childCompletionFailed: "Failed",
+    childCompletionCancelled: "Cancelled",
+    childCompletionOpenSession: "Open session",
+    childCompletionExpandDetails: "Show details",
+    childCompletionCollapseDetails: "Hide details",
+    childCompletionSummaryLabel: "Summary",
+    childCompletionErrorLabel: "Error",
   },
 };

@@ -610,13 +610,44 @@ export interface ProviderHandoffEntry {
   detachedAtEpoch?: number | null;
 }
 
+export type ChildCompletionStatus = "completed" | "failed" | "cancelled";
+
+export interface ChildCompletionEntry {
+  type: "child_completion";
+  id: string;
+  timestamp?: string;
+  childSessionId: string;
+  childTitle?: string | null;
+  sourceNodeId: string;
+  status: ChildCompletionStatus;
+  summary?: string | null;
+  error?: string | null;
+  branchId?: string | null;
+  detached?: boolean;
+  detachedAtEpoch?: number | null;
+}
+
+export interface OrchestrationChildCompletedEvent {
+  parentNodeId?: string | null;
+  parentSessionId: string;
+  childSessionId: string;
+  childTitle?: string | null;
+  sourceNodeId: string;
+  sourceSessionId?: string;
+  status: ChildCompletionStatus;
+  summary?: string;
+  completedAt: string;
+  notifyParentOnComplete?: boolean;
+}
+
 export type TranscriptEntry =
   | UserPromptEntry
   | AssistantMessageEntry
   | ThoughtEntry
   | ToolCallEntry
   | LocalShellEntry
-  | ProviderHandoffEntry;
+  | ProviderHandoffEntry
+  | ChildCompletionEntry;
 
 export interface PermissionOption {
   optionId: string;
@@ -790,9 +821,13 @@ export interface QueuedPromptItem {
   attachments?: PromptAttachmentSummary[];
   workflowModeName?: string | null;
   senderDeviceName?: string | null;
+  sourceSessionId?: string | null;
+  sourceSessionTitle?: string | null;
+  isChildCompletionNotification?: boolean;
   configOverrides?: Record<string, string>;
   restoreConfigAfterTurn?: Record<string, string>;
   createdAt?: string;
+  createdAtMs?: number | null;
 }
 
 export interface RemoteSessionSnapshot {
@@ -936,6 +971,7 @@ export interface RemoteSessionState {
   steerPhase: SteerPhase;
   steerBuffer: QueuedPromptItem[];
   backgroundTasks: BackgroundTaskRecord[];
+  transientChildCompletions?: OrchestrationChildCompletedEvent[];
   mainlineEpoch?: number;
   sideBranches?: SideBranchRecord[];
   branchHandles?: BranchHandleRecord[];
