@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { ApiError } from "./client";
 import {
   DEFAULT_RECONNECT_BACKOFF_MS,
+  HubRpcError,
   HubSocket,
   deriveHubWebSocketUrl,
 } from "./hubSocket";
@@ -775,6 +776,135 @@ describe("HubSocket", () => {
     const resetRes = await resetPromise;
     expect(resetRes.unlandedBranchIds).toEqual(["br-early"]);
     expect(resetRes.noOp).toBe(false);
+    sock.close();
+  });
+
+  it("preserves HubRpcError code on error/rejected ack and routes arbitrary correlated replies without consuming push frames", async () => {
+    const onSessionSnapshot = vi.fn();
+    const onBranchDisposed = vi.fn();
+    const mockClient = {
+      baseUrl: "http://localhost:8787",
+      issueWSTicket: vi.fn(async () => ({
+        ok: true,
+        ticket: "pgtkt_rpc_errors",
+        expiresAt: new Date(Date.now() + 30_000).toISOString(),
+        ttlSeconds: 30,
+      })),
+    };
+
+    const sock = new HubSocket(
+      mockClient,
+      { onSessionSnapshot, onBranchDisposed },
+      { WebSocketImpl: FakeWebSocket as unknown as typeof WebSocket },
+    );
+    sock.connect();
+    await Promise.resolve();
+    const ws = FakeWebSocket.instances[0];
+    ws.simulateOpen();
+
+    // 1. Correlated `error` envelope rejects with HubRpcError preserving `code`, `retryable`, `details`
+    const errPromise = sock.landBranchesBatch({
+      nodeId: "node-a",
+      sessionId: "sess-1",
+      branchIds: ["br-1"],
+    });
+    const errEnv = ws.parsedSent()[0];
+    ws.simulateMessage({
+      type: "error",
+      nodeId: "node-a",
+      correlationId: errEnv.id,
+      payload: {
+        code: "unsupported_type",
+        message: "Unknown message type",
+        retryable: false,
+        details: { messageType: "session.branch.land_batch" },
+      },
+    });
+    await expect(errPromise).rejects.toSatisfy((err: unknown) => {
+      expect(err).toBeInstanceOf(HubRpcError);
+      const rpcErr = err as HubRpcError;
+      expect(rpcErr.code).toBe("unsupported_type");
+      expect(rpcErr.message).toBe("Unknown message type");
+      expect(rpcErr.retryable).toBe(false);
+      expect(rpcErr.details).toEqual({ messageType: "session.branch.land_batch" });
+      return true;
+    });
+
+    // 2. Rejected `ack` with `ok: false` also throws HubRpcError preserving `code`
+    const ackRejectPromise = sock.setSessionConfig({
+      nodeId: "node-a",
+      sessionId: "sess-1",
+      configId: "model",
+      value: "bad",
+    });
+    const ackRejectEnv = ws.parsedSent()[1];
+    ws.simulateMessage({
+      type: "ack",
+      nodeId: "node-a",
+      correlationId: ackRejectEnv.id,
+      payload: {
+        ok: false,
+        code: "invalid_config",
+        detail: "Unsupported model",
+      },
+    });
+    await expect(ackRejectPromise).rejects.toMatchObject({
+      name: "HubRpcError",
+      code: "invalid_config",
+      message: "Unsupported model",
+    });
+
+    // 3. Push/stream frame carrying matching correlationId MUST NOT consume pending RPC,
+    //    while arbitrary non-push reply type resolves cleanly via generic correlationId routing
+    const genericPromise = sock.sendRpc<{ ok: boolean; value: number }>(
+      "custom.rpc.req",
+      { probe: true },
+      "node-a",
+    );
+    const genericEnv = ws.parsedSent()[2];
+
+    ws.simulateMessage({
+      type: "session.snapshot",
+      nodeId: "node-a",
+      correlationId: genericEnv.id,
+      payload: {
+        header: { id: "sess-1", nodeId: "node-a", status: "running" },
+        seq: 1,
+        entries: [],
+      },
+    });
+    expect(onSessionSnapshot).toHaveBeenCalledTimes(1);
+
+    ws.simulateMessage({
+      type: "custom.rpc.reply",
+      nodeId: "node-a",
+      correlationId: genericEnv.id,
+      payload: { ok: true, value: 42 },
+    });
+    await expect(genericPromise).resolves.toEqual({ ok: true, value: 42 });
+
+    // 4. Correlated `session.branch.disposed` both resolves pending RPC and fires onBranchDisposed
+    const disposePromise = sock.disposeBranch({
+      nodeId: "node-a",
+      sessionId: "sess-1",
+      branchId: "br-9",
+    });
+    const disposeEnv = ws.parsedSent()[3];
+    ws.simulateMessage({
+      type: "session.branch.disposed",
+      nodeId: "node-a",
+      correlationId: disposeEnv.id,
+      payload: {
+        nodeId: "node-a",
+        sessionId: "sess-1",
+        branchId: "br-9",
+      },
+    });
+    await disposePromise;
+    expect(onBranchDisposed).toHaveBeenCalledWith(
+      "node-a",
+      expect.objectContaining({ sessionId: "sess-1", branchId: "br-9" }),
+    );
     sock.close();
   });
 });

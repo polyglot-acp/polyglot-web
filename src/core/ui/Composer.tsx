@@ -189,17 +189,11 @@ export interface ComposerProps {
   messages: Messages;
 }
 
-function isFastSpeedEnabled(opt: RemoteConfigOption | null): boolean {
+const FAST_SPEED_ENABLED_VALUES = new Set<string>(["on", "true", "fast", "enabled"]);
+
+export function isFastSpeedEnabled(opt: RemoteConfigOption | null): boolean {
   if (!opt) return false;
-  const v = opt.currentValue.toLowerCase().trim();
-  return (
-    v !== "" &&
-    v !== "off" &&
-    v !== "false" &&
-    v !== "standard" &&
-    v !== "default" &&
-    v !== "normal"
-  );
+  return FAST_SPEED_ENABLED_VALUES.has(opt.currentValue.toLowerCase().trim());
 }
 
 function WorkflowModeIcon({ id }: { id: ComposerWorkflowModeId }) {
@@ -732,7 +726,14 @@ export function Composer({
     return agents.map((a) => ({
       value: a.id,
       label: a.name || a.id,
-      icon: <ProviderGlyph agentId={a.id} size={13} branded={a.installed !== false} />,
+      icon: (
+        <ProviderGlyph
+          agentId={a.id}
+          providerKind={a.providerKind}
+          size={13}
+          branded={a.installed !== false}
+        />
+      ),
       badge: a.installed === false ? messages.notInstalled : a.tierLabel ?? a.version ?? null,
       disabled: a.installed === false && a.id !== remoteContext?.agentId,
     }));
@@ -1672,7 +1673,15 @@ export function Composer({
           ) : (
             remoteContext.agentId && (
               <span className="composer-static-agent">
-                <ProviderGlyph agentId={remoteContext.agentId} size={13} branded />
+                <ProviderGlyph
+                  agentId={remoteContext.agentId}
+                  providerKind={
+                    remoteContext.agents?.find((a) => a.id === remoteContext.agentId)
+                      ?.providerKind
+                  }
+                  size={13}
+                  branded
+                />
                 <span>{remoteContext.agentId}</span>
               </span>
             )

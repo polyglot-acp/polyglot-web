@@ -11,6 +11,7 @@ import type {
   UserRecord,
 } from "../../core/api/types";
 import type { Messages } from "../../core/i18n/messages";
+import { PROVIDER_CATALOG } from "../../core/theme/presets";
 import { AerospaceSelect } from "../../core/ui/AerospaceSelect";
 
 export interface AdminViewProps {
@@ -514,26 +515,12 @@ export function AdminView({
                     value={credProvider}
                     size="md"
                     fullWidth
-                    options={[
-                      {
-                        value: "gemini",
-                        label: "Gemini",
-                        description: "Gemini 4 Hydrogen / Flash",
-                        dotColor: "#4b8bf5",
-                      },
-                      {
-                        value: "openai",
-                        label: "OpenAI",
-                        description: "GPT-5 / Codex",
-                        dotColor: "#10a37f",
-                      },
-                      {
-                        value: "anthropic",
-                        label: "Anthropic",
-                        description: "Claude Sonnet / Opus",
-                        dotColor: "#d97757",
-                      },
-                    ]}
+                    options={PROVIDER_CATALOG.map((p) => ({
+                      value: p.id,
+                      label: p.label,
+                      description: p.description,
+                      dotColor: p.brandColor,
+                    }))}
                     onChange={setCredProvider}
                   />
                 </div>

@@ -35,14 +35,14 @@ describe("knowledgeStore", () => {
     expect(state.hydrated).toBe(true);
     expect(state.rev).toBe(7);
     expect(Object.keys(state.foldersById)).toHaveLength(2);
-    expect(getTagDisplayLabel("tag-table-tennis", state.tagsById)).toBe("table-tennis");
-    expect(normalizeTagName("  #Table_Tennis  ")).toBe("table-tennis");
-    expect(state.tagsById["tag-polyglot"]?.usageCount).toBe(12);
+    expect(getTagDisplayLabel("tag-docs", state.tagsById)).toBe("docs");
+    expect(normalizeTagName("  #Demo_App  ")).toBe("demo-app");
+    expect(state.tagsById["tag-demo-app"]?.usageCount).toBe(12);
 
-    // Alias "pingpong" already exists in golden snapshot
+    // Alias "documentation" already exists in golden snapshot
     expect(
-      resolveTagToCanonicalId("#PingPong", state.tagsById, state.aliasesByNorm),
-    ).toBe("tag-table-tennis");
+      resolveTagToCanonicalId("#Documentation", state.tagsById, state.aliasesByNorm),
+    ).toBe("tag-docs");
 
     // Apply rev 8 merge_tag_alias patch with currentRev=10 -> rev stops at 8 (never skips 9..10)
     const aliasPatch: CurationPatch = {
@@ -51,12 +51,12 @@ describe("knowledgeStore", () => {
       rev: 8,
       baseRev: 7,
       actor: "agent",
-      deviceId: "dev_desktop_home",
+      deviceId: "node_desktop_example0001",
       ops: [
         {
           op: "merge_tag_alias",
-          aliasNormalized: "tt",
-          canonicalTagId: "tag-table-tennis",
+          aliasNormalized: "specs",
+          canonicalTagId: "tag-docs",
           reason: "compaction_synonym_fold",
         },
       ],
@@ -69,34 +69,34 @@ describe("knowledgeStore", () => {
     });
 
     expect(state.rev).toBe(8);
-    expect(state.tagsById["tag-polyglot"]?.usageCount).toBe(12);
-    expect(resolveTagToCanonicalId("TT", state.tagsById, state.aliasesByNorm)).toBe(
-      "tag-table-tennis",
+    expect(state.tagsById["tag-demo-app"]?.usageCount).toBe(12);
+    expect(resolveTagToCanonicalId("SPECS", state.tagsById, state.aliasesByNorm)).toBe(
+      "tag-docs",
     );
 
     const nodes: HubNodeInfo[] = [
       {
-        nodeId: "dev_desktop_home",
+        nodeId: "node_desktop_example0001",
         name: "Home Desktop",
         online: true,
         sessions: [
           {
             id: "sess_arch_1",
-            nodeId: "dev_desktop_home",
+            nodeId: "node_desktop_example0001",
             title: "ADR 0016 Architecture Review",
             updatedAt: "2026-12-27T04:00:00Z",
           },
         ],
       },
       {
-        nodeId: "dev_pda_android",
+        nodeId: "node_mobile_example0002",
         name: "Polyglot PDA",
         online: true,
         sessions: [
           {
-            id: "sess_bca13bde1ae0e133",
-            nodeId: "dev_pda_android",
-            title: "Fan A Racket Setup",
+            id: "sess_example0001",
+            nodeId: "node_mobile_example0002",
+            title: "API Schema Guidelines",
             updatedAt: "2026-12-27T03:00:00Z",
           },
         ],
@@ -106,12 +106,12 @@ describe("knowledgeStore", () => {
     const items = buildKnowledgeSessionItems(state, nodes);
     expect(items).toHaveLength(2);
 
-    // Filter by retired alias "pingpong" and "tt" -> both match the table-tennis session!
-    const byPingpong = filterKnowledgeSessions(items, state, { tagOrAlias: "pingpong" });
-    expect(byPingpong.map((i) => i.sessionId)).toEqual(["sess_bca13bde1ae0e133"]);
+    // Filter by retired alias "documentation" and "specs" -> both match the docs session!
+    const byDocAlias = filterKnowledgeSessions(items, state, { tagOrAlias: "documentation" });
+    expect(byDocAlias.map((i) => i.sessionId)).toEqual(["sess_example0001"]);
 
-    const byTt = filterKnowledgeSessions(items, state, { tagOrAlias: "#TT" });
-    expect(byTt.map((i) => i.sessionId)).toEqual(["sess_bca13bde1ae0e133"]);
+    const bySpecs = filterKnowledgeSessions(items, state, { tagOrAlias: "#SPECS" });
+    expect(bySpecs.map((i) => i.sessionId)).toEqual(["sess_example0001"]);
 
     // Filter by Inbox returns only unfiled desktop session
     const inbox = filterKnowledgeSessions(items, state, { folderId: INBOX_FOLDER_ID });
@@ -124,7 +124,7 @@ describe("knowledgeStore", () => {
       snapshot: goldenSnapshot,
     });
 
-    // User pins and files the session into fld-sports-tt
+    // User pins and files the session into fld-docs-example
     state = knowledgeReducer(state, {
       type: "APPLY_PATCHES",
       currentRev: 8,
@@ -140,12 +140,12 @@ describe("knowledgeStore", () => {
             {
               op: "file_session",
               anchor: {
-                nodeId: "dev_pda_android",
-                sessionId: "sess_bca13bde1ae0e133",
+                nodeId: "node_mobile_example0002",
+                sessionId: "sess_example0001",
                 entryId: null,
               },
-              folderId: "fld-sports-tt",
-              tags: ["tag-table-tennis"],
+              folderId: "fld-docs-example",
+              tags: ["tag-docs"],
               userPinned: true,
             },
           ],
@@ -154,7 +154,7 @@ describe("knowledgeStore", () => {
       ],
     });
 
-    const key = "dev_pda_android::sess_bca13bde1ae0e133";
+    const key = "node_mobile_example0002::sess_example0001";
     expect(state.overlaysBySessionKey[key]?.userPinned).toBe(true);
 
     // Agent attempts to move folder and unpin -> MUST be blocked to stay converged with Authority
@@ -168,16 +168,16 @@ describe("knowledgeStore", () => {
           rev: 9,
           baseRev: 8,
           actor: "agent",
-          deviceId: "dev_desktop_home",
+          deviceId: "node_desktop_example0001",
           ops: [
             {
               op: "file_session",
               anchor: {
-                nodeId: "dev_pda_android",
-                sessionId: "sess_bca13bde1ae0e133",
+                nodeId: "node_mobile_example0002",
+                sessionId: "sess_example0001",
                 entryId: null,
               },
-              folderId: "fld-polyglot-dev",
+              folderId: "fld-workspace-example",
               userPinned: false,
             },
           ],
@@ -186,7 +186,7 @@ describe("knowledgeStore", () => {
       ],
     });
 
-    expect(state.overlaysBySessionKey[key]?.folderId).toBe("fld-sports-tt");
+    expect(state.overlaysBySessionKey[key]?.folderId).toBe("fld-docs-example");
     expect(state.overlaysBySessionKey[key]?.userPinned).toBe(true);
   });
 
@@ -210,8 +210,8 @@ describe("knowledgeStore", () => {
         overlays: [
           {
             anchor: { nodeId: "n1", sessionId: "s-today-pinned", entryId: null },
-            folderId: "fld-sports-tt",
-            topicTags: ["tag-table-tennis"],
+            folderId: "fld-docs-example",
+            topicTags: ["tag-docs"],
             digestSummary: "Pinned morning drill",
             userPinned: true,
             updatedBy: "user",
@@ -219,7 +219,7 @@ describe("knowledgeStore", () => {
           },
           {
             anchor: { nodeId: "n1", sessionId: "s-today-newer", entryId: null },
-            folderId: "fld-sports-tt",
+            folderId: "fld-docs-example",
             topicTags: [],
             digestSummary: "Afternoon follow-up",
             userPinned: false,
@@ -228,8 +228,8 @@ describe("knowledgeStore", () => {
           },
           {
             anchor: { nodeId: "n1", sessionId: "s-week", entryId: null },
-            folderId: "fld-polyglot-dev",
-            topicTags: ["tag-polyglot"],
+            folderId: "fld-workspace-example",
+            topicTags: ["tag-demo-app"],
             digestSummary: "Weekly sync notes",
             userPinned: false,
             updatedBy: "agent",
@@ -270,19 +270,55 @@ describe("knowledgeStore", () => {
 
     const folderGroups = groupSessionsByTopicFolder(items, state);
     expect(folderGroups.map((g) => g.name)).toEqual([
-      "Sports & Table Tennis",
-      "Polyglot Architecture",
+      "Documentation & Specs",
+      "Demo Workspace",
       "Inbox",
     ]);
   });
 
-  it("prefers persistent desktop host over ephemeral cloud worker for Primary Authority selection", () => {
-    const authority = selectPrimaryAuthorityNode([
+  it("selects Primary Authority via positive capability/role priority over acpd_daemon and workers", () => {
+    // Explicit knowledgeAuthority capability wins over plain desktop
+    const byCapability = selectPrimaryAuthorityNode([
+      { nodeId: "desk-1", name: "Desktop", kind: "desktop", online: true },
+      {
+        nodeId: "daemon-auth",
+        name: "Authority Daemon",
+        kind: "acpd_daemon",
+        online: true,
+        capabilities: { knowledgeAuthority: true },
+      },
+    ]);
+    expect(byCapability?.nodeId).toBe("daemon-auth");
+
+    // Explicit role === "authority" wins over plain desktop
+    const byRole = selectPrimaryAuthorityNode([
+      { nodeId: "desk-1", name: "Desktop", kind: "desktop", online: true },
+      { nodeId: "role-auth", name: "Role Host", kind: "acpd_daemon", role: "authority", online: true },
+    ]);
+    expect(byRole?.nodeId).toBe("role-auth");
+
+    // Positive desktop kind wins over acpd_daemon and worker (never a negative blacklist)
+    const desktopOverDaemon = selectPrimaryAuthorityNode([
+      { nodeId: "daemon-1", name: "Cloud Daemon", kind: "acpd_daemon", online: true },
       { nodeId: "worker-1", name: "Cloud Worker", kind: "worker", online: true },
       { nodeId: "desk-offline", name: "Offline Mac", kind: "desktop", online: false },
       { nodeId: "desk-home", name: "Home Desktop", kind: "desktop", online: true },
     ]);
-    expect(authority?.nodeId).toBe("desk-home");
+    expect(desktopOverDaemon?.nodeId).toBe("desk-home");
+
+    // When Desktop is offline, persistent acpd_daemon wins over ephemeral worker
+    const daemonOverWorker = selectPrimaryAuthorityNode([
+      { nodeId: "worker-1", name: "Cloud Worker", kind: "worker", online: true },
+      { nodeId: "desk-offline", name: "Offline Mac", kind: "desktop", online: false },
+      { nodeId: "daemon-1", name: "Cloud Daemon", kind: "acpd_daemon", online: true },
+    ]);
+    expect(daemonOverWorker?.nodeId).toBe("daemon-1");
+
+    // Single headless daemon still falls back cleanly
+    const singleDaemon = selectPrimaryAuthorityNode([
+      { nodeId: "daemon-only", name: "Solo Daemon", kind: "acpd_daemon", online: true },
+    ]);
+    expect(singleDaemon?.nodeId).toBe("daemon-only");
     expect(selectPrimaryAuthorityNode([])).toBeNull();
   });
 });

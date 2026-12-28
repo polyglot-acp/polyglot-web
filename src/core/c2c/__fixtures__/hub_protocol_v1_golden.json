@@ -941,6 +941,284 @@
           }
         ]
       }
+    },
+    "session_compact_manual": {
+      "version": 1,
+      "id": "msg-golden-compact-1",
+      "type": "session.compact",
+      "timestamp": "2026-12-20T05:00:00Z",
+      "nodeId": "node-desktop-1",
+      "payload": {
+        "sessionId": "sess-golden-1",
+        "instructions": "Keep open TODOs and protocol decisions.",
+        "trigger": "manual"
+      }
+    },
+    "session_delta_compaction_and_usage": {
+      "version": 1,
+      "id": "msg-golden-compact-delta-1",
+      "type": "session.delta",
+      "timestamp": "2026-12-20T05:00:05Z",
+      "nodeId": "node-desktop-1",
+      "payload": {
+        "sessionId": "sess-golden-1",
+        "seq": 210,
+        "coalesceWindowMs": 16,
+        "ops": [
+          {
+            "op": "entry_append",
+            "entry": {
+              "type": "compaction",
+              "id": "compact_1",
+              "timestamp": "2026-12-20T05:00:05Z",
+              "status": "completed",
+              "trigger": "manual",
+              "summary": "Retained protocol contract invariants.",
+              "tokensBefore": 180000,
+              "tokensAfter": 24000
+            }
+          },
+          {
+            "op": "usage_update",
+            "usage": {
+              "contextUsed": 24000,
+              "contextSize": 1000000,
+              "effectiveCompactLimit": 250000,
+              "compactionInProgress": false,
+              "contextUsagePendingRefresh": false,
+              "lastTurnTtftMs": 620,
+              "lastTurnGenerationMs": 1800,
+              "lastTurnTps": 92.5,
+              "lastTurnCacheHitRatio": 0.84,
+              "sessionCacheReadTokens": 120000,
+              "sessionPromptTokens": 150000,
+              "sessionCacheHitRatio": 0.8
+            }
+          }
+        ]
+      }
+    },
+    "host_hook_invoke": {
+      "version": 1,
+      "id": "msg-golden-hook-invoke-1",
+      "type": "host.hook.invoke",
+      "timestamp": "2026-12-20T10:40:00Z",
+      "nodeId": "node-desktop-1",
+      "payload": {
+        "invocationId": "hk_golden_001",
+        "event": "before_prompt",
+        "sessionId": "sess-golden-1",
+        "projectId": "proj-golden-1",
+        "workspacePath": "/repo",
+        "agentId": "agy",
+        "branchScope": "mainline",
+        "timeoutMs": 2000,
+        "failurePolicy": "fail_open",
+        "prompt": "Run unit tests",
+        "blocks": [
+          {
+            "type": "text",
+            "text": "Run unit tests"
+          }
+        ]
+      }
+    },
+    "host_hook_result": {
+      "version": 1,
+      "id": "msg-golden-hook-result-1",
+      "type": "host.hook.result",
+      "timestamp": "2026-12-20T10:40:01Z",
+      "nodeId": "node-desktop-1",
+      "payload": {
+        "invocationId": "hk_golden_001",
+        "sessionId": "sess-golden-1",
+        "action": "continue",
+        "prompt": "Run unit tests"
+      }
+    },
+    "session_create_with_mcp_and_hooks": {
+      "version": 1,
+      "id": "msg-golden-create-mcp-hooks-1",
+      "type": "session.create",
+      "timestamp": "2026-12-20T10:41:00Z",
+      "nodeId": "node-desktop-1",
+      "payload": {
+        "projectId": "proj-golden-1",
+        "workspacePath": "/repo",
+        "agentId": "agy",
+        "title": "Demo App Session",
+        "bypassPermissions": true,
+        "mcpServers": [
+          {
+            "name": "polyglot_app",
+            "url": "https://example.com/mcp"
+          }
+        ],
+        "hookSubscriptions": [
+          {
+            "event": "before_prompt",
+            "timeoutMs": 2000,
+            "failurePolicy": "fail_open"
+          }
+        ]
+      }
+    },
+    "orchestration_send_to_session_with_context": {
+      "version": 1,
+      "id": "msg-golden-send-to-session-1",
+      "type": "orchestration.send_to_session",
+      "timestamp": "2026-12-20T10:41:05Z",
+      "nodeId": "node-desktop-1",
+      "payload": {
+        "callerNodeId": "node-desktop-1",
+        "callerSessionId": "sess-golden-1",
+        "workspacePath": "/repo",
+        "agentId": "agy",
+        "title": "Delegated Audit",
+        "bypassPermissions": true,
+        "mcpServers": [
+          {
+            "name": "polyglot_app",
+            "url": "https://example.com/mcp"
+          }
+        ],
+        "hookSubscriptions": [
+          {
+            "event": "before_prompt",
+            "timeoutMs": 1500,
+            "failurePolicy": "fail_closed"
+          }
+        ],
+        "prompt": "Verify workspace status",
+        "waitForTurn": false,
+        "queueIfBusy": true,
+        "notifyParentOnComplete": true
+      }
+    },
+    "session_background_task_cancel": {
+      "version": 1,
+      "id": "msg-golden-bg-task-cancel-1",
+      "type": "session.background_task.cancel",
+      "timestamp": "2026-12-26T01:00:00Z",
+      "nodeId": "node-desktop-1",
+      "payload": {
+        "nodeId": "node-desktop-1",
+        "sessionId": "sess-golden-1",
+        "taskId": "bg-task-timer-1"
+      }
+    },
+    "orchestration_child_completed_default": {
+      "version": 1,
+      "id": "msg-golden-child-completed-default-1",
+      "type": "orchestration.child_completed",
+      "timestamp": "2026-12-26T01:05:00Z",
+      "nodeId": "node-worker-2",
+      "payload": {
+        "parentNodeId": "node-desktop-1",
+        "parentSessionId": "sess-golden-1",
+        "childSessionId": "sess-child-99",
+        "sourceNodeId": "node-worker-2",
+        "sourceSessionId": "sess-child-99",
+        "status": "completed",
+        "summary": "All 14 integration checks passed with zero regressions.",
+        "completedAt": "2026-12-26T01:05:00Z",
+        "notifyParentOnComplete": false
+      }
+    },
+    "orchestration_child_completed_notify": {
+      "version": 1,
+      "id": "msg-golden-child-completed-notify-1",
+      "type": "orchestration.child_completed",
+      "timestamp": "2026-12-26T01:06:00Z",
+      "nodeId": "node-worker-2",
+      "payload": {
+        "parentNodeId": "node-desktop-1",
+        "parentSessionId": "sess-golden-1",
+        "childSessionId": "sess-child-100",
+        "sourceNodeId": "node-worker-2",
+        "sourceSessionId": "sess-child-100",
+        "status": "failed",
+        "summary": "Build failed: missing lockfile entry for acme-utils.",
+        "completedAt": "2026-12-26T01:06:00Z",
+        "notifyParentOnComplete": true
+      }
+    },
+    "session_evicted": {
+      "version": 1,
+      "id": "msg-golden-session-evicted-1",
+      "type": "session.evicted",
+      "timestamp": "2026-12-28T04:30:00Z",
+      "nodeId": "node-desktop-1",
+      "payload": {
+        "sessionId": "sess-golden-1",
+        "reason": "idle_session_eviction"
+      }
+    },
+    "provider_auth_stderr": {
+      "version": 1,
+      "id": "msg-golden-provider-auth-stderr-1",
+      "type": "provider.auth.stderr",
+      "timestamp": "2026-12-28T04:30:01Z",
+      "nodeId": "node-desktop-1",
+      "payload": {
+        "providerId": "codex",
+        "line": "Open https://example.com/device and enter code ABCD-1234"
+      }
+    },
+    "provider_auth_cancel": {
+      "version": 1,
+      "id": "msg-golden-provider-auth-cancel-1",
+      "type": "provider.auth.cancel",
+      "timestamp": "2026-12-28T04:30:02Z",
+      "nodeId": "node-desktop-1",
+      "payload": {
+        "providerId": "codex"
+      }
+    },
+    "provider_query": {
+      "version": 1,
+      "id": "msg-golden-provider-query-1",
+      "type": "provider.query",
+      "timestamp": "2026-12-28T04:30:03Z",
+      "nodeId": "node-desktop-1",
+      "payload": {
+        "providerId": "grok",
+        "workingDirectory": "/repo",
+        "extensionMethods": ["_x.ai/billing"],
+        "optionalExtensionMethods": ["_x.ai/rate_limits"],
+        "promptText": "/status",
+        "envOverrides": {
+          "NO_COLOR": "1"
+        }
+      }
+    },
+    "session_goal_control": {
+      "version": 1,
+      "id": "msg-golden-goal-control-1",
+      "type": "session.goal.control",
+      "timestamp": "2026-12-28T04:30:04Z",
+      "nodeId": "node-desktop-1",
+      "payload": {
+        "sessionId": "sess-golden-1",
+        "action": "set",
+        "objective": "Ship Stage 1 enum SoT cleanup",
+        "tokenBudget": 120000
+      }
+    },
+    "prompt_queue_control": {
+      "version": 1,
+      "id": "msg-golden-queue-control-1",
+      "type": "prompt.queue.control",
+      "timestamp": "2026-12-28T04:30:05Z",
+      "nodeId": "node-desktop-1",
+      "payload": {
+        "sessionId": "sess-golden-1",
+        "action": "update",
+        "itemId": "qitem-1",
+        "text": "Run cargo test --workspace",
+        "workflowModeName": "review",
+        "pauseReason": null
+      }
     }
   }
 }

@@ -261,7 +261,14 @@ export function toDisplayRelativePath(rawPath: string, workspacePath?: string): 
   return normalized;
 }
 
-export function formatToolKindLabel(kind?: string | null): string | null {
+export type ToolKindTone = "neutral" | "edit" | "exec" | "danger";
+
+export interface ToolKindDescriptor {
+  label: string;
+  tone: ToolKindTone;
+}
+
+export function describeToolKind(kind?: string | null): ToolKindDescriptor | null {
   if (!kind) return null;
   const k = kind.trim().toLowerCase();
   if (!k) return null;
@@ -269,31 +276,34 @@ export function formatToolKindLabel(kind?: string | null): string | null {
     case "execute":
     case "terminal":
     case "shell":
-      return "run";
+      return { label: "run", tone: "exec" };
     case "search":
     case "grep":
     case "glob":
-      return "search";
+      return { label: "search", tone: "neutral" };
     case "fetch":
     case "web":
-      return "fetch";
-    case "read":
+      return { label: "fetch", tone: "neutral" };
     case "edit":
-    case "delete":
     case "move":
+    case "write":
+      return { label: k, tone: "edit" };
+    case "delete":
+      return { label: "delete", tone: "danger" };
+    case "read":
     case "think":
-      return k;
+      return { label: k, tone: "neutral" };
     default:
-      return k.length > 12 ? k.slice(0, 12) : k;
+      return { label: k.length > 12 ? k.slice(0, 12) : k, tone: "neutral" };
   }
 }
 
-export function toolKindTone(kind?: string | null): "neutral" | "edit" | "exec" | "danger" {
-  const k = (kind ?? "").trim().toLowerCase();
-  if (k === "edit" || k === "move" || k === "write") return "edit";
-  if (k === "delete") return "danger";
-  if (k === "execute" || k === "terminal" || k === "shell") return "exec";
-  return "neutral";
+export function formatToolKindLabel(kind?: string | null): string | null {
+  return describeToolKind(kind)?.label ?? null;
+}
+
+export function toolKindTone(kind?: string | null): ToolKindTone {
+  return describeToolKind(kind)?.tone ?? "neutral";
 }
 
 /**

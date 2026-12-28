@@ -99,19 +99,22 @@ export function countMainlineTurnsAfterAnchor(
   return turns;
 }
 
+/**
+ * Positive canonical `AgentAuthStatus` allow-set matching both `polyglot-acpd`
+ * (`signed_in` / `unknown`) and Desktop (`signedIn` / `unknown`), failing closed
+ * on `not_signed_in`, `notSignedIn`, and any unrecognized failure state.
+ */
+const AVAILABLE_AGENT_AUTH_STATUSES = new Set<string>([
+  "",
+  "signed_in",
+  "signedin",
+  "unknown",
+]);
+
 export function isAgentAvailable(agent: HubNodeAgent): boolean {
   if (agent.installed === false) return false;
   const auth = (agent.authStatus ?? "").trim().toLowerCase();
-  if (
-    auth === "unauthenticated" ||
-    auth === "unavailable" ||
-    auth === "not_installed" ||
-    auth === "missing" ||
-    auth === "disabled"
-  ) {
-    return false;
-  }
-  return true;
+  return AVAILABLE_AGENT_AUTH_STATUSES.has(auth);
 }
 
 export function isBranchMultiTurnOrLong(

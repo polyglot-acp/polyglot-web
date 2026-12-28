@@ -1,41 +1,16 @@
 import { Terminal } from "lucide-react";
 
-export type ProviderBrandKind = "antigravity" | "codex" | "grok" | "claude" | "gemini" | "custom";
+import {
+  detectProviderBrand,
+  providerBrandColor,
+  type ProviderBrandKind,
+} from "../theme/presets";
 
-export function detectProviderBrand(agentOrProviderId?: string | null): ProviderBrandKind {
-  const raw = (agentOrProviderId ?? "").toLowerCase().trim();
-  if (!raw) return "custom";
-  if (raw === "agy" || raw.includes("antigravity")) return "antigravity";
-  if (raw.includes("codex") || raw.includes("openai") || raw.includes("gpt")) return "codex";
-  if (raw.includes("grok") || raw.includes("xai")) return "grok";
-  if (raw.includes("claude") || raw.includes("anthropic")) return "claude";
-  if (raw.includes("gemini") || raw.includes("google")) return "gemini";
-  return "custom";
-}
-
-export function providerBrandColor(
-  agentOrProviderId?: string | null,
-  theme: "dark" | "light" = "dark",
-): string {
-  const kind = detectProviderBrand(agentOrProviderId);
-  switch (kind) {
-    case "antigravity":
-      return theme === "dark" ? "#F05A28" : "#DF4619";
-    case "codex":
-      return theme === "dark" ? "#10A37F" : "#0E8A6C";
-    case "grok":
-      return theme === "dark" ? "#E6E8EE" : "#1B1D24";
-    case "claude":
-      return theme === "dark" ? "#D97757" : "#C45D3E";
-    case "gemini":
-      return theme === "dark" ? "#4B8BF5" : "#1B56C4";
-    default:
-      return "var(--text-secondary)";
-  }
-}
+export { detectProviderBrand, providerBrandColor, type ProviderBrandKind };
 
 export interface ProviderGlyphProps {
   agentId?: string | null;
+  providerKind?: string | null;
   size?: number;
   branded?: boolean;
   className?: string;
@@ -48,11 +23,12 @@ export interface ProviderGlyphProps {
  */
 export function ProviderGlyph({
   agentId,
+  providerKind,
   size = 13,
   branded = true,
   className = "",
 }: ProviderGlyphProps) {
-  const kind = detectProviderBrand(agentId);
+  const kind = detectProviderBrand(agentId, providerKind);
   const colorStyle = branded ? { color: `var(--brand-${kind}, currentColor)` } : undefined;
 
   if (kind === "antigravity") {

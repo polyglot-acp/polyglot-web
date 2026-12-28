@@ -56,6 +56,55 @@ export type HubSocketStatus =
   | "reconnecting"
   | "closed";
 
+/**
+ * Structured error returned by the Hub or remote node for a correlated RPC
+ * (`error` envelope or rejected `ack`), preserving the wire `code` so callers
+ * never inspect localized/free-form error prose.
+ */
+export class HubRpcError extends Error {
+  readonly code: string;
+  readonly retryable?: boolean;
+  readonly details?: Record<string, unknown>;
+
+  constructor(
+    code: string,
+    message: string,
+    options?: { retryable?: boolean; details?: Record<string, unknown> },
+  ) {
+    super(message);
+    this.name = "HubRpcError";
+    this.code = code;
+    if (options?.retryable !== undefined) {
+      this.retryable = options.retryable;
+    }
+    if (options?.details !== undefined) {
+      this.details = options.details;
+    }
+  }
+}
+
+/**
+ * Unsolicited push/stream/server-initiated frame types that may optionally echo
+ * a `correlationId` (e.g. `session.snapshot` carrying the subscribe ID) and
+ * MUST NEVER consume a pending RPC entry.
+ */
+const PUSH_STREAM_EVENT_TYPES = new Set<string>([
+  "node.presence",
+  "node.inventory",
+  "session.snapshot",
+  "session.delta",
+  "approval.requested",
+  "approval.request",
+  "approval.resolved",
+  "engine.lagged",
+  "session.evicted",
+  "provider.auth.stderr",
+  "orchestration.child_completed",
+  "host.hook.invoke",
+  "host.hook.result",
+  "knowledge.changed",
+]);
+
 export const DEFAULT_RECONNECT_BACKOFF_MS = [2_000, 4_000, 8_000, 16_000, 30_000] as const;
 const DEFAULT_RPC_TIMEOUT_MS = 15_000;
 
@@ -1264,11 +1313,25 @@ export class HubSocket {
         clearTimeout(pending.timer);
         this.pendingRpcs.delete(env.correlationId);
         if (payload.ok === false) {
+          const code =
+            typeof payload.code === "string" && payload.code.trim()
+              ? payload.code.trim()
+              : "ack_rejected";
           const detail =
             typeof payload.detail === "string" && payload.detail
               ? payload.detail
-              : "Request rejected by node";
-          pending.reject(new Error(detail));
+              : typeof payload.message === "string" && payload.message
+                ? payload.message
+                : "Request rejected by node";
+          const retryable =
+            typeof payload.retryable === "boolean" ? payload.retryable : undefined;
+          const details =
+            payload.details &&
+            typeof payload.details === "object" &&
+            !Array.isArray(payload.details)
+              ? (payload.details as Record<string, unknown>)
+              : undefined;
+          pending.reject(new HubRpcError(code, detail, { retryable, details }));
         } else {
           pending.resolve(payload);
         }
@@ -1276,49 +1339,46 @@ export class HubSocket {
       return;
     }
 
-    if (
-      env.correlationId &&
-      (env.type.endsWith(".res") ||
-        env.type === "session.mainline.reset.result" ||
-        env.type === "session.branch.broadcast.result" ||
-        env.type === "session.branch.land.result" ||
-        env.type === "session.branch.land_batch.result" ||
-        env.type === "session.branch.peek.result" ||
-        env.type === "session.branch.disposed")
-    ) {
-      const pending = this.pendingRpcs.get(env.correlationId);
-      if (pending) {
-        clearTimeout(pending.timer);
-        this.pendingRpcs.delete(env.correlationId);
-        pending.resolve(payload);
-      }
-      if (env.type === "session.branch.disposed") {
-        const disposed = payload as unknown as BranchDisposedPayload;
-        const nodeId = disposed.nodeId || env.nodeId || "";
-        if (disposed.sessionId && disposed.branchId) {
-          this.callbacks.onBranchDisposed?.(nodeId, { ...disposed, nodeId });
-        }
-      }
-      return;
-    }
-
     if (env.type === "error") {
-      const code = typeof payload.code === "string" ? payload.code : "error";
+      const code =
+        typeof payload.code === "string" && payload.code.trim()
+          ? payload.code.trim()
+          : "error";
       const message =
         typeof payload.message === "string" && payload.message
           ? payload.message
           : code;
+      const retryable =
+        typeof payload.retryable === "boolean" ? payload.retryable : undefined;
+      const details =
+        payload.details &&
+        typeof payload.details === "object" &&
+        !Array.isArray(payload.details)
+          ? (payload.details as Record<string, unknown>)
+          : undefined;
       if (env.correlationId) {
         const pending = this.pendingRpcs.get(env.correlationId);
         if (pending) {
           clearTimeout(pending.timer);
           this.pendingRpcs.delete(env.correlationId);
-          pending.reject(new Error(message));
+          pending.reject(new HubRpcError(code, message, { retryable, details }));
           return;
         }
       }
       this.callbacks.onError?.(code, message);
       return;
+    }
+
+    if (env.correlationId && !PUSH_STREAM_EVENT_TYPES.has(env.type)) {
+      const pending = this.pendingRpcs.get(env.correlationId);
+      if (pending) {
+        clearTimeout(pending.timer);
+        this.pendingRpcs.delete(env.correlationId);
+        pending.resolve(payload);
+        if (env.type !== "session.branch.disposed") {
+          return;
+        }
+      }
     }
 
     switch (env.type) {

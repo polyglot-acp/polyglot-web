@@ -24,25 +24,25 @@ function buildFixtureState() {
       overlays: [
         {
           anchor: {
-            nodeId: "dev_pda_android",
-            sessionId: "sess_tt_pinned",
+            nodeId: "node_mobile_example0002",
+            sessionId: "sess_docs_pinned",
             entryId: null,
           },
-          folderId: "fld-sports-tt",
-          topicTags: ["tag-table-tennis"],
-          digestSummary: "Picked 87.7g Fan A blade (D09C + Rozena) and booked EATT 1v1 trial.",
+          folderId: "fld-docs-example",
+          topicTags: ["tag-docs"],
+          digestSummary: "Reviewed acme/demo-app API schema guidelines and drafted v1 endpoint examples.",
           userPinned: true,
           updatedBy: "user",
           updatedAtMs: new Date(2026, 11, 27, 10, 0, 0).getTime(), // Today
         },
         {
           anchor: {
-            nodeId: "dev_desktop_home",
+            nodeId: "node_desktop_example0001",
             sessionId: "sess_arch_week",
             entryId: null,
           },
-          folderId: "fld-polyglot-dev",
-          topicTags: ["tag-polyglot"],
+          folderId: "fld-workspace-example",
+          topicTags: ["tag-demo-app"],
           digestSummary: "Finalized ADR 0016 stateless relay tenant boundary.",
           userPinned: false,
           updatedBy: "agent",
@@ -50,7 +50,7 @@ function buildFixtureState() {
         },
         {
           anchor: {
-            nodeId: "dev_desktop_home",
+            nodeId: "node_desktop_example0001",
             sessionId: "sess_inbox_month",
             entryId: null,
           },
@@ -68,25 +68,25 @@ function buildFixtureState() {
 
 const FIXTURE_NODES: HubNodeInfo[] = [
   {
-    nodeId: "dev_desktop_home",
+    nodeId: "node_desktop_example0001",
     name: "Home Desktop",
     online: true,
     sessions: [
       {
         id: "sess_arch_week",
-        nodeId: "dev_desktop_home",
+        nodeId: "node_desktop_example0001",
         title: "ADR 0016 Relay Review",
         updatedAt: new Date(2026, 11, 23, 10, 0, 0).toISOString(),
       },
       {
         id: "sess_inbox_month",
-        nodeId: "dev_desktop_home",
+        nodeId: "node_desktop_example0001",
         title: "Coffee Grinder Notes",
         updatedAt: new Date(2026, 11, 8, 10, 0, 0).toISOString(),
       },
       {
         id: "sess_unfiled_live",
-        nodeId: "dev_desktop_home",
+        nodeId: "node_desktop_example0001",
         title: "Streaming Remote Session",
         status: "running",
         updatedAt: new Date(2026, 11, 27, 14, 55, 0).toISOString(),
@@ -94,14 +94,14 @@ const FIXTURE_NODES: HubNodeInfo[] = [
     ],
   },
   {
-    nodeId: "dev_pda_android",
+    nodeId: "node_mobile_example0002",
     name: "Polyglot PDA",
     online: true,
     sessions: [
       {
-        id: "sess_tt_pinned",
-        nodeId: "dev_pda_android",
-        title: "Fan A Racket Setup",
+        id: "sess_docs_pinned",
+        nodeId: "node_mobile_example0002",
+        title: "API Schema Guidelines",
         updatedAt: new Date(2026, 11, 27, 10, 0, 0).toISOString(),
       },
     ],
@@ -130,32 +130,32 @@ describe("KnowledgeSidebarSection", () => {
       />,
     );
 
-    expect(screen.getByText("Sports & Table Tennis")).toBeInTheDocument();
-    expect(screen.getByText("Polyglot Architecture")).toBeInTheDocument();
+    expect(screen.getByText("Documentation & Specs")).toBeInTheDocument();
+    expect(screen.getByText("Demo Workspace")).toBeInTheDocument();
     expect(screen.getByText("Inbox")).toBeInTheDocument();
-    expect(screen.getByText("Fan A Racket Setup")).toBeInTheDocument();
-    expect(screen.getByText(/Picked 87\.7g Fan A blade/)).toBeInTheDocument();
-    expect(screen.getByTestId("kb-pinned-badge-sess_tt_pinned")).toBeInTheDocument();
-    expect(screen.queryByText("tag-table-tennis")).not.toBeInTheDocument();
+    expect(screen.getByText("API Schema Guidelines")).toBeInTheDocument();
+    expect(screen.getByText(/Reviewed acme\/demo-app API schema guidelines/)).toBeInTheDocument();
+    expect(screen.getByTestId("kb-pinned-badge-sess_docs_pinned")).toBeInTheDocument();
+    expect(screen.queryByText("tag-docs")).not.toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: "Pin placement: Fan A Racket Setup" }));
+    fireEvent.click(screen.getByRole("button", { name: "Pin placement: API Schema Guidelines" }));
     expect(onToggleSessionPin).toHaveBeenCalledWith(
-      { nodeId: "dev_pda_android", sessionId: "sess_tt_pinned", entryId: null },
+      { nodeId: "node_mobile_example0002", sessionId: "sess_docs_pinned", entryId: null },
       false,
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "#table-tennis" }));
-    expect(screen.getByText("Fan A Racket Setup")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "#docs" }));
+    expect(screen.getByText("API Schema Guidelines")).toBeInTheDocument();
     expect(screen.queryByText("ADR 0016 Relay Review")).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: /Clear filters/ }));
     fireEvent.click(screen.getByRole("tab", { name: "Time" }));
 
-    expect(screen.getByTestId("kb-time-bucket-today")).toHaveTextContent("Fan A Racket Setup");
+    expect(screen.getByTestId("kb-time-bucket-today")).toHaveTextContent("API Schema Guidelines");
     expect(screen.getByTestId("kb-time-bucket-week")).toHaveTextContent("ADR 0016 Relay Review");
     expect(screen.getByTestId("kb-time-bucket-month")).toHaveTextContent("Coffee Grinder Notes");
 
-    // Alias-folded search query ("pingpong" -> matches #table-tennis session)
+    // Alias-folded search query ("documentation" -> matches #docs session)
     rerender(
       <KnowledgeSidebarSection
         state={state}
@@ -163,7 +163,7 @@ describe("KnowledgeSidebarSection", () => {
         wsStatus="connected"
         nodes={FIXTURE_NODES}
         activeRemoteRef={null}
-        searchQuery="pingpong"
+        searchQuery="documentation"
         locale="en"
         nowMs={NOW_MS}
         onSelectRemoteSession={onSelectRemoteSession}
@@ -172,7 +172,7 @@ describe("KnowledgeSidebarSection", () => {
         onRefresh={vi.fn()}
       />,
     );
-    expect(screen.getByText("Fan A Racket Setup")).toBeInTheDocument();
+    expect(screen.getByText("API Schema Guidelines")).toBeInTheDocument();
     expect(screen.queryByText("ADR 0016 Relay Review")).not.toBeInTheDocument();
   });
 
@@ -200,12 +200,12 @@ describe("KnowledgeSidebarSection", () => {
     expect(await screen.findByText("File & Tag Session")).toBeInTheDocument();
 
     const folderSelect = screen.getByLabelText("Topic folder") as HTMLSelectElement;
-    fireEvent.change(folderSelect, { target: { value: "fld-sports-tt" } });
+    fireEvent.change(folderSelect, { target: { value: "fld-docs-example" } });
     fireEvent.click(screen.getByRole("checkbox"));
 
     const tagInput = screen.getByRole("textbox", { name: "Canonical tags" });
-    fireEvent.change(tagInput, { target: { value: "pingpong" } });
-    expect(screen.getByText("Folds into #table-tennis")).toBeInTheDocument();
+    fireEvent.change(tagInput, { target: { value: "documentation" } });
+    expect(screen.getByText("Folds into #docs")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Add" }));
 
     const digestInput = screen.getByLabelText("1-line digest") as HTMLInputElement;
@@ -213,7 +213,7 @@ describe("KnowledgeSidebarSection", () => {
 
     // Simulate incoming streaming node/session delta while popover stays open
     const updatedNodes: HubNodeInfo[] = FIXTURE_NODES.map((n) =>
-      n.nodeId === "dev_desktop_home"
+      n.nodeId === "node_desktop_example0001"
         ? {
             ...n,
             sessions: n.sessions?.map((s) =>
@@ -241,19 +241,19 @@ describe("KnowledgeSidebarSection", () => {
     );
 
     // Unsaved edits must survive the nodes update untouched
-    expect(folderSelect.value).toBe("fld-sports-tt");
+    expect(folderSelect.value).toBe("fld-docs-example");
     expect(digestInput.value).toBe("Unsaved user draft");
 
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => {
       expect(onFileSession).toHaveBeenCalledWith({
         anchor: {
-          nodeId: "dev_desktop_home",
+          nodeId: "node_desktop_example0001",
           sessionId: "sess_unfiled_live",
           entryId: null,
         },
-        folderId: "fld-sports-tt",
-        tags: ["tag-table-tennis"],
+        folderId: "fld-docs-example",
+        tags: ["tag-docs"],
         userPinned: true,
         digestSummary: "Unsaved user draft",
       });
@@ -272,7 +272,7 @@ describe("KnowledgeSidebarSection", () => {
           authorityNode={FIXTURE_NODES[0]}
           wsStatus="connected"
           nodes={FIXTURE_NODES}
-          activeRemoteRef={{ nodeId: "dev_pda_android", sessionId: "sess_tt_pinned" }}
+          activeRemoteRef={{ nodeId: "node_mobile_example0002", sessionId: "sess_docs_pinned" }}
           locale="zh"
           nowMs={NOW_MS}
           onSelectRemoteSession={vi.fn()}

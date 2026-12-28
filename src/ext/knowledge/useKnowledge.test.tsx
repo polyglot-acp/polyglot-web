@@ -40,12 +40,12 @@ function createMockTransport(handler?: RpcHandler) {
             rev: 8,
             baseRev: 7,
             actor: "agent",
-            deviceId: "dev_desktop_home",
+            deviceId: "node_desktop_example0001",
             ops: [
               {
                 op: "merge_tag_alias",
-                aliasNormalized: "tt",
-                canonicalTagId: "tag-table-tennis",
+                aliasNormalized: "specs",
+                canonicalTagId: "tag-docs",
                 reason: "compaction_synonym_fold",
               },
             ],
@@ -95,7 +95,7 @@ describe("useKnowledge", () => {
   it("hydrates on WS connect, catches up on knowledge.changed push, and commits user filing patches", async () => {
     const mock = createMockTransport();
     const nodes: HubNodeInfo[] = [
-      { nodeId: "dev_desktop_home", name: "Home Desktop", online: true, sessions: [] },
+      { nodeId: "node_desktop_example0001", name: "Home Desktop", online: true, sessions: [] },
     ];
 
     const { result } = renderHook(() =>
@@ -112,31 +112,31 @@ describe("useKnowledge", () => {
       expect(result.current.state.rev).toBe(7);
     });
 
-    act(() => mock.emitChanged("dev_desktop_home", 8));
+    act(() => mock.emitChanged("node_desktop_example0001", 8));
     await waitFor(() => {
       expect(result.current.state.rev).toBe(8);
-      expect(result.current.state.aliasesByNorm["tt"]?.canonicalTagId).toBe("tag-table-tennis");
+      expect(result.current.state.aliasesByNorm["specs"]?.canonicalTagId).toBe("tag-docs");
     });
 
     let ok = false;
     await act(async () => {
       ok = await result.current.fileSession({
         anchor: {
-          nodeId: "dev_pda_android",
-          sessionId: "sess_bca13bde1ae0e133",
+          nodeId: "node_mobile_example0002",
+          sessionId: "sess_example0001",
           entryId: null,
         },
-        folderId: "fld-polyglot-dev",
-        tags: ["tag-polyglot"],
+        folderId: "fld-workspace-example",
+        tags: ["tag-demo-app"],
         userPinned: true,
-        digestSummary: "Moved to Polyglot Architecture",
+        digestSummary: "Moved to Demo Workspace",
       });
     });
 
     expect(ok).toBe(true);
     expect(result.current.state.rev).toBe(9);
     expect(
-      result.current.state.overlaysBySessionKey["dev_pda_android::sess_bca13bde1ae0e133"]
+      result.current.state.overlaysBySessionKey["node_mobile_example0002::sess_example0001"]
         ?.userPinned,
     ).toBe(true);
     expect(mock.sent.map((s) => s.type)).toEqual([
@@ -167,12 +167,12 @@ describe("useKnowledge", () => {
               rev: 8,
               baseRev: 7,
               actor: "agent",
-              deviceId: "dev_desktop_home",
+              deviceId: "node_desktop_example0001",
               ops: [
                 {
                   op: "merge_tag_alias",
-                  aliasNormalized: "tt",
-                  canonicalTagId: "tag-table-tennis",
+                  aliasNormalized: "specs",
+                  canonicalTagId: "tag-docs",
                 },
               ],
               createdAtMs: 1798344700000,
@@ -188,12 +188,12 @@ describe("useKnowledge", () => {
                 {
                   op: "file_session",
                   anchor: {
-                    nodeId: "dev_pda_android",
-                    sessionId: "sess_bca13bde1ae0e133",
+                    nodeId: "node_mobile_example0002",
+                    sessionId: "sess_example0001",
                     entryId: null,
                   },
-                  folderId: "fld-polyglot-dev",
-                  tags: ["tag-polyglot"],
+                  folderId: "fld-workspace-example",
+                  tags: ["tag-demo-app"],
                   replaceTags: true,
                   userPinned: true,
                 },
@@ -207,7 +207,7 @@ describe("useKnowledge", () => {
     });
 
     const nodes: HubNodeInfo[] = [
-      { nodeId: "dev_desktop_home", name: "Home Desktop", online: true, sessions: [] },
+      { nodeId: "node_desktop_example0001", name: "Home Desktop", online: true, sessions: [] },
     ];
     const { result } = renderHook(() =>
       useKnowledge({ transport: mock.transport, wsStatus: "connected", nodes }),
@@ -217,12 +217,12 @@ describe("useKnowledge", () => {
     await act(async () => {
       const ok = await result.current.fileSession({
         anchor: {
-          nodeId: "dev_pda_android",
-          sessionId: "sess_bca13bde1ae0e133",
+          nodeId: "node_mobile_example0002",
+          sessionId: "sess_example0001",
           entryId: null,
         },
-        folderId: "fld-polyglot-dev",
-        tags: ["tag-polyglot"],
+        folderId: "fld-workspace-example",
+        tags: ["tag-demo-app"],
         userPinned: true,
       });
       expect(ok).toBe(true);
@@ -230,7 +230,7 @@ describe("useKnowledge", () => {
 
     // Intervening rev 8 alias fold was NOT skipped
     expect(result.current.state.rev).toBe(9);
-    expect(result.current.state.aliasesByNorm["tt"]?.canonicalTagId).toBe("tag-table-tennis");
+    expect(result.current.state.aliasesByNorm["specs"]?.canonicalTagId).toBe("tag-docs");
   });
 
   it("forces snapshot catch-up without clobbering interleaved rev 8 tags when knowledge.changed races commitPatch (R1-delta)", async () => {
@@ -273,7 +273,7 @@ describe("useKnowledge", () => {
               rev: 8,
               baseRev: 7,
               actor: "agent",
-              deviceId: "dev_desktop_home",
+              deviceId: "node_desktop_example0001",
               ops: [{ op: "upsert_tag", canonicalName: "rev8" }],
               createdAtMs: 1798344700000,
             },
@@ -289,7 +289,7 @@ describe("useKnowledge", () => {
     });
 
     const nodes: HubNodeInfo[] = [
-      { nodeId: "dev_desktop_home", name: "Home Desktop", online: true, sessions: [] },
+      { nodeId: "node_desktop_example0001", name: "Home Desktop", online: true, sessions: [] },
     ];
     const { result } = renderHook(() =>
       useKnowledge({ transport: mock.transport, wsStatus: "connected", nodes }),
@@ -301,19 +301,19 @@ describe("useKnowledge", () => {
     act(() => {
       commitPromise = result.current.fileSession({
         anchor: {
-          nodeId: "dev_pda_android",
-          sessionId: "sess_bca13bde1ae0e133",
+          nodeId: "node_mobile_example0002",
+          sessionId: "sess_example0001",
           entryId: null,
         },
-        folderId: "fld-polyglot-dev",
-        tags: ["tag-polyglot"],
+        folderId: "fld-workspace-example",
+        tags: ["tag-demo-app"],
         userPinned: true,
       });
     });
     await waitFor(() => expect(resolveCommit).not.toBeNull());
 
     // Interleaved knowledge.changed { rev: 8 } lands and syncs rev 8 before commitPatch returns rev 9
-    act(() => mock.emitChanged("dev_desktop_home", 8));
+    act(() => mock.emitChanged("node_desktop_example0001", 8));
     await waitFor(() => {
       expect(result.current.state.rev).toBe(8);
       expect(result.current.state.tagsById["tag-rev8"]).toBeDefined();
@@ -349,12 +349,12 @@ describe("useKnowledge", () => {
               rev: 8,
               baseRev: 7,
               actor: "agent",
-              deviceId: "dev_desktop_home",
+              deviceId: "node_desktop_example0001",
               ops: [
                 {
                   op: "merge_tag_alias",
-                  aliasNormalized: "tt",
-                  canonicalTagId: "tag-table-tennis",
+                  aliasNormalized: "specs",
+                  canonicalTagId: "tag-docs",
                 },
               ],
               createdAtMs: 1798344700000,
@@ -366,7 +366,7 @@ describe("useKnowledge", () => {
     });
 
     const onlineNodes: HubNodeInfo[] = [
-      { nodeId: "dev_desktop_home", name: "Home Desktop", online: true, sessions: [] },
+      { nodeId: "node_desktop_example0001", name: "Home Desktop", online: true, sessions: [] },
     ];
     const { result, rerender } = renderHook(
       ({ nodes }: { nodes: HubNodeInfo[] }) =>
@@ -433,12 +433,12 @@ describe("useKnowledge", () => {
               rev: 9,
               baseRev: 8,
               actor: "agent",
-              deviceId: "dev_desktop_home",
+              deviceId: "node_desktop_example0001",
               ops: [
                 {
                   op: "merge_tag_alias",
-                  aliasNormalized: "tt",
-                  canonicalTagId: "tag-table-tennis",
+                  aliasNormalized: "specs",
+                  canonicalTagId: "tag-docs",
                 },
               ],
               createdAtMs: 1798344800000,
@@ -454,7 +454,7 @@ describe("useKnowledge", () => {
 
     const onError = vi.fn();
     const nodeA: HubNodeInfo[] = [
-      { nodeId: "dev_desktop_home", name: "Home Desktop", online: true, sessions: [] },
+      { nodeId: "node_desktop_example0001", name: "Home Desktop", online: true, sessions: [] },
     ];
     const nodeB: HubNodeInfo[] = [
       { nodeId: "node-B", name: "Backup Desktop", online: true, sessions: [] },
@@ -483,22 +483,22 @@ describe("useKnowledge", () => {
 
     // 1. Trigger in-flight sync for rev 8; while in flight, rev 9 arrives AND a commit rejects ->
     //    optimistic overlay rolls back immediately and queued forceSnapshot drains cleanly.
-    act(() => mock.emitChanged("dev_desktop_home", 8));
+    act(() => mock.emitChanged("node_desktop_example0001", 8));
     await waitFor(() => expect(resolveInFlightPatches).not.toBeNull());
-    act(() => mock.emitChanged("dev_desktop_home", 9));
+    act(() => mock.emitChanged("node_desktop_example0001", 9));
 
-    const overlayKey = "dev_pda_android::sess_bca13bde1ae0e133";
+    const overlayKey = "node_mobile_example0002::sess_example0001";
     const originalFolder = result.current.state.overlaysBySessionKey[overlayKey]?.folderId;
 
     await act(async () => {
       const ok = await result.current.fileSession({
         anchor: {
-          nodeId: "dev_pda_android",
-          sessionId: "sess_bca13bde1ae0e133",
+          nodeId: "node_mobile_example0002",
+          sessionId: "sess_example0001",
           entryId: null,
         },
-        folderId: "fld-polyglot-dev",
-        tags: ["tag-polyglot"],
+        folderId: "fld-workspace-example",
+        tags: ["tag-demo-app"],
         userPinned: true,
       });
       expect(ok).toBe(false);

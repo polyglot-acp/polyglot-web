@@ -25,6 +25,11 @@ import type {
   RemoteSessionHeader,
   RemoteSessionRef,
 } from "../api/types";
+import {
+  isActiveTurnSessionStatus,
+  isNeedsPermissionSessionStatus,
+  normalizeSessionStatus,
+} from "../c2c/remoteSessionState";
 import type { Messages } from "../i18n/messages";
 import { AERO_ACCORDION, AERO_SPRING, AeroPresence } from "./motionPresets";
 import { ProviderGlyph } from "./ProviderGlyph";
@@ -86,15 +91,14 @@ function remoteStatusDotClass(sess: RemoteSessionHeader): string {
   if (
     sess.hasPendingPermission ||
     sess.hasPendingQuestion ||
-    sess.status === "needs_permission" ||
-    sess.status === "needsPermission"
+    isNeedsPermissionSessionStatus(sess.status)
   ) {
     return "warn pulse";
   }
-  if (sess.status === "error") {
+  if (normalizeSessionStatus(sess.status) === "error") {
     return "danger";
   }
-  if (sess.status === "running" || sess.status === "connecting") {
+  if (isActiveTurnSessionStatus(sess.status)) {
     return "accent pulse";
   }
   if (sess.isActive) {
@@ -263,9 +267,8 @@ export function Sidebar({
     const needsApproval =
       sess.hasPendingPermission ||
       sess.hasPendingQuestion ||
-      sess.status === "needs_permission" ||
-      sess.status === "needsPermission";
-    const isRunning = sess.status === "running" || sess.status === "connecting";
+      isNeedsPermissionSessionStatus(sess.status);
+    const isRunning = isActiveTurnSessionStatus(sess.status);
     const rightMeta = needsApproval
       ? "approval"
       : isRunning

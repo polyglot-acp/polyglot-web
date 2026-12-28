@@ -3,7 +3,12 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
 import { MESSAGES } from "../i18n/messages";
-import { Composer, type ComposerProps, type ComposerSubmitPayload } from "./Composer";
+import {
+  Composer,
+  isFastSpeedEnabled,
+  type ComposerProps,
+  type ComposerSubmitPayload,
+} from "./Composer";
 
 function ControlledComposer(
   props: Omit<ComposerProps, "value" | "onChange"> & { initialValue?: string },
@@ -850,5 +855,24 @@ describe("Composer ! / @ / / capabilities", () => {
       }),
     );
     expect(onDismissForkContext).toHaveBeenCalledTimes(1);
+  });
+
+  it("uses positive Fast Mode matching so eco/auto/unknown speed options never light up Fast Mode", () => {
+    const mkSpeedOpt = (currentValue: string) => ({
+      id: "speed",
+      name: "Speed",
+      category: "speed",
+      type: "select",
+      currentValue,
+      options: [],
+    });
+
+    for (const onVal of ["on", "true", "fast", "enabled", "FAST", " On "]) {
+      expect(isFastSpeedEnabled(mkSpeedOpt(onVal))).toBe(true);
+    }
+    for (const offVal of ["", "off", "false", "standard", "default", "normal", "eco", "auto", "slow"]) {
+      expect(isFastSpeedEnabled(mkSpeedOpt(offVal))).toBe(false);
+    }
+    expect(isFastSpeedEnabled(null)).toBe(false);
   });
 });

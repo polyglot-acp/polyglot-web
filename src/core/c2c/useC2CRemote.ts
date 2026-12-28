@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Dispatch, SetStateAction } from "react";
 
 import type { PolyglotClient } from "../api/client";
-import { HubSocket, type HubSocketStatus } from "../api/hubSocket";
+import { HubRpcError, HubSocket, type HubSocketStatus } from "../api/hubSocket";
 import {
   MAX_BROADCAST_TARGETS,
   type ApprovalOutcome,
@@ -67,6 +67,8 @@ import {
   hasDeltaSeqGap,
   hydrateNodesWithAgentCache,
   isActiveMainlineEntry,
+  isActiveTurnSessionStatus,
+  isPermissionOptionAllow,
   isPlaceholderTitle,
   isPreviewableImageFile,
   mergeNodeInventoryIntoSessionState,
@@ -88,6 +90,38 @@ import {
 const MAX_REMOTE_ASSET_CACHE = 64;
 const SUBSCRIBE_SNAPSHOT_TIMEOUT_MS = 12_000;
 const DEFAULT_REMOTE_TAIL_LIMIT = 60;
+
+const UNSUPPORTED_RPC_ERROR_CODES = new Set<string>([
+  "unsupported_type",
+  "unknown_type",
+  "unsupported_in_headless_acpd",
+]);
+
+/**
+ * Returns true only when `landBranchesBatch` failed with a structured Hub/node
+ * unsupported-RPC error code, preventing transient or entity-missing errors
+ * (e.g. `Session not found` / `Branch not found`) from triggering side-effect
+ * replay via sequential `landBranch`.
+ */
+export function isUnsupportedBatchLandError(err: unknown): boolean {
+  if (!(err instanceof HubRpcError)) return false;
+  return UNSUPPORTED_RPC_ERROR_CODES.has(err.code.trim().toLowerCase());
+}
+
+/**
+ * Resolves demo approval decision strictly from the selected `PermissionOption`
+ * structured `kind` rather than guessing from opaque `optionId` strings.
+ */
+export function isPermissionOutcomeApproved(
+  approval: RemoteApprovalRequest,
+  outcome: ApprovalOutcome,
+): boolean {
+  if (outcome.kind !== "permission_selected") return false;
+  const selectedOption = approval.permission?.options?.find(
+    (opt) => opt.optionId === outcome.optionId,
+  );
+  return isPermissionOptionAllow(selectedOption?.kind);
+}
 
 function remoteAssetCacheKey(nodeId: string, path: string, workspacePath?: string): string {
   return `${nodeId}::${workspacePath ?? ""}::${path.trim()}`;
@@ -203,8 +237,7 @@ export function useC2CRemote({
 
   const isRemoteBusy = useMemo(() => {
     if (!activeRemoteSession) return false;
-    const st = activeRemoteSession.header.status;
-    if (st === "running" || st === "connecting") return true;
+    if (isActiveTurnSessionStatus(activeRemoteSession.header.status)) return true;
     return activeRemoteSession.entries.some(
       (e) =>
         isActiveMainlineEntry(e) && e.type === "assistant_message" && Boolean(e.isStreaming),
@@ -1752,8 +1785,7 @@ export function useC2CRemote({
           const cur = prev[key];
           if (!cur) return prev;
           let next = applyApprovalResolved(cur, approval.approvalId);
-          const approved =
-            outcome.kind === "permission_selected" && !outcome.optionId.startsWith("reject");
+          const approved = isPermissionOutcomeApproved(approval, outcome);
           next = applySessionDelta(next, {
             nodeId,
             sessionId: approval.sessionId,
@@ -3398,14 +3430,9 @@ export function useC2CRemote({
             skipSummarization: options?.skipSummarization,
           });
         } catch (batchErr) {
-          // Graceful sequential fallback for older hubs/nodes without `session.branch.land_batch`.
-          const msg = batchErr instanceof Error ? batchErr.message.toLowerCase() : "";
-          const unsupported =
-            msg.includes("unsupported") ||
-            msg.includes("unknown") ||
-            msg.includes("not found") ||
-            msg.includes("invalid message");
-          if (!unsupported) throw batchErr;
+          // Graceful sequential fallback only when hub/node reports an explicit
+          // unsupported-RPC code for `session.branch.land_batch`.
+          if (!isUnsupportedBatchLandError(batchErr)) throw batchErr;
 
           const items: BranchLandBatchResult["items"] = [];
           let lastEpoch: number | undefined;

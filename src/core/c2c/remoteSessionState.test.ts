@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 
-import type { HubNodeAgent, HubNodeInfo } from "../api/types";
+import { HubRpcError } from "../api/hubSocket";
+import type { HubNodeAgent, HubNodeInfo, RemoteApprovalRequest } from "../api/types";
 import {
   BYPASS_PERMISSIONS_MODE_ID,
   applyBranchDisposed,
@@ -12,13 +13,24 @@ import {
   getStreamingBranchIds,
   hasDeltaSeqGap,
   hydrateNodesWithAgentCache,
+  isActiveTurnSessionStatus,
+  isNeedsPermissionSessionStatus,
+  isPermissionOptionAllow,
+  isPermissionOptionReject,
   isPlaceholderTitle,
+  isRunningSessionStatus,
+  isSettledSessionStatus,
   mergeNodeInventoryIntoSessionState,
+  normalizeSessionStatus,
   projectAgentConfigOptions,
   resolveRemoteConfigSlots,
   saveCachedNodeAgents,
   shouldResyncFromInventory,
 } from "./remoteSessionState";
+import {
+  isPermissionOutcomeApproved,
+  isUnsupportedBatchLandError,
+} from "./useC2CRemote";
 
 describe("remoteSessionState capability caching and pagination preservation", () => {
   beforeEach(() => {
@@ -711,5 +723,114 @@ describe("remoteSessionState capability caching and pagination preservation", ()
     expect(restored?.summaryEntryId).toBe("land-early");
     expect(restored?.mergeGroupId).toBe("mg-1");
     expect(afterUndo.header.activeBranchCount).toBe(0);
+  });
+
+  it("treats completed, stopped, and cancelled as settled terminal SessionStatus values without prematurely settling absent status", () => {
+    for (const terminal of ["idle", "completed", "stopped", "cancelled", "canceled", "error"]) {
+      expect(isSettledSessionStatus(terminal)).toBe(true);
+      expect(isActiveTurnSessionStatus(terminal)).toBe(false);
+      expect(isRunningSessionStatus(terminal)).toBe(false);
+    }
+
+    expect(normalizeSessionStatus("needsPermission")).toBe("needs_permission");
+    expect(isNeedsPermissionSessionStatus("needs_permission")).toBe(true);
+    expect(isNeedsPermissionSessionStatus("needsPermission")).toBe(true);
+    expect(isRunningSessionStatus("needsPermission")).toBe(true);
+    expect(isActiveTurnSessionStatus("running")).toBe(true);
+    expect(isActiveTurnSessionStatus("connecting")).toBe(true);
+
+    // Omitted or unknown status returns null and does NOT prematurely finalize streaming entries
+    expect(normalizeSessionStatus(undefined)).toBeNull();
+    expect(normalizeSessionStatus("mystery_state")).toBeNull();
+    expect(isSettledSessionStatus(undefined)).toBe(false);
+
+    const streaming = applySessionSnapshot(undefined, "node-1", {
+      header: { id: "s-term", status: "running" },
+      seq: 1,
+      entries: [
+        {
+          id: "a1",
+          type: "assistant_message",
+          timestamp: "2026-12-28T00:00:00Z",
+          text: "working...",
+          isStreaming: true,
+        },
+      ],
+    });
+    expect(streaming.entries[0]?.type === "assistant_message" && streaming.entries[0].isStreaming).toBe(true);
+
+    const afterCompleted = applySessionDelta(streaming, {
+      sessionId: "s-term",
+      seq: 2,
+      ops: [{ op: "status_update", status: "completed" }],
+    });
+    expect(
+      afterCompleted.entries[0]?.type === "assistant_message" &&
+        afterCompleted.entries[0].isStreaming,
+    ).toBe(false);
+
+    const afterCancelled = mergeNodeInventoryIntoSessionState(streaming, {
+      id: "s-term",
+      status: "cancelled",
+    });
+    expect(
+      afterCancelled.entries[0]?.type === "assistant_message" &&
+        afterCancelled.entries[0].isStreaming,
+    ).toBe(false);
+  });
+
+  it("gates batch land fallback strictly on structured HubRpcError codes and resolves permission approval by option kind", () => {
+    expect(isUnsupportedBatchLandError(new HubRpcError("unsupported_type", "unsupported"))).toBe(true);
+    expect(isUnsupportedBatchLandError(new HubRpcError("unknown_type", "unknown"))).toBe(true);
+    expect(
+      isUnsupportedBatchLandError(new HubRpcError("unsupported_in_headless_acpd", "headless")),
+    ).toBe(true);
+
+    // Must NEVER trigger replay on real domain/entity-missing errors or prose errors
+    expect(isUnsupportedBatchLandError(new HubRpcError("not_found", "Session not found"))).toBe(false);
+    expect(isUnsupportedBatchLandError(new HubRpcError("branch_not_found", "Branch not found"))).toBe(false);
+    expect(isUnsupportedBatchLandError(new Error("Session not found"))).toBe(false);
+    expect(isUnsupportedBatchLandError(new Error("unknown error"))).toBe(false);
+
+    expect(isPermissionOptionAllow("allow_once")).toBe(true);
+    expect(isPermissionOptionAllow("allow_always")).toBe(true);
+    expect(isPermissionOptionAllow("reject_once")).toBe(false);
+    expect(isPermissionOptionReject("reject_once")).toBe(true);
+    expect(isPermissionOptionReject("reject_always")).toBe(true);
+    expect(isPermissionOptionReject("allow_once")).toBe(false);
+
+    const approval: RemoteApprovalRequest = {
+      approvalId: "appr-1",
+      sessionId: "sess-1",
+      kind: "permission",
+      permission: {
+        toolName: "shell",
+        options: [
+          { optionId: "opt_opaque_1", name: "Deny", kind: "reject_once" },
+          { optionId: "reject_looking_id", name: "Allow", kind: "allow_once" },
+        ],
+      },
+    };
+    // Opaque optionId with kind "reject_once" -> false (never fooled by missing "reject" prefix)
+    expect(
+      isPermissionOutcomeApproved(approval, {
+        kind: "permission_selected",
+        optionId: "opt_opaque_1",
+      }),
+    ).toBe(false);
+    // Option whose ID starts with "reject" but structured kind is "allow_once" -> true
+    expect(
+      isPermissionOutcomeApproved(approval, {
+        kind: "permission_selected",
+        optionId: "reject_looking_id",
+      }),
+    ).toBe(true);
+    // Missing optionId fails closed
+    expect(
+      isPermissionOutcomeApproved(approval, {
+        kind: "permission_selected",
+        optionId: "nonexistent",
+      }),
+    ).toBe(false);
   });
 });

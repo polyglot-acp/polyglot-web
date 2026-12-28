@@ -216,13 +216,101 @@ export function remoteSessionKey(nodeId: string, sessionId: string): string {
   return `${nodeId}::${sessionId}`;
 }
 
-function isRunningSessionStatus(status?: string): boolean {
+export type CanonicalSessionStatus =
+  | "idle"
+  | "running"
+  | "connecting"
+  | "needs_permission"
+  | "completed"
+  | "stopped"
+  | "cancelled"
+  | "error";
+
+/**
+ * Canonical `SessionStatus` normalizer shared across transcript, sidebar,
+ * knowledge store, and inventory reconciliation. Returns `null` when status is
+ * omitted or unrecognized so callers distinguish absent status from settled.
+ */
+export function normalizeSessionStatus(
+  status?: string | null,
+): CanonicalSessionStatus | null {
+  if (typeof status !== "string") return null;
+  const key = status.trim().toLowerCase();
+  switch (key) {
+    case "idle":
+      return "idle";
+    case "running":
+      return "running";
+    case "connecting":
+      return "connecting";
+    case "needs_permission":
+    case "needspermission":
+      return "needs_permission";
+    case "completed":
+      return "completed";
+    case "stopped":
+      return "stopped";
+    case "cancelled":
+    case "canceled":
+      return "cancelled";
+    case "error":
+      return "error";
+    default:
+      return null;
+  }
+}
+
+export function isNeedsPermissionSessionStatus(status?: string | null): boolean {
+  return normalizeSessionStatus(status) === "needs_permission";
+}
+
+export function isActiveTurnSessionStatus(status?: string | null): boolean {
+  const normalized = normalizeSessionStatus(status);
+  return normalized === "running" || normalized === "connecting";
+}
+
+export function isRunningSessionStatus(status?: string | null): boolean {
+  const normalized = normalizeSessionStatus(status);
   return (
-    status === "running" ||
-    status === "connecting" ||
-    status === "needs_permission" ||
-    status === "needsPermission"
+    normalized === "running" ||
+    normalized === "connecting" ||
+    normalized === "needs_permission"
   );
+}
+
+export function isSettledSessionStatus(status?: string | null): boolean {
+  const normalized = normalizeSessionStatus(status);
+  return (
+    normalized === "idle" ||
+    normalized === "completed" ||
+    normalized === "stopped" ||
+    normalized === "cancelled" ||
+    normalized === "error"
+  );
+}
+
+const ALLOW_PERMISSION_OPTION_KINDS = new Set<string>([
+  "allow_once",
+  "allow_always",
+  "allow",
+]);
+
+const REJECT_PERMISSION_OPTION_KINDS = new Set<string>([
+  "reject_once",
+  "reject_always",
+  "reject",
+  "cancel",
+  "deny",
+]);
+
+export function isPermissionOptionAllow(kind?: string | null): boolean {
+  if (typeof kind !== "string") return false;
+  return ALLOW_PERMISSION_OPTION_KINDS.has(kind.trim().toLowerCase());
+}
+
+export function isPermissionOptionReject(kind?: string | null): boolean {
+  if (typeof kind !== "string") return false;
+  return REJECT_PERMISSION_OPTION_KINDS.has(kind.trim().toLowerCase());
 }
 
 /**
@@ -817,10 +905,6 @@ export function extractHeaderConfigSummary(
  * state so topbar titles, agent IDs, and model/effort badges stay in sync even
  * when updated on Desktop or via another connected client.
  */
-function isSettledSessionStatus(status?: string | null): boolean {
-  return status === "idle" || status === "error";
-}
-
 function hasOpenStreamingEntries(entries: TranscriptEntry[]): boolean {
   return entries.some(
     (entry) =>
@@ -1455,6 +1539,7 @@ function applySingleDeltaOp(state: RemoteSessionState, op: DeltaOp): RemoteSessi
 
     case "status_update": {
       const nextStatus = op.status ?? state.header.status;
+      const normalizedNextStatus = normalizeSessionStatus(nextStatus);
       const nextActivity = op.activityState ?? state.header.activityState;
       const nextTitle =
         typeof op.title === "string" && op.title.trim().length > 0
@@ -1463,9 +1548,9 @@ function applySingleDeltaOp(state: RemoteSessionState, op: DeltaOp): RemoteSessi
       const nextError =
         op.error !== undefined
           ? op.error
-          : nextStatus === "error" && op.detail
+          : normalizedNextStatus === "error" && op.detail
             ? { message: op.detail }
-            : nextStatus === "running" || nextStatus === "idle"
+            : normalizedNextStatus === "running" || normalizedNextStatus === "idle"
               ? null
               : state.error;
       const nextEntries = isSettledSessionStatus(nextStatus)
@@ -1773,9 +1858,7 @@ export function applyApprovalResolved(
     (item) => item.approvalId !== approvalId,
   );
   const stillPending = pendingApprovals.length > 0;
-  const wasWaiting =
-    current.header.status === "needs_permission" ||
-    current.header.status === "needsPermission";
+  const wasWaiting = isNeedsPermissionSessionStatus(current.header.status);
 
   return {
     ...current,

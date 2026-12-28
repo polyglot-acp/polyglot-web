@@ -1,14 +1,14 @@
 {
-  "description": "Golden wire and domain fixtures for ADR 0016 Unified Knowledge & Session Taxonomy Protocol v1.",
+  "description": "Golden wire and domain fixtures for ADR 0016 Stage 1 + Stage 2 Unified Knowledge, Session Taxonomy, and Wave 4B Knowledge Base Protocol v1.",
   "envelopes": [
     {
       "version": 1,
       "id": "kb-req-snap-1",
       "type": "knowledge.snapshot.req",
       "timestamp": "2026-12-27T04:40:00Z",
-      "nodeId": "dev_desktop_home",
+      "nodeId": "node_desktop_example0001",
       "payload": {
-        "nodeId": "dev_desktop_home",
+        "nodeId": "node_desktop_example0001",
         "includePruned": false,
         "includeArchived": false
       }
@@ -18,19 +18,19 @@
       "id": "kb-res-snap-1",
       "type": "knowledge.snapshot.res",
       "timestamp": "2026-12-27T04:40:00Z",
-      "nodeId": "dev_desktop_home",
+      "nodeId": "node_desktop_example0001",
       "correlationId": "kb-req-snap-1",
       "payload": {
         "ok": true,
         "snapshot": {
           "schemaVersion": 1,
           "rev": 7,
-          "authorityNodeId": "dev_desktop_home",
+          "authorityNodeId": "node_desktop_example0001",
           "folders": [
             {
-              "id": "fld-sports-tt",
-              "name": "Sports & Table Tennis",
-              "icon": "sports_tennis",
+              "id": "fld-docs-example",
+              "name": "Documentation & Specs",
+              "icon": "book",
               "colorToken": "amber",
               "policy": {
                 "scope": "personalMesh",
@@ -38,7 +38,7 @@
                 "autoFile": true,
                 "radarEligible": true
               },
-              "anchorTags": ["tag-table-tennis", "tag-eatt"],
+              "anchorTags": ["tag-docs", "tag-api"],
               "userPinned": true,
               "sortOrder": 1,
               "createdAtMs": 1798300000000,
@@ -46,8 +46,8 @@
               "archivedAtMs": null
             },
             {
-              "id": "fld-polyglot-dev",
-              "name": "Polyglot Architecture",
+              "id": "fld-workspace-example",
+              "name": "Demo Workspace",
               "icon": "code",
               "colorToken": "cyan",
               "policy": {
@@ -56,7 +56,7 @@
                 "autoFile": true,
                 "radarEligible": false
               },
-              "anchorTags": ["tag-polyglot"],
+              "anchorTags": ["tag-demo-app"],
               "userPinned": true,
               "sortOrder": 2,
               "createdAtMs": 1798300000000,
@@ -66,15 +66,22 @@
           ],
           "tags": [
             {
-              "id": "tag-table-tennis",
-              "canonicalName": "table-tennis",
+              "id": "tag-docs",
+              "canonicalName": "docs",
               "usageCount": 4,
               "lastUsedAtMs": 1798344000000,
               "status": "active"
             },
             {
-              "id": "tag-polyglot",
-              "canonicalName": "polyglot",
+              "id": "tag-api",
+              "canonicalName": "api",
+              "usageCount": 3,
+              "lastUsedAtMs": 1798344200000,
+              "status": "active"
+            },
+            {
+              "id": "tag-demo-app",
+              "canonicalName": "demo-app",
               "usageCount": 12,
               "lastUsedAtMs": 1798344500000,
               "status": "active"
@@ -82,8 +89,8 @@
           ],
           "aliases": [
             {
-              "aliasNormalized": "pingpong",
-              "canonicalTagId": "tag-table-tennis",
+              "aliasNormalized": "documentation",
+              "canonicalTagId": "tag-docs",
               "createdAtMs": 1798340000000,
               "reason": "synonym_compaction"
             }
@@ -91,13 +98,13 @@
           "overlays": [
             {
               "anchor": {
-                "nodeId": "dev_pda_android",
-                "sessionId": "sess_bca13bde1ae0e133",
+                "nodeId": "node_mobile_example0002",
+                "sessionId": "sess_example0001",
                 "entryId": null
               },
-              "folderId": "fld-sports-tt",
-              "topicTags": ["tag-table-tennis"],
-              "digestSummary": "Picked 87.7g Fan A blade (D09C + Rozena) and booked EATT 1v1 trial.",
+              "folderId": "fld-docs-example",
+              "topicTags": ["tag-docs", "tag-api"],
+              "digestSummary": "Reviewed acme/demo-app API schema guidelines and drafted v1 endpoint examples.",
               "userPinned": false,
               "updatedBy": "agent",
               "updatedAtMs": 1798344000000
@@ -105,27 +112,161 @@
           ],
           "cards": [
             {
-              "id": "card-tt-setup-1",
-              "folderId": "fld-sports-tt",
-              "title": "Butterfly Fan A Racket Setup & Care",
-              "summary": "87.7g Fan A with D09C forehand and Rozena backhand; clean only after sessions with 75810 foam.",
-              "entities": ["Fan A", "87.7g", "D09C", "Rozena", "75810"],
-              "topicTags": ["tag-table-tennis"],
+              "id": "card_example_0001",
+              "kind": "atomic",
+              "folderId": "fld-docs-example",
+              "title": "Require Idempotency-Key header on acme/demo-app write APIs",
+              "summary": "All mutating acme/demo-app endpoints must require an Idempotency-Key header so client retries after HTTP 503 timeouts never create duplicate records.",
+              "entities": [
+                "Idempotency-Key",
+                "HTTP 503",
+                "acme/demo-app",
+                "POST /v1/orders"
+              ],
+              "topicTags": ["tag-docs", "tag-api"],
               "anchors": [
                 {
-                  "nodeId": "dev_pda_android",
-                  "sessionId": "sess_bca13bde1ae0e133",
-                  "entryId": "msg_308"
+                  "nodeId": "node_mobile_example0002",
+                  "sessionId": "sess_example0001",
+                  "entryId": "entry_example_0012"
                 }
               ],
-              "scope": "personal",
-              "userPinned": false,
+              "scope": "acme-demo-v1",
+              "userPinned": true,
+              "embeddingModel": "local-minilm-l6-v2",
               "createdAtMs": 1798344100000,
-              "updatedAtMs": 1798344100000,
+              "updatedAtMs": 1798344200000,
+              "deletedAtMs": null
+            },
+            {
+              "id": "card_example_0002",
+              "kind": "atomic",
+              "folderId": "fld-docs-example",
+              "title": "Use opaque cursor pagination on acme/demo-app list endpoints",
+              "summary": "SQL offset pagination drifts under concurrent writes; list endpoints should return opaque base64 cursor tokens capped at limit <= 100.",
+              "entities": [
+                "cursor",
+                "limit <= 100",
+                "GET /v1/orders"
+              ],
+              "topicTags": ["tag-api"],
+              "anchors": [
+                {
+                  "nodeId": "node_desktop_example0001",
+                  "sessionId": "sess_example0002",
+                  "entryId": "entry_example_0008"
+                }
+              ],
+              "scope": "acme-demo-v1",
+              "userPinned": false,
+              "embeddingModel": "local-minilm-l6-v2",
+              "createdAtMs": 1798344250000,
+              "updatedAtMs": 1798344300000,
+              "deletedAtMs": null
+            },
+            {
+              "id": "card_example_0003",
+              "kind": "atomic",
+              "folderId": "fld-docs-example",
+              "title": "Legacy body-level requestId dedupe draft for acme/demo-app",
+              "summary": "Earlier API draft proposed body-level requestId fields before standardizing on the HTTP Idempotency-Key header.",
+              "entities": [
+                "requestId",
+                "acme/demo-app"
+              ],
+              "topicTags": ["tag-api"],
+              "anchors": [
+                {
+                  "nodeId": "node_desktop_example0001",
+                  "sessionId": "sess_example0001",
+                  "entryId": "entry_example_0003"
+                }
+              ],
+              "scope": "acme-demo-v1",
+              "userPinned": false,
+              "embeddingModel": null,
+              "createdAtMs": 1798340500000,
+              "updatedAtMs": 1798340500000,
+              "deletedAtMs": null
+            },
+            {
+              "id": "moc_example_0001",
+              "kind": "moc",
+              "folderId": "fld-docs-example",
+              "title": "API Design Guidelines — acme/demo-app",
+              "summary": "- Enforce Idempotency-Key on mutating routes to guarantee safe timeout retries [#card_example_0001]\n- Use opaque cursor pagination capped at 100 rows instead of SQL offsets [#card_example_0002]",
+              "entities": [
+                "Idempotency-Key",
+                "cursor",
+                "acme/demo-app"
+              ],
+              "topicTags": ["tag-docs", "tag-api"],
+              "anchors": [
+                {
+                  "nodeId": "node_mobile_example0002",
+                  "sessionId": "sess_example0001",
+                  "entryId": "entry_example_0012"
+                },
+                {
+                  "nodeId": "node_desktop_example0001",
+                  "sessionId": "sess_example0002",
+                  "entryId": "entry_example_0008"
+                }
+              ],
+              "scope": "acme-demo-v1",
+              "userPinned": false,
+              "embeddingModel": "local-minilm-l6-v2",
+              "createdAtMs": 1798344500000,
+              "updatedAtMs": 1798344550000,
               "deletedAtMs": null
             }
           ],
-          "edges": [],
+          "edges": [
+            {
+              "id": "edge_example_0001",
+              "fromId": "card_example_0001",
+              "toId": "moc_example_0001",
+              "kind": "belongs_to_moc",
+              "scope": "acme-demo-v1",
+              "reason": "auto_moc_synthesis",
+              "createdBy": "librarian",
+              "createdAtMs": 1798344550000,
+              "deletedAtMs": null
+            },
+            {
+              "id": "edge_example_0002",
+              "fromId": "card_example_0002",
+              "toId": "moc_example_0001",
+              "kind": "belongs_to_moc",
+              "scope": "acme-demo-v1",
+              "reason": "auto_moc_synthesis",
+              "createdBy": "librarian",
+              "createdAtMs": 1798344550000,
+              "deletedAtMs": null
+            },
+            {
+              "id": "edge_example_0003",
+              "fromId": "card_example_0001",
+              "toId": "card_example_0003",
+              "kind": "supersedes",
+              "scope": "acme-demo-v1",
+              "reason": "standardized_on_idempotency_key_header",
+              "createdBy": "agent",
+              "createdAtMs": 1798344560000,
+              "deletedAtMs": null
+            },
+            {
+              "id": "edge_example_0004",
+              "fromId": "card_example_0001",
+              "toId": "card_example_0002",
+              "kind": "related_to",
+              "scope": "acme-demo-v1",
+              "reason": "shared_orders_api_contract",
+              "createdBy": "user",
+              "createdAtMs": 1798344570000,
+              "deletedAtMs": null
+            }
+          ],
           "generatedAtMs": 1798344600000
         }
       }
@@ -135,9 +276,9 @@
       "id": "kb-req-patches-1",
       "type": "knowledge.patches.req",
       "timestamp": "2026-12-27T04:41:00Z",
-      "nodeId": "dev_desktop_home",
+      "nodeId": "node_desktop_example0001",
       "payload": {
-        "nodeId": "dev_desktop_home",
+        "nodeId": "node_desktop_example0001",
         "afterRev": 6,
         "limit": 100
       }
@@ -147,7 +288,7 @@
       "id": "kb-res-patches-1",
       "type": "knowledge.patches.res",
       "timestamp": "2026-12-27T04:41:00Z",
-      "nodeId": "dev_desktop_home",
+      "nodeId": "node_desktop_example0001",
       "correlationId": "kb-req-patches-1",
       "payload": {
         "ok": true,
@@ -156,23 +297,23 @@
         "patches": [
           {
             "patchId": "patch-7",
-            "clientOpId": "op-pda-9f1a",
+            "clientOpId": "op-mobile-example0007",
             "rev": 7,
             "baseRev": 6,
             "expectedRev": null,
             "actor": "agent",
-            "deviceId": "dev_pda_android",
+            "deviceId": "node_mobile_example0002",
             "ops": [
               {
                 "op": "file_session",
                 "anchor": {
-                  "nodeId": "dev_pda_android",
-                  "sessionId": "sess_bca13bde1ae0e133",
+                  "nodeId": "node_mobile_example0002",
+                  "sessionId": "sess_example0001",
                   "entryId": null
                 },
-                "folderId": "fld-sports-tt",
-                "tags": ["table-tennis"],
-                "digestSummary": "Picked 87.7g Fan A blade (D09C + Rozena) and booked EATT 1v1 trial."
+                "folderId": "fld-docs-example",
+                "tags": ["docs", "api"],
+                "digestSummary": "Reviewed acme/demo-app API schema guidelines and drafted v1 endpoint examples."
               }
             ],
             "reason": "auto_file_on_topic_settle",
@@ -187,22 +328,22 @@
       "id": "kb-req-commit-1",
       "type": "knowledge.patch.commit.req",
       "timestamp": "2026-12-27T04:42:00Z",
-      "nodeId": "dev_desktop_home",
+      "nodeId": "node_desktop_example0001",
       "payload": {
-        "nodeId": "dev_desktop_home",
+        "nodeId": "node_desktop_example0001",
         "patch": {
           "patchId": "patch-compact-8",
-          "clientOpId": "op-compact-008",
+          "clientOpId": "op-compact-example0008",
           "rev": null,
           "baseRev": 7,
           "expectedRev": 7,
           "actor": "agent",
-          "deviceId": "dev_desktop_home",
+          "deviceId": "node_desktop_example0001",
           "ops": [
             {
               "op": "merge_tag_alias",
-              "aliasNormalized": "tt",
-              "canonicalTagId": "tag-table-tennis",
+              "aliasNormalized": "specs",
+              "canonicalTagId": "tag-docs",
               "reason": "compaction_synonym_fold"
             }
           ],
@@ -217,7 +358,7 @@
       "id": "kb-res-commit-1",
       "type": "knowledge.patch.commit.res",
       "timestamp": "2026-12-27T04:42:00Z",
-      "nodeId": "dev_desktop_home",
+      "nodeId": "node_desktop_example0001",
       "correlationId": "kb-req-commit-1",
       "payload": {
         "ok": true,
@@ -234,10 +375,77 @@
       "id": "kb-evt-changed-1",
       "type": "knowledge.changed",
       "timestamp": "2026-12-27T04:42:00Z",
-      "nodeId": "dev_desktop_home",
+      "nodeId": "node_desktop_example0001",
       "payload": {
-        "authorityNodeId": "dev_desktop_home",
+        "authorityNodeId": "node_desktop_example0001",
         "rev": 8
+      }
+    },
+    {
+      "version": 1,
+      "id": "kb-req-commit-s2-1",
+      "type": "knowledge.patch.commit.req",
+      "timestamp": "2026-12-27T04:43:00Z",
+      "nodeId": "node_desktop_example0001",
+      "payload": {
+        "nodeId": "node_desktop_example0001",
+        "patch": {
+          "patchId": "patch-kb-9",
+          "clientOpId": "op-kb-example0009",
+          "rev": null,
+          "baseRev": 8,
+          "expectedRev": 8,
+          "actor": "librarian",
+          "deviceId": "node_desktop_example0001",
+          "ops": [
+            {
+              "op": "upsert_card",
+              "card": {
+                "id": "card_example_0004",
+                "kind": "atomic",
+                "folderId": "fld-workspace-example",
+                "title": "Return Retry-After seconds on acme/demo-app 429 responses",
+                "summary": "Rate-limited acme/demo-app responses must emit numeric Retry-After seconds so SDK backoff loops converge cleanly.",
+                "entities": [
+                  "Retry-After",
+                  "HTTP 429",
+                  "acme/demo-app"
+                ],
+                "topicTags": ["tag-demo-app", "tag-api"],
+                "anchors": [
+                  {
+                    "nodeId": "node_desktop_example0001",
+                    "sessionId": "sess_example0002",
+                    "entryId": "entry_example_0019"
+                  }
+                ],
+                "scope": "acme-demo-v1",
+                "userPinned": false,
+                "embeddingModel": "local-minilm-l6-v2",
+                "createdAtMs": 1798344800000,
+                "updatedAtMs": 1798344800000,
+                "deletedAtMs": null
+              }
+            },
+            {
+              "op": "upsert_edge",
+              "edge": {
+                "id": "edge_example_0005",
+                "fromId": "card_example_0004",
+                "toId": "moc_example_0001",
+                "kind": "belongs_to_moc",
+                "scope": "acme-demo-v1",
+                "reason": "auto_moc_attachment",
+                "createdBy": "librarian",
+                "createdAtMs": 1798344800000,
+                "deletedAtMs": null
+              }
+            }
+          ],
+          "reason": "stage2_o1_consolidation",
+          "revertsPatchId": null,
+          "createdAtMs": 1798344800000
+        }
       }
     }
   ]

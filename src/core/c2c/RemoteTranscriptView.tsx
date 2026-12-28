@@ -17,6 +17,14 @@ import { buildAgentNameMap, resolveBranchDisplayLabel } from "../ui/branchHelper
 import type { RemoteImageResolver } from "../ui/MarkdownView";
 import { AERO_SNAPPY, AeroPresence } from "../ui/motionPresets";
 import { TranscriptEntryList, pathBasename } from "../ui/TranscriptEntryList";
+import {
+  isActiveTurnSessionStatus,
+  isNeedsPermissionSessionStatus,
+  isPermissionOptionAllow,
+  isPermissionOptionReject,
+  isSettledSessionStatus,
+  normalizeSessionStatus,
+} from "./remoteSessionState";
 
 export interface RemoteTranscriptViewProps {
   session: RemoteSessionState;
@@ -222,9 +230,7 @@ function ApprovalCard({
 
   const perm = approval.permission;
   const options = perm?.options ?? [];
-  const hasRejectOption = options.some(
-    (o) => o.kind.startsWith("reject") || o.kind === "cancel" || o.kind === "deny",
-  );
+  const hasRejectOption = options.some((o) => isPermissionOptionReject(o.kind));
   const title = perm?.title || perm?.toolName || messages.approvalRequired;
 
   return (
@@ -247,7 +253,7 @@ function ApprovalCard({
 
       <div className="remote-approval-actions">
         {options.map((opt) => {
-          const isAllow = opt.kind.startsWith("allow");
+          const isAllow = isPermissionOptionAllow(opt.kind);
           return (
             <button
               key={opt.optionId}
@@ -324,15 +330,14 @@ export function RemoteTranscriptView({
   const { header } = session;
   const nodeName = node?.name || session.nodeId;
   const workspaceLabel = header.worktreeBranch || pathBasename(header.workspacePath);
-  const status = header.status || "idle";
-  const statusDotClass =
-    status === "running" || status === "connecting"
-      ? "accent pulse"
-      : status === "needs_permission" || status === "needsPermission"
-        ? "warn pulse"
-        : status === "error"
-          ? "danger"
-          : "ok";
+  const normalizedStatus = normalizeSessionStatus(header.status) ?? "idle";
+  const statusDotClass = isActiveTurnSessionStatus(normalizedStatus)
+    ? "accent pulse"
+    : isNeedsPermissionSessionStatus(normalizedStatus)
+      ? "warn pulse"
+      : normalizedStatus === "error"
+        ? "danger"
+        : "ok";
 
   function handleQuickOpenSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -473,7 +478,7 @@ export function RemoteTranscriptView({
           sessionId={session.sessionId}
           sessionKey={`${session.nodeId}:${session.sessionId}`}
           workspacePath={header.workspacePath}
-          sessionSettled={status === "idle" || status === "error"}
+          sessionSettled={isSettledSessionStatus(normalizedStatus)}
           showThoughts={showThoughts}
           entries={session.entries}
           fallbackAgentId={header.agentId}

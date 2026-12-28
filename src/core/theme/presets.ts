@@ -48,20 +48,127 @@ export const ACCENT_PRESETS: readonly AccentPreset[] = [
   },
 ];
 
+export type ProviderBrandKind =
+  | "antigravity"
+  | "codex"
+  | "grok"
+  | "claude"
+  | "gemini"
+  | "custom";
+
+export interface ProviderBrandMeta {
+  kind: ProviderBrandKind;
+  defaultAgentId: string;
+  label: string;
+  darkColor: string;
+  lightColor: string;
+}
+
+/** Single source of truth for fixed provider brand metadata & palette tokens. */
+export const PROVIDER_BRAND_META: Readonly<Record<ProviderBrandKind, ProviderBrandMeta>> = {
+  antigravity: {
+    kind: "antigravity",
+    defaultAgentId: "agy",
+    label: "Antigravity",
+    darkColor: "#F05A28",
+    lightColor: "#DF4619",
+  },
+  codex: {
+    kind: "codex",
+    defaultAgentId: "codex",
+    label: "Codex",
+    darkColor: "#10A37F",
+    lightColor: "#0E8A6C",
+  },
+  grok: {
+    kind: "grok",
+    defaultAgentId: "grok",
+    label: "Grok",
+    darkColor: "#E6E8EE",
+    lightColor: "#1B1D24",
+  },
+  claude: {
+    kind: "claude",
+    defaultAgentId: "claude",
+    label: "Claude",
+    darkColor: "#D97757",
+    lightColor: "#C45D3E",
+  },
+  gemini: {
+    kind: "gemini",
+    defaultAgentId: "gemini",
+    label: "Gemini",
+    darkColor: "#4B8BF5",
+    lightColor: "#1B56C4",
+  },
+  custom: {
+    kind: "custom",
+    defaultAgentId: "custom",
+    label: "Custom",
+    darkColor: "var(--text-secondary)",
+    lightColor: "var(--text-secondary)",
+  },
+};
+
+/**
+ * Resolves a provider brand kind, preferring the structured wire `providerKind`
+ * whenever it names a concrete provider in `PROVIDER_BRAND_META` (falling back
+ * to `agentOrProviderId` heuristics when `providerKind` is absent or `"custom"`).
+ */
+export function detectProviderBrand(
+  agentOrProviderId?: string | null,
+  providerKind?: string | null,
+): ProviderBrandKind {
+  const wire = (providerKind ?? "").toLowerCase().trim();
+  if (
+    wire &&
+    wire !== "custom" &&
+    Object.prototype.hasOwnProperty.call(PROVIDER_BRAND_META, wire)
+  ) {
+    return wire as ProviderBrandKind;
+  }
+  const raw = (agentOrProviderId ?? "").toLowerCase().trim();
+  if (!raw) return "custom";
+  if (raw === "agy" || raw.includes("antigravity")) return "antigravity";
+  if (raw.includes("codex") || raw.includes("openai") || raw.includes("gpt")) return "codex";
+  if (raw.includes("grok") || raw.includes("xai")) return "grok";
+  if (raw.includes("claude") || raw.includes("anthropic")) return "claude";
+  if (raw.includes("gemini") || raw.includes("google")) return "gemini";
+  return "custom";
+}
+
+export function providerBrandColor(
+  agentOrProviderId?: string | null,
+  theme: ResolvedTheme = "dark",
+  providerKind?: string | null,
+): string {
+  const meta = PROVIDER_BRAND_META[detectProviderBrand(agentOrProviderId, providerKind)];
+  return theme === "dark" ? meta.darkColor : meta.lightColor;
+}
+
+/** Fallback remote node agent presets when a node has not published an inventory yet. */
+export const DEFAULT_REMOTE_PROVIDERS: readonly ProviderBrandMeta[] = [
+  PROVIDER_BRAND_META.antigravity,
+  PROVIDER_BRAND_META.codex,
+  PROVIDER_BRAND_META.grok,
+];
+
 export interface ProviderBadgeMeta {
   id: string;
   label: string;
+  description: string;
   brandColor: string;
   defaultModel: string;
   suggestedModels: readonly string[];
 }
 
-/** Fixed-brand provider metadata (never recolored by user accent switches). */
+/** Fixed-brand cloud provider metadata derived from `PROVIDER_BRAND_META`. */
 export const PROVIDER_CATALOG: readonly ProviderBadgeMeta[] = [
   {
     id: "gemini",
     label: "Gemini",
-    brandColor: "#4285F4",
+    description: "Gemini 4 Hydrogen / Flash",
+    brandColor: PROVIDER_BRAND_META.gemini.darkColor,
     defaultModel: "gemini-4-hydrogen",
     suggestedModels: [
       "gemini-4-hydrogen",
@@ -74,14 +181,16 @@ export const PROVIDER_CATALOG: readonly ProviderBadgeMeta[] = [
   {
     id: "openai",
     label: "OpenAI",
-    brandColor: "#10A37F",
+    description: "GPT-5 / Codex",
+    brandColor: PROVIDER_BRAND_META.codex.darkColor,
     defaultModel: "gpt-5-mini",
     suggestedModels: ["gpt-5-mini", "gpt-5", "gpt-4.1-mini"],
   },
   {
     id: "anthropic",
     label: "Anthropic",
-    brandColor: "#D97757",
+    description: "Claude Sonnet / Opus",
+    brandColor: PROVIDER_BRAND_META.claude.darkColor,
     defaultModel: "claude-sonnet-4-6",
     suggestedModels: ["claude-sonnet-4-6", "claude-opus-4-6", "claude-haiku-4-5"],
   },

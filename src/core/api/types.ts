@@ -160,11 +160,22 @@ export interface RemoteSessionHeader {
   updatedAt?: string | null;
 }
 
+export interface HubNodeCapabilities {
+  supportsWorktrees?: boolean;
+  supportsLocalShell?: boolean;
+  supportsCrossSession?: boolean;
+  supportsFtsSearch?: boolean;
+  knowledgeAuthority?: boolean;
+  maxConcurrentSessions?: number;
+}
+
 export interface HubNodeInfo {
   nodeId: string;
   deviceId?: string;
   name: string;
   kind?: string;
+  role?: string;
+  capabilities?: HubNodeCapabilities;
   platform?: string;
   arch?: string;
   appVersion?: string;

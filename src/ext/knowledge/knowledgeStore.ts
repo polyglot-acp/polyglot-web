@@ -1,5 +1,9 @@
 import type { HubNodeInfo, RemoteSessionHeader } from "../../core/api/types";
 import {
+  isActiveTurnSessionStatus,
+  isNeedsPermissionSessionStatus,
+} from "../../core/c2c/remoteSessionState";
+import {
   KNOWLEDGE_GUARDRAILS,
   sourceAnchorSessionKey,
   type CurationActor,
@@ -710,11 +714,21 @@ export function knowledgeReducer(
 export function selectPrimaryAuthorityNode(nodes: readonly HubNodeInfo[]): HubNodeInfo | null {
   const onlineNodes = nodes.filter((n) => n.online !== false && n.status !== "offline");
   if (onlineNodes.length === 0) return null;
-  // Prefer persistent desktop/host nodes over ephemeral cloud workers.
-  const desktopHost = onlineNodes.find(
-    (n) => n.kind !== "worker" && n.kind !== "cloud_worker",
+  // Positive capability/role selection: explicit authority > desktop > acpd_daemon > fallback.
+  const explicitAuthority = onlineNodes.find(
+    (n) =>
+      n.capabilities?.knowledgeAuthority === true ||
+      (typeof n.role === "string" && n.role.trim().toLowerCase() === "authority"),
   );
-  return desktopHost ?? onlineNodes[0] ?? null;
+  if (explicitAuthority) return explicitAuthority;
+  const desktopHost = onlineNodes.find(
+    (n) => typeof n.kind === "string" && n.kind.trim().toLowerCase() === "desktop",
+  );
+  if (desktopHost) return desktopHost;
+  const daemonHost = onlineNodes.find(
+    (n) => typeof n.kind === "string" && n.kind.trim().toLowerCase() === "acpd_daemon",
+  );
+  return daemonHost ?? onlineNodes[0] ?? null;
 }
 
 export function selectActiveFolders(state: KnowledgeState): TopicFolder[] {
@@ -822,10 +836,9 @@ export function buildKnowledgeSessionItems(
     const hasPendingApproval = Boolean(
       header?.hasPendingPermission ||
         header?.hasPendingQuestion ||
-        header?.status === "needs_permission" ||
-        header?.status === "needsPermission",
+        isNeedsPermissionSessionStatus(header?.status),
     );
-    const isLive = header?.status === "running" || header?.status === "connecting";
+    const isLive = isActiveTurnSessionStatus(header?.status);
 
     items.push({
       sessionKey: key,

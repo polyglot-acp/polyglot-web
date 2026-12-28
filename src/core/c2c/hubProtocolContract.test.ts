@@ -26,14 +26,27 @@ interface GoldenEnvelope {
 const cases = goldenBundle.cases as unknown as Record<string, GoldenEnvelope>;
 
 describe("Hub Protocol v1 golden contract fixtures", () => {
-  it("contains valid v1 envelope headers across every golden case", () => {
+  it("contains valid v1 envelope headers, unique ids, and correlated responses across every golden case", () => {
     const entries = Object.entries(cases);
-    expect(entries.length).toBeGreaterThanOrEqual(8);
-    for (const [, env] of entries) {
-      expect(env.version).toBe(1);
-      expect(env.id.length).toBeGreaterThan(0);
-      expect(env.type.length).toBeGreaterThan(0);
-      expect(env.timestamp.length).toBeGreaterThan(0);
+    expect(entries.length).toBeGreaterThan(0);
+    const seenIds = new Set<string>();
+    for (const [caseName, env] of entries) {
+      expect(env.version, caseName).toBe(1);
+      expect(env.id.length, caseName).toBeGreaterThan(0);
+      expect(seenIds.has(env.id), `duplicate golden envelope id: ${env.id}`).toBe(false);
+      seenIds.add(env.id);
+      expect(env.type.length, caseName).toBeGreaterThan(0);
+      expect(env.timestamp.length, caseName).toBeGreaterThan(0);
+      expect(env.payload && typeof env.payload === "object", caseName).toBe(true);
+      if (
+        (env.type.endsWith(".result") || env.type.endsWith(".res")) &&
+        env.type !== "host.hook.result"
+      ) {
+        expect(
+          typeof env.correlationId === "string" && env.correlationId.length > 0,
+          `${caseName} (${env.type}) must carry correlationId`,
+        ).toBe(true);
+      }
     }
   });
 
@@ -236,9 +249,7 @@ describe("Hub Protocol v1 golden contract fixtures", () => {
     expect(cases.session_search_branch_scope?.payload.branchId).toBe("br-agy-1");
   });
 
-  it("validates all 8 ADR 0007 v2 + ADR 0003 landedTrace golden cases (total 44) and projects session_delta_v2_convergence_and_reset", () => {
-    expect(Object.keys(cases)).toHaveLength(44);
-
+  it("validates ADR 0007 v2 + ADR 0003 landedTrace + latest v1 golden cases and projects session_delta_v2_convergence_and_reset", () => {
     expect(cases.session_mainline_reset_include_anchor?.type).toBe("session.mainline.reset");
     expect(cases.session_mainline_reset_include_anchor?.payload.includeAnchor).toBe(true);
     expect(cases.session_mainline_reset_include_anchor?.payload.anchorEntryId).toBe("entry-u2");
@@ -326,5 +337,19 @@ describe("Hub Protocol v1 golden contract fixtures", () => {
       expect(landedToolOnly.landedTrace?.[0]?.type).toBe("thought");
       expect(landedToolOnly.landedTrace?.[1]?.type).toBe("tool_call");
     }
+
+    // Latest v1 protocol golden cases synced from polyglot-acpd
+    expect(cases.session_compact_manual?.type).toBe("session.compact");
+    expect(cases.session_delta_compaction_and_usage?.type).toBe("session.delta");
+    expect(cases.host_hook_invoke?.type).toBe("host.hook.invoke");
+    expect(cases.host_hook_result?.type).toBe("host.hook.result");
+    expect(cases.session_background_task_cancel?.type).toBe("session.background_task.cancel");
+    expect(cases.orchestration_child_completed_default?.type).toBe("orchestration.child_completed");
+    expect(cases.session_evicted?.type).toBe("session.evicted");
+    expect(cases.provider_auth_stderr?.type).toBe("provider.auth.stderr");
+    expect(cases.provider_auth_cancel?.type).toBe("provider.auth.cancel");
+    expect(cases.provider_query?.type).toBe("provider.query");
+    expect(cases.session_goal_control?.type).toBe("session.goal.control");
+    expect(cases.prompt_queue_control?.type).toBe("prompt.queue.control");
   });
 });

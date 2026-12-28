@@ -93,27 +93,26 @@ describe("ADR 0016 Knowledge wire fixtures & KnowledgeClient", () => {
   });
 
   it("aligns golden fixture message types and correlates snapshot, commit, and knowledge.changed over HubSocket", async () => {
-    expect(goldenBundle.envelopes.map((e) => e.type).sort()).toEqual(
-      [...KNOWLEDGE_MESSAGE_TYPES].sort(),
-    );
+    const uniqueGoldenTypes = Array.from(new Set(goldenBundle.envelopes.map((e) => e.type))).sort();
+    expect(uniqueGoldenTypes).toEqual([...KNOWLEDGE_MESSAGE_TYPES].sort());
 
     const { sock, ws } = await openConnectedHubSocket();
     const kbClient = new KnowledgeClient(sock);
 
     // 1. fetchSnapshot -> knowledge.snapshot.req / knowledge.snapshot.res
-    const snapPromise = kbClient.fetchSnapshot("dev_desktop_home");
+    const snapPromise = kbClient.fetchSnapshot("node_desktop_example0001");
     const snapReq = ws.parsedSent()[0];
     expect(snapReq.type).toBe("knowledge.snapshot.req");
-    expect(snapReq.nodeId).toBe("dev_desktop_home");
+    expect(snapReq.nodeId).toBe("node_desktop_example0001");
     expect(snapReq.payload).toEqual({
-      nodeId: "dev_desktop_home",
+      nodeId: "node_desktop_example0001",
       includePruned: false,
       includeArchived: false,
     });
 
     ws.simulateMessage({
       type: "knowledge.snapshot.res",
-      nodeId: "dev_desktop_home",
+      nodeId: "node_desktop_example0001",
       correlationId: snapReq.id,
       payload: { ok: true, snapshot: goldenSnapshot },
     });
@@ -123,7 +122,7 @@ describe("ADR 0016 Knowledge wire fixtures & KnowledgeClient", () => {
     expect(snapRes.snapshot.folders).toHaveLength(2);
 
     // 2. commitPatch -> auto-generates UUID clientOpId and preserves response
-    const commitPromise = kbClient.commitPatch("dev_desktop_home", {
+    const commitPromise = kbClient.commitPatch("node_desktop_example0001", {
       baseRev: 7,
       actor: "user",
       deviceId: "dev_web_browser",
@@ -131,19 +130,19 @@ describe("ADR 0016 Knowledge wire fixtures & KnowledgeClient", () => {
         {
           op: "file_session",
           anchor: {
-            nodeId: "dev_pda_android",
-            sessionId: "sess_bca13bde1ae0e133",
+            nodeId: "node_mobile_example0002",
+            sessionId: "sess_example0001",
             entryId: null,
           },
-          folderId: "fld-sports-tt",
-          tags: ["tag-table-tennis"],
+          folderId: "fld-docs-example",
+          tags: ["tag-docs"],
           userPinned: true,
         },
       ],
     });
     const commitReq = ws.parsedSent()[1];
     expect(commitReq.type).toBe("knowledge.patch.commit.req");
-    expect(commitReq.nodeId).toBe("dev_desktop_home");
+    expect(commitReq.nodeId).toBe("node_desktop_example0001");
     const sentPatch = (commitReq.payload as { patch: { clientOpId: string; patchId: string } })
       .patch;
     expect(sentPatch.clientOpId).toMatch(
@@ -153,7 +152,7 @@ describe("ADR 0016 Knowledge wire fixtures & KnowledgeClient", () => {
 
     ws.simulateMessage({
       type: "knowledge.patch.commit.res",
-      nodeId: "dev_desktop_home",
+      nodeId: "node_desktop_example0001",
       correlationId: commitReq.id,
       payload: {
         ok: true,
@@ -179,7 +178,7 @@ describe("ADR 0016 Knowledge wire fixtures & KnowledgeClient", () => {
       type: "knowledge.changed",
       payload: { authorityNodeId: "", rev: -1 },
     });
-    expect(receivedEvents).toEqual([{ authorityNodeId: "dev_desktop_home", rev: 8 }]);
+    expect(receivedEvents).toEqual([{ authorityNodeId: "node_desktop_example0001", rev: 8 }]);
 
     unsubscribe();
     sock.close();
@@ -192,12 +191,12 @@ describe("ADR 0016 Knowledge wire fixtures & KnowledgeClient", () => {
 
     // Cold start -> full snapshot
     let state = createInitialKnowledgeState();
-    const coldSync = kbClient.syncFromAuthority("dev_desktop_home", state);
+    const coldSync = kbClient.syncFromAuthority("node_desktop_example0001", state);
     const req1 = ws.parsedSent()[0];
     expect(req1.type).toBe("knowledge.snapshot.req");
     ws.simulateMessage({
       type: "knowledge.snapshot.res",
-      nodeId: "dev_desktop_home",
+      nodeId: "node_desktop_example0001",
       correlationId: req1.id,
       payload: { ok: true, snapshot: goldenSnapshot },
     });
@@ -209,10 +208,10 @@ describe("ADR 0016 Knowledge wire fixtures & KnowledgeClient", () => {
     expect(state.rev).toBe(7);
 
     // Incremental catch-up
-    const catchUpPromise = kbClient.syncFromAuthority("dev_desktop_home", state);
+    const catchUpPromise = kbClient.syncFromAuthority("node_desktop_example0001", state);
     const req2 = ws.parsedSent()[1];
     expect(req2.type).toBe("knowledge.patches.req");
-    expect(req2.payload).toEqual({ nodeId: "dev_desktop_home", afterRev: 7 });
+    expect(req2.payload).toEqual({ nodeId: "node_desktop_example0001", afterRev: 7 });
 
     const commitFixturePatch = (
       goldenBundle.envelopes.find((e) => e.type === "knowledge.patch.commit.req")?.payload as {
@@ -221,7 +220,7 @@ describe("ADR 0016 Knowledge wire fixtures & KnowledgeClient", () => {
     ).patch;
     ws.simulateMessage({
       type: "knowledge.patches.res",
-      nodeId: "dev_desktop_home",
+      nodeId: "node_desktop_example0001",
       correlationId: req2.id,
       payload: {
         ok: true,
@@ -240,15 +239,15 @@ describe("ADR 0016 Knowledge wire fixtures & KnowledgeClient", () => {
       });
     }
     expect(state.rev).toBe(8);
-    expect(state.aliasesByNorm["tt"]?.canonicalTagId).toBe("tag-table-tennis");
+    expect(state.aliasesByNorm["specs"]?.canonicalTagId).toBe("tag-docs");
 
     // Truncated page (maxPatchRev 9 < currentRev 25) -> automatic snapshot fallback (never skip rev 10..25)
-    const truncatedPromise = kbClient.syncFromAuthority("dev_desktop_home", state);
+    const truncatedPromise = kbClient.syncFromAuthority("node_desktop_example0001", state);
     const req3 = ws.parsedSent()[2];
     expect(req3.type).toBe("knowledge.patches.req");
     ws.simulateMessage({
       type: "knowledge.patches.res",
-      nodeId: "dev_desktop_home",
+      nodeId: "node_desktop_example0001",
       correlationId: req3.id,
       payload: {
         ok: true,
@@ -262,7 +261,7 @@ describe("ADR 0016 Knowledge wire fixtures & KnowledgeClient", () => {
     expect(req4.type).toBe("knowledge.snapshot.req");
     ws.simulateMessage({
       type: "knowledge.snapshot.res",
-      nodeId: "dev_desktop_home",
+      nodeId: "node_desktop_example0001",
       correlationId: req4.id,
       payload: {
         ok: true,

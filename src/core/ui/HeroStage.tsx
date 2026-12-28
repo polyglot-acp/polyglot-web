@@ -30,6 +30,7 @@ import {
   resolveRemoteConfigSlots,
 } from "../c2c/remoteSessionState";
 import type { Locale, Messages } from "../i18n/messages";
+import { DEFAULT_REMOTE_PROVIDERS } from "../theme/presets";
 import { AerospaceAtmosphere } from "./AerospaceAtmosphere";
 import { AerospaceSelect, type AerospaceSelectOption } from "./AerospaceSelect";
 import { Composer, type ComposerSubmitPayload } from "./Composer";
@@ -315,30 +316,32 @@ export function HeroStage({
     if (!activeRemoteNode) return [];
     const agents = activeRemoteNode.agents ?? [];
     if (agents.length === 0) {
-      return [
-        {
-          value: "agy",
-          label: "Antigravity",
-          icon: <ProviderGlyph agentId="agy" size={13} branded />,
-        },
-        {
-          value: "codex",
-          label: "Codex",
-          icon: <ProviderGlyph agentId="codex" size={13} branded />,
-        },
-        {
-          value: "grok",
-          label: "Grok",
-          icon: <ProviderGlyph agentId="grok" size={13} branded />,
-        },
-      ];
+      return DEFAULT_REMOTE_PROVIDERS.map((p) => ({
+        value: p.defaultAgentId,
+        label: p.label,
+        icon: (
+          <ProviderGlyph
+            agentId={p.defaultAgentId}
+            providerKind={p.kind}
+            size={13}
+            branded
+          />
+        ),
+      }));
     }
     return agents.map((a) => ({
       value: a.id,
       label: a.name || a.id,
       badge: a.installed === false ? "not installed" : a.version ?? undefined,
       disabled: a.installed === false,
-      icon: <ProviderGlyph agentId={a.id} size={13} branded />,
+      icon: (
+        <ProviderGlyph
+          agentId={a.id}
+          providerKind={a.providerKind}
+          size={13}
+          branded
+        />
+      ),
     }));
   }, [activeRemoteNode]);
 

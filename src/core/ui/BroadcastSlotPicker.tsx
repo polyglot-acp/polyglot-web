@@ -201,7 +201,14 @@ export function BroadcastSlotPicker({
         value: a.id,
         label: a.name || a.id,
         badge: a.tierLabel ?? a.version ?? null,
-        icon: <ProviderGlyph agentId={a.id} size={12.5} branded />,
+        icon: (
+          <ProviderGlyph
+            agentId={a.id}
+            providerKind={a.providerKind}
+            size={12.5}
+            branded
+          />
+        ),
       })),
     [availableAgents],
   );
