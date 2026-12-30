@@ -419,7 +419,6 @@ export function TraceThoughtRow({
   );
 }
 
-// eslint-disable-next-line complexity -- legacy tool-call row (87/30); split in follow-up refactor.
 export function CompactToolCallRow({
   entry,
   turnIndex,
@@ -986,7 +985,6 @@ export function LocalShellCard({
   );
 }
 
-// eslint-disable-next-line complexity -- legacy child completion capsule (31/30); split in follow-up refactor.
 export function ChildCompletionCapsule({
   entry,
   nodeNameById,

@@ -75,7 +75,6 @@ export interface BranchInspectorDrawerProps {
   onOpenLightbox?: (src: string, alt: string, resolvedPath?: string) => void;
 }
 
-// eslint-disable-next-line complexity -- legacy inspector drawer (85/30); split in follow-up refactor.
 export function BranchInspectorDrawer({
   branch,
   entries,

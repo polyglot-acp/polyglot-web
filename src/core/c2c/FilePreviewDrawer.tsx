@@ -101,7 +101,6 @@ function resolveRelativeToFile(targetPath: string, currentFilePath?: string): st
   return resolved.join(sep);
 }
 
-// eslint-disable-next-line complexity -- legacy drawer view (83/30); split in follow-up refactor.
 export function FilePreviewDrawer({
   request,
   nodeName,

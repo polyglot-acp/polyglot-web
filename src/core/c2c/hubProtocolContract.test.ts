@@ -181,7 +181,6 @@ describe("Hub Protocol v1 golden contract fixtures", () => {
     expect(cases.node_file_transfer_abort?.payload.reason).toBe("user_removed_attachment");
   });
 
-  // eslint-disable-next-line complexity -- legacy golden contract test (48/30); split in follow-up refactor.
   it("validates all 16 ADR 0007 golden branch & mainline epoch envelopes", () => {
     expect(cases.session_mainline_reset?.type).toBe("session.mainline.reset");
     expect(cases.session_mainline_reset?.payload.anchorEntryId).toBe("entry-2");
@@ -261,7 +260,6 @@ describe("Hub Protocol v1 golden contract fixtures", () => {
     expect(cases.session_search_branch_scope?.payload.branchId).toBe("br-agy-1");
   });
 
-  // eslint-disable-next-line complexity -- legacy golden contract test (55/30); split in follow-up refactor.
   it("validates ADR 0007 v2 + ADR 0003 landedTrace + latest v1 golden cases and projects session_delta_v2_convergence_and_reset", () => {
     expect(cases.session_mainline_reset_include_anchor?.type).toBe("session.mainline.reset");
     expect(cases.session_mainline_reset_include_anchor?.payload.includeAnchor).toBe(true);

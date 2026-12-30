@@ -645,7 +645,6 @@ function KeplerOrbitalCanvas({
 
     let isHighActivity = true;
 
-    // eslint-disable-next-line complexity -- legacy canvas render loop (238/30); split in follow-up refactor.
     const renderFrame = (now: number, dtSec: number) => {
       if (needsResize && pendingBackingW > 0 && pendingBackingH > 0) {
         needsResize = false;

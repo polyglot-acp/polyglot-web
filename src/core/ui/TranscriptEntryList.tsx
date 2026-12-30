@@ -584,7 +584,6 @@ function MainlineMergeGroupCard({
   );
 }
 
-// eslint-disable-next-line complexity -- legacy block renderer (66/30); split in follow-up refactor.
 function renderTranscriptBlock(block: TranscriptBlock, opts: RenderBlockOptions) {
   const {
     sessionId,

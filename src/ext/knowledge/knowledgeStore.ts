@@ -290,7 +290,6 @@ function ensureResolvedTags(
   return resolved;
 }
 
-// eslint-disable-next-line complexity -- legacy op reducer (103/30); split in follow-up refactor.
 function applySingleOp(
   draft: MutableKnowledgeDraft,
   op: CurationOp,
@@ -788,7 +787,6 @@ function friendlyNodeLabel(node: HubNodeInfo | undefined, nodeId: string): strin
  * Projects live remote node sessions + cross-node overlays into a single
  * Dual-Glanceable session list with zero raw IDs in user-facing labels.
  */
-// eslint-disable-next-line complexity -- legacy session projection (48/30); split in follow-up refactor.
 export function buildKnowledgeSessionItems(
   state: KnowledgeState,
   nodes: readonly HubNodeInfo[],

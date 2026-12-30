@@ -1495,7 +1495,6 @@ export class HubSocket {
     };
   }
 
-  // eslint-disable-next-line complexity -- legacy WS envelope router (105/30); split in follow-up refactor.
   private handleRawMessage(raw: string): void {
     let parsed: unknown;
     try {

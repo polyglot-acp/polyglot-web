@@ -145,7 +145,6 @@ function matchesBranchFilter(
  * - First mainline turn (`U_1`) and latest active tail mainline entry are tagged
  *   so Reset Mainline guards enforce closed-interval / non-empty invariants (#15, #16).
  */
-// eslint-disable-next-line complexity -- legacy layout algorithm (162/30); split in follow-up refactor.
 export function computeTurnGraphLayout(
   entries: TranscriptEntry[],
   sideBranches: SideBranchRecord[],

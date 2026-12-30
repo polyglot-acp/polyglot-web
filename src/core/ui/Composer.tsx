@@ -292,7 +292,6 @@ function ExtraOptionsMenu({
   );
 }
 
-// eslint-disable-next-line complexity -- legacy composer monolith (243/30); split in P3 refactor.
 export function Composer({
   value,
   onChange,
@@ -1182,7 +1181,6 @@ export function Composer({
   }, [activeRef, applyShellCompletionItem, remoteContext, setValueAndCursor, value]);
 
   const handleDispatchSubmit = useCallback(
-    // eslint-disable-next-line complexity -- legacy composer dispatch (31/30); split in P3 refactor.
     (overrideDispatchMode?: PromptDispatchMode) => {
       if (shellMode !== null) {
         const cmd = value.trim();
@@ -1324,7 +1322,6 @@ export function Composer({
     }
   }
 
-  // eslint-disable-next-line complexity -- legacy composer keyboard router (70/30); split in P3 refactor.
   function handleKeyDown(e: React.KeyboardEvent<HTMLTextAreaElement>) {
     // Strict CJK IME composition guard matching polyglot-client.
     if (e.nativeEvent.isComposing || e.keyCode === 229) {

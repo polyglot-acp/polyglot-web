@@ -566,7 +566,6 @@ export function deriveFallbackTitle(entries: TranscriptEntry[]): string | undefi
  * Normalizes ACP wire `configOptions` (handling both flat choice arrays and
  * nested group `{ name, options: [...] }` structures emitted by ACP providers).
  */
-// eslint-disable-next-line complexity -- legacy config normalizer (39/30); split in follow-up refactor.
 export function normalizeConfigOptions(raw: unknown): RemoteConfigOption[] {
   if (!Array.isArray(raw)) return [];
   const result: RemoteConfigOption[] = [];
@@ -1178,7 +1177,6 @@ function mergePendingApprovals(
   return Array.from(byId.values());
 }
 
-// eslint-disable-next-line complexity -- legacy snapshot reducer (70/30); split in follow-up refactor.
 export function applySessionSnapshot(
   current: RemoteSessionState | undefined,
   nodeId: string,
@@ -1394,7 +1392,6 @@ function applyTerminalDelta(
   ];
 }
 
-// eslint-disable-next-line complexity -- legacy delta reducer (115/30); split in follow-up refactor.
 function applySingleDeltaOp(state: RemoteSessionState, op: DeltaOp): RemoteSessionState {
   switch (op.op) {
     case "entry_append": {

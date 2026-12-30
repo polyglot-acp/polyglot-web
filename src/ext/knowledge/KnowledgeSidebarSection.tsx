@@ -86,7 +86,6 @@ function formatCompactAge(timestampMs: number, nowMs: number, nowLabel: string):
  * - 1-line digest summaries and `userPinned` badges (zero cryptic raw IDs)
  * - Graceful offline / no-authority empty state that never blocks normal usage
  */
-// eslint-disable-next-line complexity -- legacy sidebar section (32/30); split in follow-up refactor.
 export function KnowledgeSidebarSection({
   state,
   authorityNode,
