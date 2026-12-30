@@ -288,7 +288,7 @@ export function useC2CRemote({
       const last = resyncCooldownRef.current[key] ?? 0;
       if (now - last < 1500) return;
       resyncCooldownRef.current[key] = now;
-      socket.subscribeSession(nodeId, sessionId, 0, DEFAULT_REMOTE_TAIL_LIMIT);
+      socket.subscribeSession(nodeId, sessionId, "auto", 0, DEFAULT_REMOTE_TAIL_LIMIT);
     };
 
     const socket = new HubSocket(client, {
@@ -311,6 +311,7 @@ export function useC2CRemote({
             hubSocketRef.current?.subscribeSession(
               active.nodeId,
               active.sessionId,
+              "auto",
               0,
               DEFAULT_REMOTE_TAIL_LIMIT,
             );
@@ -451,6 +452,10 @@ export function useC2CRemote({
           createInitialRemoteSessionState(nodeId, delta.sessionId);
         const seqGap = hasDeltaSeqGap(currentState.seq, delta.seq);
         const nextState = applySessionDelta(currentState, delta);
+        remoteSessionsRef.current = {
+          ...remoteSessionsRef.current,
+          [key]: nextState,
+        };
 
         // Seed assetCacheRef from recently uploaded Web images so the sender can
         // immediately see thumbnails & lightbox without re-downloading via `node.file.read`.
@@ -706,7 +711,7 @@ export function useC2CRemote({
     if (currentRef) {
       const existing =
         remoteSessionsRef.current[remoteSessionKey(currentRef.nodeId, currentRef.sessionId)];
-      socket.subscribeSession(currentRef.nodeId, currentRef.sessionId, existing?.seq);
+      socket.subscribeSession(currentRef.nodeId, currentRef.sessionId, "auto", existing?.seq);
     }
 
     return () => {
@@ -799,6 +804,7 @@ export function useC2CRemote({
       hubSocketRef.current?.subscribeSession(
         nodeId,
         sessionId,
+        "manual",
         existing?.seq,
         DEFAULT_REMOTE_TAIL_LIMIT,
       );
@@ -846,6 +852,7 @@ export function useC2CRemote({
     hubSocketRef.current?.subscribeSession(
       active.nodeId,
       active.sessionId,
+      "manual",
       0,
       DEFAULT_REMOTE_TAIL_LIMIT,
     );
