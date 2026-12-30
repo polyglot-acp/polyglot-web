@@ -115,7 +115,7 @@ describe("HubSocket", () => {
     );
 
     // Subscribe before open -> automatically flushed on open
-    sock.subscribeSession("node-1", "sess-1");
+    sock.subscribeSession("node-1", "sess-1", "manual");
     FakeWebSocket.instances[0].simulateOpen();
     expect(sock.getStatus()).toBe("connected");
 
@@ -124,6 +124,7 @@ describe("HubSocket", () => {
     expect(firstSub.payload).toEqual({
       nodeId: "node-1",
       sessionId: "sess-1",
+      trigger: "manual",
       includeThoughts: true,
       tailLimit: 60,
     });
@@ -186,6 +187,7 @@ describe("HubSocket", () => {
     expect(resub.payload).toEqual({
       nodeId: "node-1",
       sessionId: "sess-1",
+      trigger: "auto",
       fromSeq: 5,
       includeThoughts: true,
       tailLimit: 60,
@@ -1018,7 +1020,7 @@ describe("HubSocket", () => {
 
     sock.connect();
     await vi.advanceTimersByTimeAsync(0);
-    sock.subscribeSession("node-1", "sess-poison");
+    sock.subscribeSession("node-1", "sess-poison", "manual");
     FakeWebSocket.instances[0].simulateOpen();
     // Initial snapshot succeeds once, then persistent fault begins.
     FakeWebSocket.instances[0].simulateMessage({
@@ -1066,7 +1068,7 @@ describe("HubSocket", () => {
     const recovered = FakeWebSocket.instances[FakeWebSocket.instances.length - 1];
     recovered.simulateOpen();
     expect(recovered.parsedSent().filter((e) => e.type === "session.subscribe")).toHaveLength(0);
-    sock.subscribeSession("node-1", "sess-poison");
+    sock.subscribeSession("node-1", "sess-poison", "manual");
     expect(recovered.parsedSent().filter((e) => e.type === "session.subscribe")).toHaveLength(1);
     sock.close();
   });
@@ -1090,7 +1092,7 @@ describe("HubSocket", () => {
 
     sock.connect();
     await vi.advanceTimersByTimeAsync(0);
-    sock.subscribeSession("node-1", "sess-big");
+    sock.subscribeSession("node-1", "sess-big", "manual");
     FakeWebSocket.instances[0].simulateOpen();
     // Simulate a 33-second connection with business traffic that then closes with 1009.
     await vi.advanceTimersByTimeAsync(33_000);
@@ -1184,7 +1186,7 @@ describe("HubSocket", () => {
 
     sock.connect();
     await vi.advanceTimersByTimeAsync(0);
-    sock.subscribeSession("node-1", "sess-idle", 12);
+    sock.subscribeSession("node-1", "sess-idle", "manual", 12);
     const ws0 = FakeWebSocket.instances[0];
     ws0.simulateOpen();
     const sub0 = ws0.parsedSent().find((e) => e.type === "session.subscribe");
@@ -1246,7 +1248,7 @@ describe("HubSocket", () => {
 
     sock.connect();
     await vi.advanceTimersByTimeAsync(0);
-    sock.subscribeSession("node-1", "sess-short");
+    sock.subscribeSession("node-1", "sess-short", "manual");
     const ws0 = FakeWebSocket.instances[0];
     ws0.simulateOpen();
     ws0.simulateMessage({
@@ -1295,6 +1297,67 @@ describe("HubSocket", () => {
     expect(FakeWebSocket.instances).toHaveLength(beforeRefill);
     await vi.advanceTimersByTimeAsync(10);
     expect(FakeWebSocket.instances).toHaveLength(beforeRefill + 1);
+    sock.close();
+  });
+
+  it("stamps manual vs auto trigger on session.subscribe and shares per-session auto budget", async () => {
+    vi.useFakeTimers();
+    const errors: Array<{ code: string; message: string }> = [];
+    const issueWSTicket = vi.fn(async () => ({
+      ok: true,
+      ticket: "pgtkt_trig",
+      expiresAt: new Date(Date.now() + 30_000).toISOString(),
+      ttlSeconds: 30,
+    }));
+    const sock = new HubSocket(
+      { baseUrl: "https://hub.example.com", issueWSTicket },
+      {
+        onError: (code, message) => errors.push({ code, message }),
+      },
+      { WebSocketImpl: FakeWebSocket as unknown as typeof WebSocket },
+    );
+
+    sock.connect();
+    await vi.advanceTimersByTimeAsync(0);
+    const ws0 = FakeWebSocket.instances[0];
+    ws0.simulateOpen();
+
+    // 1. Explicit manual subscribe sends trigger="manual".
+    sock.subscribeSession("node-1", "sess-trig", "manual");
+    const sub0 = ws0.parsedSent().find((e) => e.type === "session.subscribe");
+    expect(sub0?.payload?.trigger).toBe("manual");
+
+    // 2. Explicit auto resync spends the shared per-session budget (1 -> 0) with trigger="auto".
+    sock.subscribeSession("node-1", "sess-trig", "auto", 0);
+    const subsAfterFirstAuto = ws0.parsedSent().filter((e) => e.type === "session.subscribe");
+    expect(subsAfterFirstAuto).toHaveLength(2);
+    expect(subsAfterFirstAuto[1]?.payload?.trigger).toBe("auto");
+
+    // 3. Second auto resync without snapshot/delta/up_to_date is suppressed by shared budget.
+    sock.subscribeSession("node-1", "sess-trig", "auto", 0);
+    expect(ws0.parsedSent().filter((e) => e.type === "session.subscribe")).toHaveLength(2);
+    expect(errors.some((e) => e.code === "resubscribe_exhausted")).toBe(true);
+
+    // 4. Subsequent WS reconnect also observes the exhausted shared budget (0 resubscribes).
+    ws0.simulateDrop(1006, "drop");
+    await vi.advanceTimersByTimeAsync(DEFAULT_RECONNECT_BACKOFF_MS[0]);
+    const ws1 = FakeWebSocket.instances[1];
+    ws1.simulateOpen();
+    expect(ws1.parsedSent().filter((e) => e.type === "session.subscribe")).toHaveLength(0);
+
+    // 5. Explicit manual subscribe sends trigger="manual" and refills budget so next reconnect sends trigger="auto".
+    sock.subscribeSession("node-1", "sess-trig", "manual");
+    const manualOnWs1 = ws1.parsedSent().filter((e) => e.type === "session.subscribe");
+    expect(manualOnWs1).toHaveLength(1);
+    expect(manualOnWs1[0]?.payload?.trigger).toBe("manual");
+
+    ws1.simulateDrop(1006, "drop 2");
+    await vi.advanceTimersByTimeAsync(DEFAULT_RECONNECT_BACKOFF_MS[1]);
+    const ws2 = FakeWebSocket.instances[2];
+    ws2.simulateOpen();
+    const autoOnWs2 = ws2.parsedSent().filter((e) => e.type === "session.subscribe");
+    expect(autoOnWs2).toHaveLength(1);
+    expect(autoOnWs2[0]?.payload?.trigger).toBe("auto");
     sock.close();
   });
 });

@@ -282,12 +282,15 @@ export interface ReadNodeFileInput {
   maxBytes?: number;
 }
 
+export type SubscribeTrigger = "manual" | "auto";
+
 interface ActiveSubscription {
   nodeId: string;
   sessionId: string;
   lastSeq: number;
   tailLimit?: number;
   pendingInitialSend: boolean;
+  pendingTrigger: SubscribeTrigger;
   autoResubscribeRemaining: number;
   resubscribeExhausted: boolean;
 }
@@ -540,6 +543,7 @@ export class HubSocket {
   subscribeSession(
     nodeId: string,
     sessionId: string,
+    trigger: SubscribeTrigger,
     fromSeq?: number,
     tailLimit = 60,
   ): void {
@@ -547,19 +551,51 @@ export class HubSocket {
     const existing = this.activeSubscriptions.get(key);
     const seq = fromSeq !== undefined ? fromSeq : existing?.lastSeq ?? 0;
     const isConnected = Boolean(this.ws && this.ws.readyState === 1);
-    // Explicit user subscribe refills the per-session auto-resubscribe budget.
+
+    if (trigger === "auto") {
+      const remaining = existing
+        ? existing.autoResubscribeRemaining
+        : this.autoResubscribeBudget;
+      if (existing?.resubscribeExhausted || remaining <= 0) {
+        if (existing && !existing.resubscribeExhausted) {
+          existing.resubscribeExhausted = true;
+          this.callbacks.onError?.(
+            "resubscribe_exhausted",
+            `Automatic resubscribe paused for session ${sessionId} after repeated attempts without session progress; re-select the session to retry.`,
+          );
+        }
+        return;
+      }
+      this.activeSubscriptions.set(key, {
+        nodeId,
+        sessionId,
+        lastSeq: seq,
+        tailLimit,
+        pendingInitialSend: !isConnected,
+        pendingTrigger: "auto",
+        autoResubscribeRemaining: remaining - 1,
+        resubscribeExhausted: false,
+      });
+      if (isConnected) {
+        this.sendSubscribeFrame(nodeId, sessionId, "auto", seq, tailLimit);
+      }
+      return;
+    }
+
+    // Explicit manual user subscribe refills the per-session auto-resubscribe budget.
     this.activeSubscriptions.set(key, {
       nodeId,
       sessionId,
       lastSeq: seq,
       tailLimit,
       pendingInitialSend: !isConnected,
+      pendingTrigger: "manual",
       autoResubscribeRemaining: this.autoResubscribeBudget,
       resubscribeExhausted: false,
     });
 
     if (isConnected) {
-      this.sendSubscribeFrame(nodeId, sessionId, seq, tailLimit);
+      this.sendSubscribeFrame(nodeId, sessionId, "manual", seq, tailLimit);
     }
   }
 
@@ -1278,12 +1314,14 @@ export class HubSocket {
   private sendSubscribeFrame(
     nodeId: string,
     sessionId: string,
+    trigger: SubscribeTrigger,
     fromSeq: number,
     tailLimit?: number,
   ): void {
     const payload: Record<string, unknown> = {
       nodeId,
       sessionId,
+      trigger,
       includeThoughts: true,
     };
     if (fromSeq > 0) {
@@ -1372,7 +1410,13 @@ export class HubSocket {
       for (const sub of this.activeSubscriptions.values()) {
         if (sub.pendingInitialSend) {
           sub.pendingInitialSend = false;
-          this.sendSubscribeFrame(sub.nodeId, sub.sessionId, sub.lastSeq, sub.tailLimit);
+          this.sendSubscribeFrame(
+            sub.nodeId,
+            sub.sessionId,
+            sub.pendingTrigger,
+            sub.lastSeq,
+            sub.tailLimit,
+          );
           continue;
         }
         if (sub.resubscribeExhausted) {
@@ -1387,7 +1431,13 @@ export class HubSocket {
           continue;
         }
         sub.autoResubscribeRemaining -= 1;
-        this.sendSubscribeFrame(sub.nodeId, sub.sessionId, sub.lastSeq, sub.tailLimit);
+        this.sendSubscribeFrame(
+          sub.nodeId,
+          sub.sessionId,
+          "auto",
+          sub.lastSeq,
+          sub.tailLimit,
+        );
       }
     };
 
