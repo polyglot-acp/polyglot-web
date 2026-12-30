@@ -37,6 +37,7 @@ export interface AerospaceSelectProps {
   className?: string;
 }
 
+// eslint-disable-next-line complexity -- legacy select control (36/30); split in follow-up refactor.
 export function AerospaceSelect({
   id,
   ariaLabel,

@@ -24,10 +24,13 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Lint (import DAG & complexity)
+        run: npm run lint
+
       - name: Typecheck
         run: npm run typecheck
 
-      - name: Run unit & component tests
+      - name: Run unit & component tests (shuffled order)
         run: npm test
 
       - name: Build production bundle

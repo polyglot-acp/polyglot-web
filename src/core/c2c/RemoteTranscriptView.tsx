@@ -66,6 +66,7 @@ export interface RemoteTranscriptViewProps {
   onUndoMainlineReset?: () => void;
 }
 
+// eslint-disable-next-line complexity -- legacy approval card (38/30); split in follow-up refactor.
 function ApprovalCard({
   approval,
   disabled,
@@ -292,6 +293,7 @@ function ApprovalCard({
   );
 }
 
+// eslint-disable-next-line complexity -- legacy transcript view (39/30); split in follow-up refactor.
 export function RemoteTranscriptView({
   session,
   node,

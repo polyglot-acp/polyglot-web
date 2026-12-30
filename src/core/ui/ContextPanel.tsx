@@ -70,6 +70,7 @@ export interface ContextPanelProps {
   onOpenLightbox?: (src: string, alt: string) => void;
 }
 
+// eslint-disable-next-line complexity -- legacy context panel (78/30); split in follow-up refactor.
 export function ContextPanel({
   open,
   width = 304,

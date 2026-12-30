@@ -178,6 +178,7 @@ function buildRailPath(
  *   explicit secondary Replace Adopted, provider filter, Reset confirmation,
  *   and full Flight-Manual Branch Inspector Drawer.
  */
+// eslint-disable-next-line complexity -- legacy turn graph view (38/30); split in follow-up refactor.
 export function TurnGraphD3({
   entries,
   sideBranches,
@@ -1158,6 +1159,7 @@ export function TurnGraphD3({
             aria-label={messages.turnGraphRailAria}
           />
           <div className="tg-rows" ref={rowsRef}>
+            {/* eslint-disable-next-line complexity -- legacy node row renderer (86/30); split in follow-up refactor. */}
             {layout.nodes.map((node) => {
               const hasAdoptedSibling =
                 node.kind === "side_branch" &&

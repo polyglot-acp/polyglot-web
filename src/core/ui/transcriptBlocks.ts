@@ -120,6 +120,7 @@ export interface GroupTranscriptBlocksOptions {
   showThoughts?: boolean;
 }
 
+// eslint-disable-next-line complexity -- legacy block grouper (35/30); split in follow-up refactor.
 export function groupTranscriptBlocks(
   entries: TranscriptEntry[],
   options?: GroupTranscriptBlocksOptions,

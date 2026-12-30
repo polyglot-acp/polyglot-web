@@ -1296,6 +1296,7 @@ export function useC2CRemote({
         restoreConfigAfterTurn?: Record<string, string>;
         forceInterrupt?: boolean;
       },
+    // eslint-disable-next-line complexity -- legacy P3 monolith callback (49/30); split in follow-up refactor.
     ): Promise<boolean> => {
       const target = opts?.targetRef ?? activeRemoteRef;
       if (!connection || !target) return false;
@@ -2948,6 +2949,7 @@ export function useC2CRemote({
         returnPolicy?: BranchReturnPolicy;
         configOverrides?: Record<string, string>;
       },
+    // eslint-disable-next-line complexity -- legacy P3 monolith callback (35/30); split in follow-up refactor.
     ): Promise<void> => {
       const ref = activeRemoteRefCurrent.current;
       if (!ref || !anchorEntryId) return;
@@ -3132,6 +3134,7 @@ export function useC2CRemote({
         mergeGroupId?: string | null;
         skipSummarization?: boolean;
       },
+    // eslint-disable-next-line complexity -- legacy P3 monolith callback (57/30); split in follow-up refactor.
     ): { next: RemoteSessionState; result: BranchLandResult } | null => {
       const branch = (session.sideBranches ?? []).find((b) => b.branchId === branchId);
       if (!branch) return null;
@@ -3387,6 +3390,7 @@ export function useC2CRemote({
         mergeGroupId?: string | null;
         skipSummarization?: boolean;
       },
+    // eslint-disable-next-line complexity -- legacy P3 monolith callback (44/30); split in follow-up refactor.
     ): Promise<BranchLandBatchResult | null> => {
       const ref = activeRemoteRefCurrent.current;
       const deduped = Array.from(new Set(branchIds.filter(Boolean)));

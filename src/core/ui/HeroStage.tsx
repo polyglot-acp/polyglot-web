@@ -144,6 +144,7 @@ export interface HeroStageProps {
   onStop: () => void;
 }
 
+// eslint-disable-next-line complexity -- legacy hero view (83/30); split in follow-up refactor.
 export function HeroStage({
   connection,
   health,

@@ -210,6 +210,7 @@ function loadConnection(): ConnectionConfig | null {
  * composes Core (C2C Desktop Workbench, HubSocket, Shell UI) with independent
  * vertical capabilities under src/ext/{chat,admin,settings}.
  */
+// eslint-disable-next-line complexity -- legacy root shell (109/30); split in follow-up refactor.
 export function App() {
   const initialPrefs = useMemo(loadPrefs, []);
   const [themeMode, setThemeMode] = useState<ThemeMode>(initialPrefs.themeMode);
@@ -846,6 +847,7 @@ export function App() {
     cloudChat.stopDirectTurn();
   }
 
+  // eslint-disable-next-line complexity -- legacy prompt submit handler (37/30); split in follow-up refactor.
   async function handleSubmitPrompt(payload?: ComposerSubmitPayload) {
     const rawText = (payload?.text ?? composerText).trim();
     const attachments = payload?.attachments ?? [];

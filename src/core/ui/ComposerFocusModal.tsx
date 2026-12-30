@@ -73,6 +73,7 @@ function defaultViewMode(): ComposerFocusViewMode {
   return "write";
 }
 
+// eslint-disable-next-line complexity -- legacy modal view (35/30); split in follow-up refactor.
 export function ComposerFocusModal({
   open,
   value,

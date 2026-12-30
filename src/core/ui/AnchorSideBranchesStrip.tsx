@@ -67,6 +67,7 @@ export interface AnchorSideBranchesStripProps {
   onOpenTurnGraph?: (sessionId?: string, branchId?: string) => void;
 }
 
+// eslint-disable-next-line complexity -- legacy branch card (60/30); split in follow-up refactor.
 function InlineBranchCard({
   branch,
   entries,

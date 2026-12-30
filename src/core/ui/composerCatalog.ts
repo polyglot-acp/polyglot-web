@@ -241,6 +241,7 @@ function fuzzyScore(entry: SlashCommandEntry, rawQuery: string): number {
   return 0;
 }
 
+// eslint-disable-next-line complexity -- legacy slash catalog builder (45/30); split in follow-up refactor.
 export function buildSlashCommandCatalog(input: {
   query: string;
   agentName: string;

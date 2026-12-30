@@ -22,6 +22,7 @@ export interface AdminViewProps {
   onRefreshMe: () => Promise<void>;
 }
 
+// eslint-disable-next-line complexity -- legacy admin view (35/30); split in follow-up refactor.
 export function AdminView({
   client,
   demoMode,
