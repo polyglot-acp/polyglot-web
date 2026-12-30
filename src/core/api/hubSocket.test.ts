@@ -51,9 +51,9 @@ class FakeWebSocket {
     this.onmessage?.({ data: JSON.stringify(full) } as MessageEvent);
   }
 
-  simulateDrop(): void {
+  simulateDrop(code = 1006, reason = ""): void {
     this.readyState = 3;
-    this.onclose?.({} as CloseEvent);
+    this.onclose?.({ code, reason } as CloseEvent);
   }
 
   parsedSent(): HubEnvelope[] {
@@ -995,6 +995,173 @@ describe("HubSocket", () => {
       payload: { ok: true },
     });
     await expect(rpcPromise).resolves.toEqual({ ok: true });
+    sock.close();
+  });
+
+  it("does not reset reconnect backoff on open or presence/inventory without business progress, and exhausts auto-resubscribe on persistent fault", async () => {
+    vi.useFakeTimers();
+
+    let ticketSeq = 0;
+    const issueWSTicket = vi.fn(async () => ({
+      ok: true,
+      ticket: `pgtkt_fault_${++ticketSeq}`,
+      expiresAt: new Date(Date.now() + 30_000).toISOString(),
+      ttlSeconds: 30,
+    }));
+    const errors: Array<{ code: string; message: string }> = [];
+
+    const sock = new HubSocket(
+      { baseUrl: "https://hub.example.com", issueWSTicket },
+      { onError: (code, message) => errors.push({ code, message }) },
+      { WebSocketImpl: FakeWebSocket as unknown as typeof WebSocket },
+    );
+
+    sock.connect();
+    await vi.advanceTimersByTimeAsync(0);
+    sock.subscribeSession("node-1", "sess-poison");
+    FakeWebSocket.instances[0].simulateOpen();
+    // Initial snapshot succeeds once, then persistent fault begins.
+    FakeWebSocket.instances[0].simulateMessage({
+      type: "session.snapshot",
+      nodeId: "node-1",
+      payload: { header: { id: "sess-poison", title: "Poison" }, seq: 1, entries: [] },
+    });
+    FakeWebSocket.instances[0].simulateDrop(1006, "proxy drop");
+
+    // Repeated open -> server presence/inventory -> proxy-masked 1006 drop with no business progress:
+    // backoff MUST escalate across the entire curve instead of resetting to 2s on every onopen.
+    const observedDelays: number[] = [];
+    for (const expectedDelay of DEFAULT_RECONNECT_BACKOFF_MS) {
+      const before = FakeWebSocket.instances.length;
+      await vi.advanceTimersByTimeAsync(expectedDelay - 10);
+      expect(FakeWebSocket.instances).toHaveLength(before);
+      await vi.advanceTimersByTimeAsync(10);
+      expect(FakeWebSocket.instances).toHaveLength(before + 1);
+      observedDelays.push(expectedDelay);
+
+      const ws = FakeWebSocket.instances[before];
+      ws.simulateOpen();
+      // Control-plane presence/inventory on connect must NOT count as a business refill.
+      ws.simulateMessage({ type: "node.presence", payload: { nodes: [] } });
+      ws.simulateMessage({
+        type: "node.inventory",
+        nodeId: "node-1",
+        payload: { nodeId: "node-1", sessions: [] },
+      });
+      ws.simulateDrop(1006, "abnormal closure");
+    }
+
+    expect(observedDelays).toEqual([...DEFAULT_RECONNECT_BACKOFF_MS]);
+
+    // Auto-resubscribe must spend its finite budget (1) and go quiet instead of re-sending on every turn.
+    const totalAutoResubs = FakeWebSocket.instances
+      .slice(1)
+      .flatMap((ws) => ws.parsedSent())
+      .filter((env) => env.type === "session.subscribe").length;
+    expect(totalAutoResubs).toBe(1);
+    expect(errors.some((e) => e.code === "resubscribe_exhausted")).toBe(true);
+
+    // Explicit user resubscribe restores the budget once the connection recovers.
+    await vi.advanceTimersByTimeAsync(30_000);
+    const recovered = FakeWebSocket.instances[FakeWebSocket.instances.length - 1];
+    recovered.simulateOpen();
+    expect(recovered.parsedSent().filter((e) => e.type === "session.subscribe")).toHaveLength(0);
+    sock.subscribeSession("node-1", "sess-poison");
+    expect(recovered.parsedSent().filter((e) => e.type === "session.subscribe")).toHaveLength(1);
+    sock.close();
+  });
+
+  it("never resets backoff on WebSocket 1009 close even after prior business traffic and stops auto-resubscribe immediately", async () => {
+    vi.useFakeTimers();
+
+    const issueWSTicket = vi.fn(async () => ({
+      ok: true,
+      ticket: "pgtkt_1009",
+      expiresAt: new Date(Date.now() + 30_000).toISOString(),
+      ttlSeconds: 30,
+    }));
+    const errors: Array<{ code: string; message: string }> = [];
+
+    const sock = new HubSocket(
+      { baseUrl: "https://hub.example.com", issueWSTicket },
+      { onError: (code, message) => errors.push({ code, message }) },
+      { WebSocketImpl: FakeWebSocket as unknown as typeof WebSocket },
+    );
+
+    sock.connect();
+    await vi.advanceTimersByTimeAsync(0);
+    sock.subscribeSession("node-1", "sess-big");
+    FakeWebSocket.instances[0].simulateOpen();
+    // Simulate a 33-second connection with business traffic that then closes with 1009.
+    await vi.advanceTimersByTimeAsync(33_000);
+    FakeWebSocket.instances[0].simulateMessage({
+      type: "session.snapshot",
+      nodeId: "node-1",
+      payload: { header: { id: "sess-big", title: "Big" }, seq: 1, entries: [] },
+    });
+    FakeWebSocket.instances[0].simulateDrop(1009, "message too big");
+
+    // 1st reconnect at 2s, 2nd at 4s, 3rd at 8s — even when each stays open 33s before 1009.
+    for (const expectedDelay of [2_000, 4_000, 8_000]) {
+      const before = FakeWebSocket.instances.length;
+      await vi.advanceTimersByTimeAsync(expectedDelay - 10);
+      expect(FakeWebSocket.instances).toHaveLength(before);
+      await vi.advanceTimersByTimeAsync(10);
+      expect(FakeWebSocket.instances).toHaveLength(before + 1);
+
+      const ws = FakeWebSocket.instances[before];
+      ws.simulateOpen();
+      // Must NOT automatically replay the triggering subscription after 1009.
+      expect(ws.parsedSent().filter((e) => e.type === "session.subscribe")).toHaveLength(0);
+      await vi.advanceTimersByTimeAsync(33_000);
+      ws.simulateDrop(1009, "message too big");
+    }
+
+    expect(errors.some((e) => e.code === "payload_too_large")).toBe(true);
+    sock.close();
+  });
+
+  it("blocks outbound frames exceeding UTF-8 byte budget before calling WebSocket.send", async () => {
+    const issueWSTicket = vi.fn(async () => ({
+      ok: true,
+      ticket: "pgtkt_size",
+      expiresAt: new Date(Date.now() + 30_000).toISOString(),
+      ttlSeconds: 30,
+    }));
+    const errors: Array<{ code: string; message: string }> = [];
+
+    const sock = new HubSocket(
+      { baseUrl: "https://hub.example.com", issueWSTicket },
+      { onError: (code, message) => errors.push({ code, message }) },
+      {
+        WebSocketImpl: FakeWebSocket as unknown as typeof WebSocket,
+        maxOutboundFrameBytes: 1024,
+      },
+    );
+
+    sock.connect();
+    await Promise.resolve();
+    const ws = FakeWebSocket.instances[0];
+    ws.simulateOpen();
+
+    // Multi-byte CJK string: 400 chars = 1,200 UTF-8 bytes (> 1,024 limit) even though string.length is 400.
+    const cjkPayload = "测".repeat(400);
+    expect(() =>
+      sock.sendPrompt({
+        nodeId: "node-1",
+        sessionId: "sess-1",
+        prompt: cjkPayload,
+      }),
+    ).toThrow(/payload_too_large|exceeds/i);
+    expect(ws.sent).toHaveLength(0);
+    expect(errors.some((e) => e.code === "payload_too_large")).toBe(true);
+
+    // sendRpc must reject with payload_too_large without sending.
+    await expect(
+      sock.sendRpc("session.custom", { nodeId: "node-1", blob: cjkPayload }, "node-1"),
+    ).rejects.toThrow(/payload_too_large|exceeds/i);
+    expect(ws.sent).toHaveLength(0);
+
     sock.close();
   });
 });
