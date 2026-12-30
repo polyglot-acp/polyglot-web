@@ -1164,4 +1164,137 @@ describe("HubSocket", () => {
 
     sock.close();
   });
+
+  it("refills per-session resubscribe budget on correlated subscribe ack (up_to_date) across 3 idle disconnects without resetting connection backoff", async () => {
+    vi.useFakeTimers();
+
+    const issueWSTicket = vi.fn(async () => ({
+      ok: true,
+      ticket: "pgtkt_idle",
+      expiresAt: new Date(Date.now() + 30_000).toISOString(),
+      ttlSeconds: 30,
+    }));
+    const errors: Array<{ code: string; message: string }> = [];
+
+    const sock = new HubSocket(
+      { baseUrl: "https://hub.example.com", issueWSTicket },
+      { onError: (code, message) => errors.push({ code, message }) },
+      { WebSocketImpl: FakeWebSocket as unknown as typeof WebSocket },
+    );
+
+    sock.connect();
+    await vi.advanceTimersByTimeAsync(0);
+    sock.subscribeSession("node-1", "sess-idle", 12);
+    const ws0 = FakeWebSocket.instances[0];
+    ws0.simulateOpen();
+    const sub0 = ws0.parsedSent().find((e) => e.type === "session.subscribe");
+    expect(sub0).toBeDefined();
+    // Idle session gets up_to_date ack only (no snapshot/delta).
+    ws0.simulateMessage({
+      type: "ack",
+      nodeId: "node-1",
+      correlationId: sub0!.id,
+      payload: { ok: true, detail: "up_to_date" },
+    });
+    await vi.advanceTimersByTimeAsync(65_000);
+    ws0.simulateDrop(1006, "idle drop 1");
+
+    // Disconnect & reconnect 3 consecutive times with only up_to_date acks:
+    // 1. Every reconnect must re-subscribe with ZERO resubscribe_exhausted errors.
+    // 2. Connection backoff must STILL escalate (2s -> 4s -> 8s) because subscribe ack
+    //    alone must NOT refill connection reconnect backoff even if open >= 60s.
+    for (const expectedDelay of [2_000, 4_000, 8_000]) {
+      const before = FakeWebSocket.instances.length;
+      await vi.advanceTimersByTimeAsync(expectedDelay - 10);
+      expect(FakeWebSocket.instances).toHaveLength(before);
+      await vi.advanceTimersByTimeAsync(10);
+      expect(FakeWebSocket.instances).toHaveLength(before + 1);
+
+      const ws = FakeWebSocket.instances[before];
+      ws.simulateOpen();
+      const resub = ws.parsedSent().find((e) => e.type === "session.subscribe");
+      expect(resub).toBeDefined();
+      ws.simulateMessage({
+        type: "ack",
+        nodeId: "node-1",
+        correlationId: resub!.id,
+        payload: { ok: true, detail: "up_to_date" },
+      });
+      await vi.advanceTimersByTimeAsync(65_000);
+      ws.simulateDrop(1006, "idle drop");
+    }
+
+    expect(errors.filter((e) => e.code === "resubscribe_exhausted")).toHaveLength(0);
+    sock.close();
+  });
+
+  it("keeps growing backoff when each turn auto-resubscribes, receives a reply, and disconnects before 60s stability window", async () => {
+    vi.useFakeTimers();
+
+    const issueWSTicket = vi.fn(async () => ({
+      ok: true,
+      ticket: "pgtkt_short",
+      expiresAt: new Date(Date.now() + 30_000).toISOString(),
+      ttlSeconds: 30,
+    }));
+
+    const sock = new HubSocket(
+      { baseUrl: "https://hub.example.com", issueWSTicket },
+      {},
+      { WebSocketImpl: FakeWebSocket as unknown as typeof WebSocket },
+    );
+
+    sock.connect();
+    await vi.advanceTimersByTimeAsync(0);
+    sock.subscribeSession("node-1", "sess-short");
+    const ws0 = FakeWebSocket.instances[0];
+    ws0.simulateOpen();
+    ws0.simulateMessage({
+      type: "session.snapshot",
+      nodeId: "node-1",
+      payload: { header: { id: "sess-short", title: "Short" }, seq: 1, entries: [] },
+    });
+    // Disconnect immediately (< 60s).
+    ws0.simulateDrop(1006, "short drop");
+
+    // Repeated short-lived turns (< 60s): auto-resubscribe -> snapshot reply -> immediate drop.
+    // Backoff MUST grow monotonically across 2s -> 4s -> 8s -> 16s -> 30s.
+    for (const expectedDelay of DEFAULT_RECONNECT_BACKOFF_MS) {
+      const before = FakeWebSocket.instances.length;
+      await vi.advanceTimersByTimeAsync(expectedDelay - 10);
+      expect(FakeWebSocket.instances).toHaveLength(before);
+      await vi.advanceTimersByTimeAsync(10);
+      expect(FakeWebSocket.instances).toHaveLength(before + 1);
+
+      const ws = FakeWebSocket.instances[before];
+      ws.simulateOpen();
+      ws.simulateMessage({
+        type: "session.snapshot",
+        nodeId: "node-1",
+        payload: { header: { id: "sess-short", title: "Short" }, seq: 2, entries: [] },
+      });
+      await vi.advanceTimersByTimeAsync(5_000);
+      ws.simulateDrop(1006, "short drop");
+    }
+
+    // Once a connection stays stably open >= 60s WITH business progress and closes cleanly,
+    // backoff refills back to 2s.
+    await vi.advanceTimersByTimeAsync(30_000);
+    const stableWs = FakeWebSocket.instances[FakeWebSocket.instances.length - 1];
+    stableWs.simulateOpen();
+    stableWs.simulateMessage({
+      type: "session.snapshot",
+      nodeId: "node-1",
+      payload: { header: { id: "sess-short", title: "Short" }, seq: 3, entries: [] },
+    });
+    await vi.advanceTimersByTimeAsync(60_000);
+    stableWs.simulateDrop(1006, "transient drop after stability");
+
+    const beforeRefill = FakeWebSocket.instances.length;
+    await vi.advanceTimersByTimeAsync(1_990);
+    expect(FakeWebSocket.instances).toHaveLength(beforeRefill);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(FakeWebSocket.instances).toHaveLength(beforeRefill + 1);
+    sock.close();
+  });
 });

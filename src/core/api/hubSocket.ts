@@ -114,9 +114,16 @@ export const DEFAULT_RECONNECT_BACKOFF_MS = [2_000, 4_000, 8_000, 16_000, 30_000
 export const DEFAULT_MAX_OUTBOUND_FRAME_BYTES = 12 * 1024 * 1024;
 /**
  * Default per-subscription automatic resubscribe budget after disconnect without
- * receiving confirmed session content (`session.snapshot` / `session.delta`).
+ * receiving confirmed session content (`session.snapshot` / `session.delta`) or
+ * a successful subscribe `ack` (including `up_to_date`).
  */
 export const DEFAULT_AUTO_RESUBSCRIBE_BUDGET = 1;
+/**
+ * Minimum time a WebSocket connection must stay stably open (in addition to
+ * confirmed business progress and non-1009 close) before refilling reconnect
+ * backoff, matching `polyglot_core`'s `defaultReconnectBackoffResetDelay`.
+ */
+export const DEFAULT_RECONNECT_BACKOFF_RESET_MS = 60_000;
 const WS_CLOSE_MESSAGE_TOO_BIG = 1009;
 const DEFAULT_RPC_TIMEOUT_MS = 15_000;
 
@@ -164,6 +171,8 @@ export interface HubSocketOptions {
   rpcTimeoutMs?: number;
   maxOutboundFrameBytes?: number;
   autoResubscribeBudget?: number;
+  reconnectBackoffResetMs?: number;
+  now?: () => number;
 }
 
 export interface CreateRemoteSessionInput {
@@ -325,6 +334,8 @@ export class HubSocket {
   private readonly rpcTimeoutMs: number;
   private readonly maxOutboundFrameBytes: number;
   private readonly autoResubscribeBudget: number;
+  private readonly reconnectBackoffResetMs: number;
+  private readonly now: () => number;
 
   private ws: WebSocket | null = null;
   private status: HubSocketStatus = "disconnected";
@@ -332,13 +343,16 @@ export class HubSocket {
   private connecting = false;
   // Long-lived browser WebSocket reconnects remain unbounded so tabs recover after
   // Hub restarts or sleep, but backoff is strictly monotonic and only refills on
-  // confirmed business progress (never on socket open, presence/inventory, or WS 1009).
+  // confirmed business progress after staying stably open >= 60s (never on socket
+  // open, presence/inventory, subscribe ack alone, or WS 1009).
   private backoffIndex = 0;
   private connectionHadBusinessProgress = false;
+  private connectionOpenedAt: number | null = null;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private msgCounter = 0;
 
   private readonly activeSubscriptions = new Map<string, ActiveSubscription>();
+  private readonly pendingSubscribeKeys = new Map<string, string>();
   private readonly pendingRpcs = new Map<string, PendingRpc>();
   private readonly envelopeListeners = new Set<
     (envelope: HubEnvelope<Record<string, unknown>>) => void
@@ -369,6 +383,12 @@ export class HubSocket {
       options.autoResubscribeBudget >= 0
         ? options.autoResubscribeBudget
         : DEFAULT_AUTO_RESUBSCRIBE_BUDGET;
+    this.reconnectBackoffResetMs =
+      typeof options.reconnectBackoffResetMs === "number" &&
+      options.reconnectBackoffResetMs >= 0
+        ? options.reconnectBackoffResetMs
+        : DEFAULT_RECONNECT_BACKOFF_RESET_MS;
+    this.now = options.now ?? (() => Date.now());
   }
 
   getStatus(): HubSocketStatus {
@@ -398,6 +418,8 @@ export class HubSocket {
     this.connecting = false;
     this.clearReconnectTimer();
     this.activeSubscriptions.clear();
+    this.pendingSubscribeKeys.clear();
+    this.connectionOpenedAt = null;
     this.rejectAllRpcs(new Error("WebSocket closed"));
 
     const socket = this.ws;
@@ -1270,7 +1292,8 @@ export class HubSocket {
     if (tailLimit && tailLimit > 0) {
       payload.tailLimit = tailLimit;
     }
-    this.sendEnvelope("session.subscribe", payload, nodeId);
+    const msgId = this.sendEnvelope("session.subscribe", payload, nodeId);
+    this.pendingSubscribeKeys.set(msgId, remoteSessionKey(nodeId, sessionId));
   }
 
   private async openConnection(): Promise<void> {
@@ -1330,6 +1353,8 @@ export class HubSocket {
 
     this.ws = socket;
     this.connectionHadBusinessProgress = false;
+    this.connectionOpenedAt = null;
+    this.pendingSubscribeKeys.clear();
 
     socket.onopen = () => {
       if (this.closed || this.ws !== socket) {
@@ -1341,6 +1366,7 @@ export class HubSocket {
         return;
       }
       this.connecting = false;
+      this.connectionOpenedAt = this.now();
       this.setStatus("connected");
 
       for (const sub of this.activeSubscriptions.values()) {
@@ -1381,7 +1407,11 @@ export class HubSocket {
       this.connecting = false;
       const closeCode = typeof event?.code === "number" ? event.code : 0;
       const hadProgress = this.connectionHadBusinessProgress;
+      const stableMs =
+        this.connectionOpenedAt !== null ? this.now() - this.connectionOpenedAt : 0;
       this.connectionHadBusinessProgress = false;
+      this.connectionOpenedAt = null;
+      this.pendingSubscribeKeys.clear();
       this.rejectAllRpcs(new Error("WebSocket connection closed"));
 
       if (this.closed) {
@@ -1405,8 +1435,9 @@ export class HubSocket {
           "payload_too_large",
           `Hub closed connection with 1009 (${reason}); automatic resubscribe paused until user retries.`,
         );
-      } else if (hadProgress) {
-        // Only refill reconnect backoff after confirmed business progress on a non-1009 connection.
+      } else if (hadProgress && stableMs >= this.reconnectBackoffResetMs) {
+        // Only refill reconnect backoff after confirmed business progress AND
+        // >= 60s stable uptime on a non-1009 connection (matching polyglot_core).
         this.backoffIndex = 0;
       }
 
@@ -1440,6 +1471,20 @@ export class HubSocket {
     }
 
     if (env.type === "ack" && env.correlationId) {
+      const subKey = this.pendingSubscribeKeys.get(env.correlationId);
+      if (subKey) {
+        this.pendingSubscribeKeys.delete(env.correlationId);
+        if (payload.ok !== false) {
+          const sub = this.activeSubscriptions.get(subKey);
+          if (sub) {
+            // Successful subscribe ack (including `up_to_date` on idle sessions)
+            // restores this session's auto-resubscribe budget, without resetting
+            // connection-level reconnect backoff.
+            sub.autoResubscribeRemaining = this.autoResubscribeBudget;
+            sub.resubscribeExhausted = false;
+          }
+        }
+      }
       const pending = this.pendingRpcs.get(env.correlationId);
       if (pending) {
         clearTimeout(pending.timer);
