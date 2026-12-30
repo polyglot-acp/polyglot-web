@@ -107,7 +107,49 @@ const PUSH_STREAM_EVENT_TYPES = new Set<string>([
 ]);
 
 export const DEFAULT_RECONNECT_BACKOFF_MS = [2_000, 4_000, 8_000, 16_000, 30_000] as const;
+/**
+ * Default outbound WebSocket frame budget (12 MiB UTF-8), strictly below the Hub's
+ * 16 MiB `defaultMaxMessageSize` (`polyglot-server/internal/hub/conn.go`).
+ */
+export const DEFAULT_MAX_OUTBOUND_FRAME_BYTES = 12 * 1024 * 1024;
+/**
+ * Default per-subscription automatic resubscribe budget after disconnect without
+ * receiving confirmed session content (`session.snapshot` / `session.delta`) or
+ * a successful subscribe `ack` (including `up_to_date`).
+ */
+export const DEFAULT_AUTO_RESUBSCRIBE_BUDGET = 1;
+/**
+ * Minimum time a WebSocket connection must stay stably open (in addition to
+ * confirmed business progress and non-1009 close) before refilling reconnect
+ * backoff, matching `polyglot_core`'s `defaultReconnectBackoffResetDelay`.
+ */
+export const DEFAULT_RECONNECT_BACKOFF_RESET_MS = 60_000;
+const WS_CLOSE_MESSAGE_TOO_BIG = 1009;
 const DEFAULT_RPC_TIMEOUT_MS = 15_000;
+
+const sharedTextEncoder =
+  typeof TextEncoder !== "undefined" ? new TextEncoder() : null;
+
+function utf8ByteLength(text: string): number {
+  if (sharedTextEncoder) {
+    return sharedTextEncoder.encode(text).byteLength;
+  }
+  let bytes = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    if (code < 0x80) {
+      bytes += 1;
+    } else if (code < 0x800) {
+      bytes += 2;
+    } else if (code >= 0xd800 && code <= 0xdbff && i + 1 < text.length) {
+      bytes += 4;
+      i += 1;
+    } else {
+      bytes += 3;
+    }
+  }
+  return bytes;
+}
 
 export interface HubSocketCallbacks {
   onStatusChange?: (status: HubSocketStatus) => void;
@@ -127,6 +169,10 @@ export interface HubSocketOptions {
   WebSocketImpl?: typeof WebSocket;
   backoffMs?: readonly number[];
   rpcTimeoutMs?: number;
+  maxOutboundFrameBytes?: number;
+  autoResubscribeBudget?: number;
+  reconnectBackoffResetMs?: number;
+  now?: () => number;
 }
 
 export interface CreateRemoteSessionInput {
@@ -241,6 +287,9 @@ interface ActiveSubscription {
   sessionId: string;
   lastSeq: number;
   tailLimit?: number;
+  pendingInitialSend: boolean;
+  autoResubscribeRemaining: number;
+  resubscribeExhausted: boolean;
 }
 
 interface PendingRpc {
@@ -283,16 +332,27 @@ export class HubSocket {
   private readonly WebSocketImpl: typeof WebSocket | undefined;
   private readonly backoffMs: readonly number[];
   private readonly rpcTimeoutMs: number;
+  private readonly maxOutboundFrameBytes: number;
+  private readonly autoResubscribeBudget: number;
+  private readonly reconnectBackoffResetMs: number;
+  private readonly now: () => number;
 
   private ws: WebSocket | null = null;
   private status: HubSocketStatus = "disconnected";
   private closed = false;
   private connecting = false;
+  // Long-lived browser WebSocket reconnects remain unbounded so tabs recover after
+  // Hub restarts or sleep, but backoff is strictly monotonic and only refills on
+  // confirmed business progress after staying stably open >= 60s (never on socket
+  // open, presence/inventory, subscribe ack alone, or WS 1009).
   private backoffIndex = 0;
+  private connectionHadBusinessProgress = false;
+  private connectionOpenedAt: number | null = null;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private msgCounter = 0;
 
   private readonly activeSubscriptions = new Map<string, ActiveSubscription>();
+  private readonly pendingSubscribeKeys = new Map<string, string>();
   private readonly pendingRpcs = new Map<string, PendingRpc>();
   private readonly envelopeListeners = new Set<
     (envelope: HubEnvelope<Record<string, unknown>>) => void
@@ -313,6 +373,22 @@ export class HubSocket {
         ? options.backoffMs
         : DEFAULT_RECONNECT_BACKOFF_MS;
     this.rpcTimeoutMs = options.rpcTimeoutMs ?? DEFAULT_RPC_TIMEOUT_MS;
+    this.maxOutboundFrameBytes =
+      typeof options.maxOutboundFrameBytes === "number" &&
+      options.maxOutboundFrameBytes > 0
+        ? options.maxOutboundFrameBytes
+        : DEFAULT_MAX_OUTBOUND_FRAME_BYTES;
+    this.autoResubscribeBudget =
+      typeof options.autoResubscribeBudget === "number" &&
+      options.autoResubscribeBudget >= 0
+        ? options.autoResubscribeBudget
+        : DEFAULT_AUTO_RESUBSCRIBE_BUDGET;
+    this.reconnectBackoffResetMs =
+      typeof options.reconnectBackoffResetMs === "number" &&
+      options.reconnectBackoffResetMs >= 0
+        ? options.reconnectBackoffResetMs
+        : DEFAULT_RECONNECT_BACKOFF_RESET_MS;
+    this.now = options.now ?? (() => Date.now());
   }
 
   getStatus(): HubSocketStatus {
@@ -342,6 +418,8 @@ export class HubSocket {
     this.connecting = false;
     this.clearReconnectTimer();
     this.activeSubscriptions.clear();
+    this.pendingSubscribeKeys.clear();
+    this.connectionOpenedAt = null;
     this.rejectAllRpcs(new Error("WebSocket closed"));
 
     const socket = this.ws;
@@ -379,7 +457,29 @@ export class HubSocket {
       ...(nodeId ? { nodeId } : {}),
       payload,
     };
-    socket.send(JSON.stringify(envelope));
+    const serialized = JSON.stringify(envelope);
+    const byteLength = utf8ByteLength(serialized);
+    if (byteLength > this.maxOutboundFrameBytes) {
+      const sessionId =
+        typeof payload.sessionId === "string" && payload.sessionId
+          ? payload.sessionId
+          : undefined;
+      const detail =
+        `Outbound ${type} frame (${byteLength} UTF-8 bytes` +
+        (sessionId ? `, sessionId=${sessionId}` : "") +
+        `) exceeds maximum allowed size (${this.maxOutboundFrameBytes} bytes)`;
+      this.callbacks.onError?.("payload_too_large", detail);
+      throw new HubRpcError("payload_too_large", detail, {
+        retryable: false,
+        details: {
+          type,
+          ...(sessionId ? { sessionId } : {}),
+          byteLength,
+          maxBytes: this.maxOutboundFrameBytes,
+        },
+      });
+    }
+    socket.send(serialized);
     return id;
   }
 
@@ -446,9 +546,19 @@ export class HubSocket {
     const key = remoteSessionKey(nodeId, sessionId);
     const existing = this.activeSubscriptions.get(key);
     const seq = fromSeq !== undefined ? fromSeq : existing?.lastSeq ?? 0;
-    this.activeSubscriptions.set(key, { nodeId, sessionId, lastSeq: seq, tailLimit });
+    const isConnected = Boolean(this.ws && this.ws.readyState === 1);
+    // Explicit user subscribe refills the per-session auto-resubscribe budget.
+    this.activeSubscriptions.set(key, {
+      nodeId,
+      sessionId,
+      lastSeq: seq,
+      tailLimit,
+      pendingInitialSend: !isConnected,
+      autoResubscribeRemaining: this.autoResubscribeBudget,
+      resubscribeExhausted: false,
+    });
 
-    if (this.ws && this.ws.readyState === 1) {
+    if (isConnected) {
       this.sendSubscribeFrame(nodeId, sessionId, seq, tailLimit);
     }
   }
@@ -1182,7 +1292,8 @@ export class HubSocket {
     if (tailLimit && tailLimit > 0) {
       payload.tailLimit = tailLimit;
     }
-    this.sendEnvelope("session.subscribe", payload, nodeId);
+    const msgId = this.sendEnvelope("session.subscribe", payload, nodeId);
+    this.pendingSubscribeKeys.set(msgId, remoteSessionKey(nodeId, sessionId));
   }
 
   private async openConnection(): Promise<void> {
@@ -1241,6 +1352,9 @@ export class HubSocket {
     }
 
     this.ws = socket;
+    this.connectionHadBusinessProgress = false;
+    this.connectionOpenedAt = null;
+    this.pendingSubscribeKeys.clear();
 
     socket.onopen = () => {
       if (this.closed || this.ws !== socket) {
@@ -1252,10 +1366,27 @@ export class HubSocket {
         return;
       }
       this.connecting = false;
-      this.backoffIndex = 0;
+      this.connectionOpenedAt = this.now();
       this.setStatus("connected");
 
       for (const sub of this.activeSubscriptions.values()) {
+        if (sub.pendingInitialSend) {
+          sub.pendingInitialSend = false;
+          this.sendSubscribeFrame(sub.nodeId, sub.sessionId, sub.lastSeq, sub.tailLimit);
+          continue;
+        }
+        if (sub.resubscribeExhausted) {
+          continue;
+        }
+        if (sub.autoResubscribeRemaining <= 0) {
+          sub.resubscribeExhausted = true;
+          this.callbacks.onError?.(
+            "resubscribe_exhausted",
+            `Automatic resubscribe paused for session ${sub.sessionId} after repeated disconnects without session progress; re-select the session to retry.`,
+          );
+          continue;
+        }
+        sub.autoResubscribeRemaining -= 1;
         this.sendSubscribeFrame(sub.nodeId, sub.sessionId, sub.lastSeq, sub.tailLimit);
       }
     };
@@ -1270,16 +1401,46 @@ export class HubSocket {
       // Browser fires close immediately after error; reconnect is handled in onclose.
     };
 
-    socket.onclose = () => {
+    socket.onclose = (event: CloseEvent) => {
       if (this.ws !== socket) return;
       this.ws = null;
       this.connecting = false;
+      const closeCode = typeof event?.code === "number" ? event.code : 0;
+      const hadProgress = this.connectionHadBusinessProgress;
+      const stableMs =
+        this.connectionOpenedAt !== null ? this.now() - this.connectionOpenedAt : 0;
+      this.connectionHadBusinessProgress = false;
+      this.connectionOpenedAt = null;
+      this.pendingSubscribeKeys.clear();
       this.rejectAllRpcs(new Error("WebSocket connection closed"));
 
       if (this.closed) {
         this.setStatus("closed");
         return;
       }
+
+      if (closeCode === WS_CLOSE_MESSAGE_TOO_BIG) {
+        // Never reset backoff on RFC 6455 1009 (Message Too Big) and never replay
+        // active subscriptions verbatim until the user explicitly resubscribes.
+        for (const sub of this.activeSubscriptions.values()) {
+          sub.pendingInitialSend = false;
+          sub.autoResubscribeRemaining = 0;
+          sub.resubscribeExhausted = true;
+        }
+        const reason =
+          typeof event?.reason === "string" && event.reason.trim()
+            ? event.reason.trim()
+            : "WebSocket frame exceeded server message size limit";
+        this.callbacks.onError?.(
+          "payload_too_large",
+          `Hub closed connection with 1009 (${reason}); automatic resubscribe paused until user retries.`,
+        );
+      } else if (hadProgress && stableMs >= this.reconnectBackoffResetMs) {
+        // Only refill reconnect backoff after confirmed business progress AND
+        // >= 60s stable uptime on a non-1009 connection (matching polyglot_core).
+        this.backoffIndex = 0;
+      }
+
       this.scheduleReconnect();
     };
   }
@@ -1310,6 +1471,20 @@ export class HubSocket {
     }
 
     if (env.type === "ack" && env.correlationId) {
+      const subKey = this.pendingSubscribeKeys.get(env.correlationId);
+      if (subKey) {
+        this.pendingSubscribeKeys.delete(env.correlationId);
+        if (payload.ok !== false) {
+          const sub = this.activeSubscriptions.get(subKey);
+          if (sub) {
+            // Successful subscribe ack (including `up_to_date` on idle sessions)
+            // restores this session's auto-resubscribe budget, without resetting
+            // connection-level reconnect backoff.
+            sub.autoResubscribeRemaining = this.autoResubscribeBudget;
+            sub.resubscribeExhausted = false;
+          }
+        }
+      }
       const pending = this.pendingRpcs.get(env.correlationId);
       if (pending) {
         clearTimeout(pending.timer);
@@ -1335,6 +1510,7 @@ export class HubSocket {
               : undefined;
           pending.reject(new HubRpcError(code, detail, { retryable, details }));
         } else {
+          this.connectionHadBusinessProgress = true;
           pending.resolve(payload);
         }
       }
@@ -1376,6 +1552,7 @@ export class HubSocket {
       if (pending) {
         clearTimeout(pending.timer);
         this.pendingRpcs.delete(env.correlationId);
+        this.connectionHadBusinessProgress = true;
         pending.resolve(payload);
         if (env.type !== "session.branch.disposed") {
           return;
@@ -1419,8 +1596,13 @@ export class HubSocket {
           };
           const key = remoteSessionKey(nodeId, sessionId);
           const sub = this.activeSubscriptions.get(key);
-          if (sub && typeof snap.seq === "number") {
-            sub.lastSeq = Math.max(sub.lastSeq, snap.seq);
+          if (sub) {
+            if (typeof snap.seq === "number") {
+              sub.lastSeq = Math.max(sub.lastSeq, snap.seq);
+            }
+            sub.autoResubscribeRemaining = this.autoResubscribeBudget;
+            sub.resubscribeExhausted = false;
+            this.connectionHadBusinessProgress = true;
           }
           this.callbacks.onSessionSnapshot?.(nodeId, normalizedSnap);
         }
@@ -1434,8 +1616,13 @@ export class HubSocket {
         if (nodeId && sessionId) {
           const key = remoteSessionKey(nodeId, sessionId);
           const sub = this.activeSubscriptions.get(key);
-          if (sub && typeof delta.seq === "number") {
-            sub.lastSeq = Math.max(sub.lastSeq, delta.seq);
+          if (sub) {
+            if (typeof delta.seq === "number") {
+              sub.lastSeq = Math.max(sub.lastSeq, delta.seq);
+            }
+            sub.autoResubscribeRemaining = this.autoResubscribeBudget;
+            sub.resubscribeExhausted = false;
+            this.connectionHadBusinessProgress = true;
           }
           this.callbacks.onSessionDelta?.(nodeId, { ...delta, nodeId });
         }
