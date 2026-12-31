@@ -79,7 +79,10 @@ describe("Behavior 7: HTTP /files/raw channel & RemoteBlobImageCache lifecycle",
     expect(assetRes.contentType).toBe("image/png");
     expect(assetRes.etag).toBe('"etag_asset_1"');
     expect(assetRes.byteSize).toBe(4);
-    expect(assetRes.blob).toBeInstanceOf(Blob);
+    expect(assetRes.blob).toBeDefined();
+    expect(Object.prototype.toString.call(assetRes.blob)).toBe("[object Blob]");
+    expect(assetRes.blob?.size).toBe(4);
+    expect(assetRes.blob?.type).toBe("image/png");
 
     // Path query mode + 304 Not Modified handling
     fetchMock.mockResolvedValueOnce(
