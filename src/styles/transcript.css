@@ -1422,3 +1422,83 @@ button.child-completion-trigger:hover {
 }
 
 
+
+
+/* --- ADR 0019 Host Maintenance Turn Pill --- */
+
+.host-turn-pill {
+  margin: 4px 0;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--border-subtle) 80%, transparent);
+  background: color-mix(in srgb, var(--bg-subtle) 68%, transparent);
+  overflow: hidden;
+}
+
+.host-turn-pill-trigger {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 11px;
+  background: transparent;
+  border: 0;
+  color: var(--text-secondary);
+  cursor: pointer;
+  text-align: left;
+  font-size: 12px;
+}
+
+.host-turn-pill-trigger:hover {
+  background: color-mix(in srgb, var(--bg-hover) 55%, transparent);
+}
+
+.host-turn-pill-icon {
+  flex-shrink: 0;
+  color: var(--text-muted);
+}
+
+.host-turn-pill.is-running .host-turn-pill-icon {
+  color: var(--accent-primary);
+}
+
+.host-turn-pill-label {
+  flex: 1;
+  min-width: 0;
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.host-turn-pill-meta {
+  flex-shrink: 0;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--text-muted);
+}
+
+.host-turn-pill-body {
+  padding: 8px 11px 10px;
+  border-top: 1px solid color-mix(in srgb, var(--border-subtle) 65%, transparent);
+  background: color-mix(in srgb, var(--bg-elevated) 75%, transparent);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.host-turn-pill-step {
+  font-size: 12px;
+  color: var(--text-secondary);
+  line-height: 1.45;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.host-turn-pill-step-kind {
+  display: inline-block;
+  margin-right: 6px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--text-muted);
+  text-transform: uppercase;
+}

@@ -777,6 +777,24 @@ export interface ApprovalDetailViewSnapshot {
   readonly isTimedOut: boolean;
 }
 
+export type TurnOrigin = "user" | "host";
+
+export type TurnPresentation = "bubble" | "pill" | "hidden";
+
+export interface HostTurnPillMeta {
+  label: string;
+  icon?: string | null;
+  undoToken?: string | null;
+}
+
+export interface HostTurnMeta {
+  origin?: TurnOrigin;
+  presentation?: TurnPresentation | null;
+  touchActivityTimestamp?: boolean | null;
+  hostTurnId?: string | null;
+  pillMeta?: HostTurnPillMeta | null;
+}
+
 export interface UserPromptEntry {
   type: "user_prompt";
   id: string;
@@ -794,6 +812,7 @@ export interface UserPromptEntry {
   branchId?: string | null;
   detached?: boolean;
   detachedAtEpoch?: number | null;
+  turnMeta?: HostTurnMeta | null;
 }
 
 export interface AssistantMessageEntry {
@@ -822,6 +841,7 @@ export interface AssistantMessageEntry {
    * entries carried from the originating side branch at land time (ADR 0007).
    */
   landedTrace?: Array<ThoughtEntry | ToolCallEntry>;
+  turnMeta?: HostTurnMeta | null;
 }
 
 export interface ThoughtEntry {
@@ -841,6 +861,7 @@ export interface ThoughtEntry {
   subagentId?: string | null;
   detached?: boolean;
   detachedAtEpoch?: number | null;
+  turnMeta?: HostTurnMeta | null;
 }
 
 export interface ToolCallEntry {
@@ -863,6 +884,7 @@ export interface ToolCallEntry {
   subagentId?: string | null;
   detached?: boolean;
   detachedAtEpoch?: number | null;
+  turnMeta?: HostTurnMeta | null;
 }
 
 export interface LocalShellEntry {

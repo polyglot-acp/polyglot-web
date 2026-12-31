@@ -1616,7 +1616,7 @@ export function BranchThreadBlocksView({
           );
         }
 
-        if (block.kind === "merge_group") {
+        if (block.kind === "merge_group" || block.kind === "host_turn_pill") {
           return null;
         }
 
