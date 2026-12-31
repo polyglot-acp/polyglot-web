@@ -1,10 +1,11 @@
-import type {
-  AssistantMessageEntry,
-  BranchLandedBy,
-  BranchReturnPolicy,
-  BranchTurnStatus,
-  SideBranchRecord,
-  TranscriptEntry,
+import {
+  getEntrySubagentId,
+  type AssistantMessageEntry,
+  type BranchLandedBy,
+  type BranchReturnPolicy,
+  type BranchTurnStatus,
+  type SideBranchRecord,
+  type TranscriptEntry,
 } from "../api/types";
 import type { Messages } from "../i18n/messages";
 import {
@@ -192,6 +193,7 @@ export function computeTurnGraphLayout(
   const mainlineEntries = entries.filter(
     (e) =>
       !e.branchId &&
+      !getEntrySubagentId(e) &&
       (showDetached || !e.detached) &&
       (e.type === "user_prompt" || e.type === "assistant_message"),
   );

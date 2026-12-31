@@ -189,6 +189,9 @@ export interface Messages {
 
   // ADR 0007 — Branching, Multi-Agent Broadcast, Turn Graph & Dispatch Settings
   contextTabGraph: string;
+  contextTabSubagents: string;
+  subagentsReadOnlyNotice: string;
+  subagentsEmptyNotice: string;
   turnGraphTitle: string;
   turnGraphEpoch: (epoch: number) => string;
   turnGraphShowDetached: string;
@@ -561,6 +564,9 @@ export const MESSAGES: Record<Locale, Messages> = {
     focusModeStats: (chars, lines) => `${chars} 字符 · ${lines} 行`,
 
     contextTabGraph: "分支图",
+    contextTabSubagents: "子代理",
+    subagentsReadOnlyNotice: "只读轨迹 · 由父代理统一调度",
+    subagentsEmptyNotice: "当前会话暂无子代理活动。",
     turnGraphTitle: "对话分支图",
     turnGraphEpoch: (epoch) => `主线 #${epoch}`,
     turnGraphShowDetached: "已归档",
@@ -926,6 +932,9 @@ export const MESSAGES: Record<Locale, Messages> = {
     focusModeStats: (chars, lines) => `${chars} chars · ${lines} ${lines === 1 ? "line" : "lines"}`,
 
     contextTabGraph: "Graph",
+    contextTabSubagents: "Subagents",
+    subagentsReadOnlyNotice: "Read-only trace · managed by parent agent",
+    subagentsEmptyNotice: "No subagents in this session.",
     turnGraphTitle: "Turn Graph",
     turnGraphEpoch: (epoch) => `Epoch #${epoch}`,
     turnGraphShowDetached: "Detached",

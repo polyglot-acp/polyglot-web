@@ -258,6 +258,38 @@ function validateChangedFiles(
   });
 }
 
+const VALID_SUBAGENT_STATUSES = new Set([
+  "running",
+  "idle",
+  "completed",
+  "failed",
+  "cancelled",
+]);
+
+function validateSubagentRecords(raw: unknown, label: string): void {
+  if (!Array.isArray(raw)) {
+    throw new CatalogProtocolError(`Expected subagents array for ${label}`);
+  }
+  raw.forEach((item, idx) => {
+    if (!isRecord(item)) {
+      throw new CatalogProtocolError(`Invalid SubagentRecord at ${label}[${idx}]`);
+    }
+    assertNonEmptyString(item.id, `${label}[${idx}].id`);
+    if (
+      item.status !== undefined &&
+      item.status !== null &&
+      (typeof item.status !== "string" || !VALID_SUBAGENT_STATUSES.has(item.status))
+    ) {
+      throw new CatalogProtocolError(
+        `Invalid SubagentStatus "${String(item.status)}" at ${label}[${idx}].status`,
+      );
+    }
+    if (item.entryCount !== undefined) {
+      assertInteger(item.entryCount, `${label}[${idx}].entryCount`, 0);
+    }
+  });
+}
+
 function validateAttachmentsNoBase64(raw: unknown, label: string): void {
   if (raw === undefined || raw === null) return;
   if (!Array.isArray(raw)) {
@@ -450,6 +482,9 @@ export function validateCatalogSnapshot(raw: unknown): RemoteSessionSnapshot {
       }
     });
   }
+  if (raw.subagents !== undefined) {
+    validateSubagentRecords(raw.subagents, "session.snapshot.subagents");
+  }
   return raw as unknown as RemoteSessionSnapshot;
 }
 
@@ -569,6 +604,9 @@ function validateCatalogDeltaOp(raw: unknown, label: string): DeltaOp {
           }
         });
       }
+      break;
+    case "subagents_replace":
+      validateSubagentRecords(raw.subagents, `${label}.subagents`);
       break;
     default:
       break;

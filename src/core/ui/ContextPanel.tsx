@@ -1,23 +1,25 @@
 import { useEffect, useState } from "react";
 import { ArrowUpRight, Cpu, GitBranch, Globe, Layers, Monitor, Zap } from "lucide-react";
 
-import type {
-  BranchPeekResult,
-  CloudSessionRecord,
-  ExecutionTrack,
-  HubNodeInfo,
-  RemoteSessionState,
-  SessionTelemetry,
+import {
+  getEntrySubagentId,
+  type BranchPeekResult,
+  type CloudSessionRecord,
+  type ExecutionTrack,
+  type HubNodeInfo,
+  type RemoteSessionState,
+  type SessionTelemetry,
+  type SubagentRecord,
 } from "../api/types";
 import type { Messages } from "../i18n/messages";
-import type { RemoteImageResolver } from "./MarkdownView";
+import { MarkdownView, type RemoteImageResolver } from "./MarkdownView";
 import {
   TurnGraphD3,
   type BranchMetadataUpdate,
   type MainlineResetTriggerOptions,
 } from "./TurnGraphD3";
 
-export type ContextPanelTab = "session" | "graph" | "nodes" | "telemetry";
+export type ContextPanelTab = "session" | "graph" | "subagents" | "nodes" | "telemetry";
 
 export interface ContextPanelProps {
   open: boolean;
@@ -115,6 +117,8 @@ export function ContextPanel({
   onOpenLightbox,
 }: ContextPanelProps) {
   const [tab, setTab] = useState<ContextPanelTab>("session");
+  const [selectedSubagentId, setSelectedSubagentId] = useState<string | null>(null);
+  const subagents: SubagentRecord[] = remoteSession?.subagents ?? [];
 
   useEffect(() => {
     if (tabOverride) {
@@ -122,8 +126,23 @@ export function ContextPanel({
     }
   }, [tabOverride]);
 
+  const activeSessionId = remoteSession?.sessionId ?? null;
+  useEffect(() => {
+    if (subagents.length === 0) {
+      setSelectedSubagentId(null);
+      return;
+    }
+    setSelectedSubagentId((prev) => {
+      if (prev && subagents.some((s) => s.id === prev)) {
+        return prev;
+      }
+      const running = [...subagents].reverse().find((s) => s.status === "running");
+      return (running ?? subagents[subagents.length - 1]).id;
+    });
+  }, [activeSessionId, subagents]);
+
   const effectiveTab: ContextPanelTab =
-    tab === "graph" && !remoteSession ? "session" : tab;
+    (tab === "graph" || tab === "subagents") && !remoteSession ? "session" : tab;
 
   useEffect(() => {
     onActiveTabChange?.(effectiveTab);
@@ -164,6 +183,20 @@ export function ContextPanel({
             >
               <GitBranch size={11} />
               <span>{messages.contextTabGraph}</span>
+            </button>
+          )}
+          {remoteSession && (subagents.length > 0 || effectiveTab === "subagents") && (
+            <button
+              type="button"
+              className={`tab-btn ${effectiveTab === "subagents" ? "active" : ""}`}
+              onClick={() => setTab("subagents")}
+              data-testid="context-tab-subagents"
+            >
+              <Layers size={11} />
+              <span>
+                {messages.contextTabSubagents}
+                {subagents.length > 0 ? ` (${subagents.length})` : ""}
+              </span>
             </button>
           )}
           <button
@@ -220,6 +253,89 @@ export function ContextPanel({
               onOpenLightbox={onOpenLightbox}
             />
           )}
+          {effectiveTab === "subagents" && remoteSession && (() => {
+            const activeSubagent =
+              subagents.find((s) => s.id === selectedSubagentId) ??
+              subagents[subagents.length - 1] ??
+              null;
+            const subagentEntries = activeSubagent
+              ? remoteSession.entries.filter(
+                  (entry) => !entry.detached && getEntrySubagentId(entry) === activeSubagent.id,
+                )
+              : [];
+            return (
+              <div className="tonal-card" data-testid="context-subagents-pane">
+                {subagents.length === 0 ? (
+                  <p className="muted-note">{messages.subagentsEmptyNotice}</p>
+                ) : (
+                  <>
+                    <div
+                      style={{
+                        display: "flex",
+                        flexWrap: "wrap",
+                        gap: "6px",
+                        marginBottom: "10px",
+                      }}
+                    >
+                      {subagents.map((sub) => {
+                        const label =
+                          sub.title?.trim() ||
+                          sub.description?.trim() ||
+                          sub.id.slice(0, 8);
+                        const isSelected = activeSubagent?.id === sub.id;
+                        return (
+                          <button
+                            key={sub.id}
+                            type="button"
+                            className={`pill ${isSelected ? "accent" : ""}`}
+                            onClick={() => setSelectedSubagentId(sub.id)}
+                          >
+                            {label} · {sub.status} ({Math.max(sub.entryCount, 0)})
+                          </button>
+                        );
+                      })}
+                    </div>
+                    {activeSubagent && (
+                      <>
+                        <div className="muted-note" style={{ marginBottom: "8px" }}>
+                          {messages.subagentsReadOnlyNotice}
+                        </div>
+                        <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
+                          {subagentEntries.map((entry) => (
+                            <div
+                              key={entry.id}
+                              className="kv-row"
+                              style={{ alignItems: "flex-start", gap: "8px" }}
+                            >
+                              <span className="kv-key mono">{entry.type}</span>
+                              <div className="kv-val" style={{ flex: 1, minWidth: 0 }}>
+                                {entry.type === "tool_call" ? (
+                                  <span>{`${entry.title} (${entry.status})`}</span>
+                                ) : entry.type === "assistant_message" ? (
+                                  <MarkdownView
+                                    content={entry.text}
+                                    onOpenFile={onOpenFile}
+                                    imageResolver={imageResolver}
+                                    onOpenLightbox={onOpenLightbox}
+                                  />
+                                ) : entry.type === "thought" ? (
+                                  <span>
+                                    {entry.completedAt ? "Thought (completed)" : "Thinking…"}
+                                  </span>
+                                ) : (
+                                  <span>{entry.id}</span>
+                                )}
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      </>
+                    )}
+                  </>
+                )}
+              </div>
+            );
+          })()}
           {effectiveTab === "session" &&
             (remoteSession ? (
               <>

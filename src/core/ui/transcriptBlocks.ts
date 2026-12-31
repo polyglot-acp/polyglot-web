@@ -1,15 +1,16 @@
-import type {
-  AssistantMessageEntry,
-  ChildCompletionEntry,
-  CompactionEntry,
-  HostTurnMeta,
-  LocalShellEntry,
-  ProviderHandoffEntry,
-  ThoughtEntry,
-  ToolCallEntry,
-  TranscriptEntry,
-  TurnPresentation,
-  UserPromptEntry,
+import {
+  getEntrySubagentId,
+  type AssistantMessageEntry,
+  type ChildCompletionEntry,
+  type CompactionEntry,
+  type HostTurnMeta,
+  type LocalShellEntry,
+  type ProviderHandoffEntry,
+  type ThoughtEntry,
+  type ToolCallEntry,
+  type TranscriptEntry,
+  type TurnPresentation,
+  type UserPromptEntry,
 } from "../api/types";
 
 /**
@@ -146,6 +147,8 @@ function makeUniqueKey(base: string, seen: Set<string>): string {
 export interface GroupTranscriptBlocksOptions {
   /** When set, selects entries belonging strictly to this side branch instead of mainline. */
   branchId?: string | null;
+  /** When set, selects entries belonging strictly to this provider subagent instead of mainline. */
+  subagentId?: string | null;
   includeDetached?: boolean;
   /** When false, omits `thought` entries from grouped trace blocks (pure display-layer filter). */
   showThoughts?: boolean;
@@ -161,6 +164,7 @@ export function groupTranscriptBlocks(
   const seenBlockKeys = new Set<string>();
   const seenTraceItemKeys = new Set<string>();
   const targetBranchId = options?.branchId ?? null;
+  const targetSubagentId = options?.subagentId ?? null;
   const includeDetached = options?.includeDetached ?? false;
   const showThoughts = options?.showThoughts ?? true;
   const includeHiddenHostTurns = options?.includeHiddenHostTurns ?? false;
@@ -192,9 +196,15 @@ export function groupTranscriptBlocks(
     if (!showThoughts && entry.type === "thought" && presentation !== "pill") {
       continue;
     }
+    const entrySubagentId = getEntrySubagentId(entry);
+    if (targetSubagentId) {
+      if (entrySubagentId !== targetSubagentId) continue;
+    } else if (entrySubagentId) {
+      continue;
+    }
     if (targetBranchId) {
       if (entry.branchId !== targetBranchId) continue;
-    } else if (entry.branchId) {
+    } else if (!targetSubagentId && entry.branchId) {
       continue;
     }
     filteredEntries.push(entry);
