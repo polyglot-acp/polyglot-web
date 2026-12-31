@@ -26,16 +26,13 @@ import {
   Zap,
 } from "lucide-react";
 
-import {
-  MAX_BROADCAST_TARGETS,
-  type BroadcastTargetSlot,
-  type ComposerShellMode,
-  type ComposerWorkflowModeId,
-  type ModePreference,
-  type PromptDispatchMode,
-  type RemoteConfigOption,
-  type ShellCompletionItem,
-  type UiBranchReturnPolicy,
+import type {
+  ComposerShellMode,
+  ComposerWorkflowModeId,
+  ModePreference,
+  PromptDispatchMode,
+  RemoteConfigOption,
+  ShellCompletionItem,
 } from "../api/types";
 import {
   BYPASS_PERMISSIONS_MODE_ID,
@@ -43,12 +40,7 @@ import {
 } from "../c2c/remoteSessionState";
 import { PROVIDER_CATALOG } from "../theme/presets";
 import { AerospaceSelect, type AerospaceSelectOption } from "./AerospaceSelect";
-import { isAgentAvailable } from "./branchHelpers";
-import {
-  BroadcastSlotPicker,
-  sanitizeBroadcastSlots,
-  slotToBranchTargetSpec,
-} from "./BroadcastSlotPicker";
+import { BroadcastSlotPicker } from "./BroadcastSlotPicker";
 import {
   buildSlashCommandCatalog,
   extractActiveMentionToken,
@@ -76,6 +68,7 @@ import {
 import { LunarPhaseGlyph, lunarPhaseForChoice } from "./LunarPhaseGlyph";
 import { ProviderGlyph } from "./ProviderGlyph";
 import { useComposerAttachments } from "./useComposerAttachments";
+import { useComposerBroadcast } from "./useComposerBroadcast";
 import { useComposerShell } from "./useComposerShell";
 
 export {
@@ -253,143 +246,11 @@ export function Composer({
   // Focused Prompt Editor modal state (mirrors Desktop ComposerFocusDialog)
   const [focusModalOpen, setFocusModalOpen] = useState(false);
 
-  // ADR 0007 v2 Multi-Model Broadcast & Unified Fork Strip state
-  const availableBroadcastAgents = useMemo(() => {
-    const raw = remoteContext?.agents ?? [];
-    return raw.filter(isAgentAvailable);
-  }, [remoteContext?.agents]);
-  const forkContext = remoteContext?.forkContext ?? null;
-  const canBroadcast = Boolean(
-    remoteContext &&
-      remoteContext.broadcastSupported !== false &&
-      availableBroadcastAgents.length > 0 &&
-      shellMode === null,
-  );
-  const defaultReturnPolicy: UiBranchReturnPolicy =
-    remoteContext?.defaultBranchReturnPolicy === "manual" ||
-    remoteContext?.defaultBranchReturnPolicy === "agent_decided"
-      ? "manual"
-      : "direct";
-
-  const [broadcastEnabled, setBroadcastEnabled] = useState(false);
-  const [broadcastSlots, setBroadcastSlots] = useState<BroadcastTargetSlot[]>([]);
-  const [broadcastReturnPolicy, setBroadcastReturnPolicy] =
-    useState<UiBranchReturnPolicy>(defaultReturnPolicy);
-  const broadcastPolicyTouchedRef = useRef(false);
-  const lastBroadcastToggleSeqRef = useRef(remoteContext?.broadcastToggleSeq ?? 0);
-  const lastForkAnchorIdRef = useRef<string | null>(null);
-
-  const isMultiTargetPanelOpen = Boolean(
-    shellMode === null && canBroadcast && (broadcastEnabled || forkContext !== null),
-  );
-
-  useEffect(() => {
-    if (!broadcastPolicyTouchedRef.current && !forkContext) {
-      setBroadcastReturnPolicy(defaultReturnPolicy);
-    }
-  }, [defaultReturnPolicy, forkContext]);
-
-  useEffect(() => {
-    if (!canBroadcast && broadcastEnabled) {
-      setBroadcastEnabled(false);
-    }
-  }, [broadcastEnabled, canBroadcast]);
-
-  const restoreBroadcastSlots = useCallback(() => {
-    const next = sanitizeBroadcastSlots(
-      remoteContext?.savedBroadcastTargets,
-      availableBroadcastAgents,
-      remoteContext?.agentId,
-    );
-    setBroadcastSlots(next);
-  }, [
-    availableBroadcastAgents,
-    remoteContext?.agentId,
-    remoteContext?.savedBroadcastTargets,
-  ]);
-
-  // Restore persisted slots whenever Fork Context opens on a turn
-  useEffect(() => {
-    const anchorId = forkContext?.anchorEntryId ?? null;
-    if (anchorId && anchorId !== lastForkAnchorIdRef.current) {
-      lastForkAnchorIdRef.current = anchorId;
-      restoreBroadcastSlots();
-      broadcastPolicyTouchedRef.current = false;
-      // Forking from a historical turn defaults naturally to interactive side branches
-      setBroadcastReturnPolicy("manual");
-      window.setTimeout(() => activeRef.current?.focus(), 0);
-    } else if (!anchorId) {
-      lastForkAnchorIdRef.current = null;
-    }
-  }, [activeRef, forkContext?.anchorEntryId, restoreBroadcastSlots]);
-
-  // Keep open slots valid if node inventory updates available agents
-  useEffect(() => {
-    if (!isMultiTargetPanelOpen) return;
-    setBroadcastSlots((prev) => {
-      if (prev.length === 0) {
-        return sanitizeBroadcastSlots(
-          remoteContext?.savedBroadcastTargets,
-          availableBroadcastAgents,
-          remoteContext?.agentId,
-        );
-      }
-      const validIds = new Set(availableBroadcastAgents.map((a) => a.id));
-      const filtered = prev.filter((s) => validIds.has(s.agentId));
-      return filtered.length === prev.length
-        ? prev
-        : sanitizeBroadcastSlots(
-            filtered,
-            availableBroadcastAgents,
-            remoteContext?.agentId,
-          );
-    });
-  }, [
-    availableBroadcastAgents,
-    isMultiTargetPanelOpen,
-    remoteContext?.agentId,
-    remoteContext?.savedBroadcastTargets,
-  ]);
-
-  const handleChangeBroadcastSlots = useCallback(
-    (next: BroadcastTargetSlot[]) => {
-      const capped = next.slice(0, MAX_BROADCAST_TARGETS);
-      setBroadcastSlots(capped);
-      remoteContext?.onChangeSavedBroadcastTargets?.(capped);
-    },
-    [remoteContext],
-  );
-
-  const toggleBroadcastMode = useCallback(() => {
-    if (!canBroadcast) return;
-    if (forkContext) {
-      remoteContext?.onDismissForkContext?.();
-      return;
-    }
-    setBroadcastEnabled((prev) => {
-      const next = !prev;
-      if (next) {
-        restoreBroadcastSlots();
-        broadcastPolicyTouchedRef.current = false;
-        setBroadcastReturnPolicy(defaultReturnPolicy);
-      }
-      return next;
-    });
-  }, [
-    canBroadcast,
-    defaultReturnPolicy,
-    forkContext,
+  const broadcast = useComposerBroadcast({
+    shellMode,
+    activeRef,
     remoteContext,
-    restoreBroadcastSlots,
-  ]);
-
-  useEffect(() => {
-    const seq = remoteContext?.broadcastToggleSeq ?? 0;
-    if (seq > lastBroadcastToggleSeqRef.current) {
-      lastBroadcastToggleSeqRef.current = seq;
-      toggleBroadcastMode();
-    }
-  }, [remoteContext?.broadcastToggleSeq, toggleBroadcastMode]);
+  });
 
   const shell = useComposerShell({
     value,
@@ -533,10 +394,12 @@ export function Composer({
       ? messages.shellPrivatePlaceholder
       : shellMode === "agentAware"
         ? messages.shellSharedPlaceholder
-        : forkContext && canBroadcast && broadcastSlots.length > 0
-          ? messages.composerForkPlaceholder(broadcastSlots.length)
-          : broadcastEnabled && canBroadcast && broadcastSlots.length > 0
-            ? messages.composerBroadcastPlaceholder(broadcastSlots.length)
+        : broadcast.forkContext && broadcast.canBroadcast && broadcast.broadcastSlots.length > 0
+          ? messages.composerForkPlaceholder(broadcast.broadcastSlots.length)
+          : broadcast.broadcastEnabled &&
+              broadcast.canBroadcast &&
+              broadcast.broadcastSlots.length > 0
+            ? messages.composerBroadcastPlaceholder(broadcast.broadcastSlots.length)
             : workflowMode
               ? workflowMode.hintText
               : canDispatchWhileBusy
@@ -769,23 +632,7 @@ export function Composer({
         dispatchMode === "steer" &&
         remoteContext?.steerPhase === "awaiting_tool_boundary";
       const normalizedAttachments = attachmentsState.normalizeAttachmentsForSubmit();
-      const effectiveBroadcastSlots = isMultiTargetPanelOpen
-        ? broadcastSlots
-            .filter((slot) => availableBroadcastAgents.some((a) => a.id === slot.agentId))
-            .slice(0, MAX_BROADCAST_TARGETS)
-        : [];
-      const activeBroadcast: ComposerBroadcastSpec | undefined =
-        effectiveBroadcastSlots.length > 0
-          ? {
-              targets: effectiveBroadcastSlots.map((slot) =>
-                slotToBranchTargetSpec(slot, availableBroadcastAgents),
-              ),
-              ...(forkContext ? { anchorEntryId: forkContext.anchorEntryId } : {}),
-              autoLand: broadcastReturnPolicy === "direct",
-              returnPolicy: broadcastReturnPolicy,
-              ...(broadcastReturnPolicy === "direct" ? { maxRounds: 1 } : {}),
-            }
-          : undefined;
+      const activeBroadcast = broadcast.buildBroadcastSpec();
 
       const payload: ComposerSubmitPayload = {
         text: value,
@@ -802,23 +649,15 @@ export function Composer({
       attachmentsState.relinquishSubmittedBlobUrls(normalizedAttachments);
       attachmentsState.clearAttachmentsAfterSubmit();
       setWorkflowMode(null);
-      if (forkContext) {
-        remoteContext?.onDismissForkContext?.();
-      } else if (activeBroadcast) {
-        setBroadcastEnabled(false);
-      }
+      broadcast.clearAfterSubmit(Boolean(activeBroadcast));
       onSubmit(payload);
     },
     [
       attachmentsState,
-      availableBroadcastAgents,
-      broadcastReturnPolicy,
-      broadcastSlots,
+      broadcast,
       busy,
       canDispatchWhileBusy,
-      forkContext,
       isDisabledSend,
-      isMultiTargetPanelOpen,
       onSubmit,
       remoteContext,
       shell,
@@ -908,7 +747,7 @@ export function Composer({
     }
 
     // 5a. Escape on empty draft dismisses Fork Context Strip
-    if (forkContext !== null && value.length === 0 && e.key === "Escape") {
+    if (broadcast.forkContext !== null && value.length === 0 && e.key === "Escape") {
       e.preventDefault();
       remoteContext?.onDismissForkContext?.();
       return;
@@ -1006,17 +845,25 @@ export function Composer({
         disabled={isDisabledSend}
         onClick={() => handleDispatchSubmit()}
         title={
-          forkContext && canBroadcast && broadcastSlots.length > 0
-            ? messages.composerForkSendAction(broadcastSlots.length)
-            : broadcastEnabled && canBroadcast && broadcastSlots.length > 0
-              ? messages.composerBroadcastSendAction(broadcastSlots.length)
+          broadcast.forkContext &&
+          broadcast.canBroadcast &&
+          broadcast.broadcastSlots.length > 0
+            ? messages.composerForkSendAction(broadcast.broadcastSlots.length)
+            : broadcast.broadcastEnabled &&
+                broadcast.canBroadcast &&
+                broadcast.broadcastSlots.length > 0
+              ? messages.composerBroadcastSendAction(broadcast.broadcastSlots.length)
               : messages.send
         }
         aria-label={
-          forkContext && canBroadcast && broadcastSlots.length > 0
-            ? messages.composerForkSendAction(broadcastSlots.length)
-            : broadcastEnabled && canBroadcast && broadcastSlots.length > 0
-              ? messages.composerBroadcastSendAction(broadcastSlots.length)
+          broadcast.forkContext &&
+          broadcast.canBroadcast &&
+          broadcast.broadcastSlots.length > 0
+            ? messages.composerForkSendAction(broadcast.broadcastSlots.length)
+            : broadcast.broadcastEnabled &&
+                broadcast.canBroadcast &&
+                broadcast.broadcastSlots.length > 0
+              ? messages.composerBroadcastSendAction(broadcast.broadcastSlots.length)
               : messages.send
         }
       >
@@ -1350,20 +1197,20 @@ export function Composer({
         </div>
       )}
 
-      {isMultiTargetPanelOpen && (
+      {broadcast.isMultiTargetPanelOpen && (
         <div
-          className={`composer-broadcast-strip ${forkContext ? "is-fork-context" : ""}`}
-          data-testid={forkContext ? "composer-fork-strip" : "composer-broadcast-strip"}
+          className={`composer-broadcast-strip ${broadcast.forkContext ? "is-fork-context" : ""}`}
+          data-testid={broadcast.forkContext ? "composer-fork-strip" : "composer-broadcast-strip"}
         >
-          {forkContext && (
+          {broadcast.forkContext && (
             <div className="composer-fork-header-row" data-testid="composer-fork-context-banner">
               <span className="composer-fork-badge">
                 <GitBranch size={11.5} />
-                <span>{messages.composerForkStripTitle(forkContext.turnIndex)}</span>
+                <span>{messages.composerForkStripTitle(broadcast.forkContext.turnIndex)}</span>
               </span>
-              {forkContext.snippet && (
-                <span className="composer-fork-snippet" title={forkContext.snippet}>
-                  · {forkContext.snippet}
+              {broadcast.forkContext.snippet && (
+                <span className="composer-fork-snippet" title={broadcast.forkContext.snippet}>
+                  · {broadcast.forkContext.snippet}
                 </span>
               )}
               <button
@@ -1380,20 +1227,20 @@ export function Composer({
 
           <div className="composer-broadcast-row">
             <span className="composer-broadcast-label">
-              {!forkContext && <GitBranch size={11.5} />}
+              {!broadcast.forkContext && <GitBranch size={11.5} />}
               <span>{messages.composerBroadcastTargetsLabel}</span>
               <span className="composer-broadcast-meta mono">
-                {messages.composerBroadcastTargetsCount(broadcastSlots.length)} ·{" "}
+                {messages.composerBroadcastTargetsCount(broadcast.broadcastSlots.length)} ·{" "}
                 {messages.composerBroadcastMaxTargetsHint}
               </span>
             </span>
-            {!forkContext && (
+            {!broadcast.forkContext && (
               <button
                 type="button"
                 className="composer-mode-exit-btn"
                 style={{ marginLeft: "auto" }}
                 aria-label={messages.cancel}
-                onClick={() => setBroadcastEnabled(false)}
+                onClick={broadcast.dismissBroadcastPanel}
               >
                 <X size={12} />
               </button>
@@ -1401,9 +1248,9 @@ export function Composer({
           </div>
 
           <BroadcastSlotPicker
-            agents={availableBroadcastAgents}
-            slots={broadcastSlots}
-            onChangeSlots={handleChangeBroadcastSlots}
+            agents={broadcast.availableBroadcastAgents}
+            slots={broadcast.broadcastSlots}
+            onChangeSlots={broadcast.handleChangeBroadcastSlots}
             disabled={Boolean(remoteContext?.offline)}
             messages={messages}
           />
@@ -1426,12 +1273,9 @@ export function Composer({
                 <button
                   key={opt.id}
                   type="button"
-                  className={`composer-broadcast-seg-btn ${broadcastReturnPolicy === opt.id ? "active" : ""}`}
-                  aria-pressed={broadcastReturnPolicy === opt.id}
-                  onClick={() => {
-                    broadcastPolicyTouchedRef.current = true;
-                    setBroadcastReturnPolicy(opt.id);
-                  }}
+                  className={`composer-broadcast-seg-btn ${broadcast.broadcastReturnPolicy === opt.id ? "active" : ""}`}
+                  aria-pressed={broadcast.broadcastReturnPolicy === opt.id}
+                  onClick={() => broadcast.selectBroadcastReturnPolicy(opt.id)}
                 >
                   {opt.label}
                 </button>
@@ -1439,7 +1283,7 @@ export function Composer({
             </div>
           </div>
           <div className="composer-broadcast-hint">
-            {broadcastReturnPolicy === "direct"
+            {broadcast.broadcastReturnPolicy === "direct"
               ? messages.composerBroadcastHintDirect
               : messages.composerBroadcastHintManual}
           </div>
@@ -1842,25 +1686,25 @@ export function Composer({
   );
 
   const broadcastToggleButton =
-    remoteContext && canBroadcast ? (
+    remoteContext && broadcast.canBroadcast ? (
       <button
         type="button"
         data-testid="composer-broadcast-toggle"
         className={`composer-ghost-toggle composer-broadcast-toggle-btn ${
-          isMultiTargetPanelOpen ? "active" : ""
+          broadcast.isMultiTargetPanelOpen ? "active" : ""
         }`}
         disabled={Boolean(remoteContext.offline)}
         aria-label={messages.composerBroadcastTooltip}
         title={messages.composerBroadcastTooltip}
-        onClick={toggleBroadcastMode}
+        onClick={broadcast.toggleBroadcastMode}
       >
         <GitBranch size={12.5} />
         <span className="composer-broadcast-toggle-label">
           {messages.composerBroadcastToggle}
         </span>
-        {isMultiTargetPanelOpen && broadcastSlots.length > 0 && (
+        {broadcast.isMultiTargetPanelOpen && broadcast.broadcastSlots.length > 0 && (
           <span className="composer-broadcast-toggle-count">
-            {broadcastSlots.length}
+            {broadcast.broadcastSlots.length}
           </span>
         )}
       </button>
