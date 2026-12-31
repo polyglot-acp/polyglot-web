@@ -1133,9 +1133,15 @@ export type BackgroundTaskKind =
   | "monitor"
   | "subagent"
   | "terminal"
+  | "tool_call"
   | "other";
 
-export type BackgroundTaskStatus = "running" | "completed" | "failed" | "cancelled";
+export type BackgroundTaskStatus =
+  | "running"
+  | "completed"
+  | "failed"
+  | "stopped"
+  | "cancelled";
 
 export interface BackgroundTaskRecord {
   id: string;

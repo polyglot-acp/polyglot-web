@@ -624,6 +624,29 @@ export function useC2CDemoSessionEngine({
     [abortDemoTurn, setRemoteSessionsByKey],
   );
 
+  const cancelDemoBackgroundTask = useCallback(
+    (target: RemoteSessionRef, taskId: string) => {
+      const key = remoteSessionKey(target.nodeId, target.sessionId);
+      setRemoteSessionsByKey((prev) => {
+        const cur = prev[key];
+        if (!cur) return prev;
+        const nextTasks = (cur.backgroundTasks ?? []).map((task) =>
+          task.id === taskId ? { ...task, status: "stopped" as const } : task,
+        );
+        return {
+          ...prev,
+          [key]: applySessionDelta(cur, {
+            nodeId: target.nodeId,
+            sessionId: target.sessionId,
+            seq: cur.seq + 1,
+            ops: [{ op: "background_tasks_replace", tasks: nextTasks }],
+          }),
+        };
+      });
+    },
+    [setRemoteSessionsByKey],
+  );
+
   const decideDemoApproval = useCallback(
     (
       nodeId: string,
@@ -890,6 +913,7 @@ export function useC2CDemoSessionEngine({
     highlightDemoShell,
     completeDemoShell,
     cancelDemoTurn,
+    cancelDemoBackgroundTask,
     decideDemoApproval,
     switchDemoProvider,
     createAndSendDemoPrompt,

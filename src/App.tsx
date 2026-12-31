@@ -1712,6 +1712,8 @@ export function App() {
                       steerPhase: c2c.activeRemoteSession.steerPhase,
                       steerBuffer: c2c.activeRemoteSession.steerBuffer,
                       backgroundTasks: c2c.activeRemoteSession.backgroundTasks,
+                      onCancelBackgroundTask: (taskId) =>
+                        void c2c.cancelRemoteBackgroundTask(taskId),
                       defaultBranchReturnPolicy,
                       savedBroadcastTargets,
                       onChangeSavedBroadcastTargets: setSavedBroadcastTargets,
