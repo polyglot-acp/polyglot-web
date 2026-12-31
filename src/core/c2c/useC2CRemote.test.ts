@@ -2827,3 +2827,635 @@ describe("Suite 4: Demo Mode workflows", () => {
     expect(new Set(values.map((v) => v.toLowerCase())).size).toBe(values.length);
   });
 });
+
+// ============================================================================
+// Suite 5: State updater purity, targeted rollback, and cleanup races (6 cases)
+// ============================================================================
+
+describe("Suite 5: State updater purity, targeted rollback, and cleanup races", () => {
+  it("5.1 preserves active approval details and decidingApprovalIds when onSessionSnapshot runs in a batched React update", async () => {
+    const { client } = makeMockClient();
+    const { result } = renderUseC2CRemoteHarness({
+      client,
+      connection: { hubUrl: "https://hub.example.test", token: "pgt_synth", demoMode: false },
+    });
+    const ws = await connectInitialWs();
+
+    act(() => {
+      result.current.selectRemoteSession("node-a", "sess-1");
+    });
+    const sub = ws.lastSentOfType("session.subscribe");
+    act(() => {
+      ws.simulateMessage({
+        type: "session.snapshot",
+        nodeId: "node-a",
+        correlationId: sub?.id,
+        payload: makeCatalogSnapshot("node-a", "sess-1", {
+          seq: 1,
+          header: { id: "sess-1", nodeId: "node-a", title: "Original Title" },
+        }),
+      });
+    });
+
+    const apprKeep = makePermissionApproval("node-a", "sess-1", "appr_keep", {
+      inlineText: "chunk-keep-",
+      totalDetailBytes: 24,
+      hasMoreDetail: true,
+      nextDetailCursor: { partIndex: 0, partGeneration: "g_perm_1", byteOffset: 11 },
+    });
+    const apprDrop = makePermissionApproval("node-a", "sess-1", "appr_drop", {
+      inlineText: "chunk-drop-",
+      totalDetailBytes: 24,
+      hasMoreDetail: true,
+      nextDetailCursor: { partIndex: 0, partGeneration: "g_perm_1", byteOffset: 11 },
+    });
+    act(() => {
+      ws.simulateMessage({ type: "approval.requested", nodeId: "node-a", payload: apprKeep });
+      ws.simulateMessage({ type: "approval.requested", nodeId: "node-a", payload: apprDrop });
+    });
+
+    // Populate approvalDetailsRef for both approvals sequentially (HubPageScheduler is single-flight)
+    let loadKeep!: Promise<void>;
+    act(() => {
+      loadKeep = result.current.loadMoreApprovalDetail(apprKeep);
+    });
+    const reqKeep = ws.lastSentOfType("session.entry.detail.get");
+    expect(reqKeep).toBeDefined();
+    act(() => {
+      ws.simulateMessage({
+        type: "session.entry.detail.result",
+        nodeId: "node-a",
+        correlationId: reqKeep!.id,
+        payload: makeTextDetailResult(
+          "sess-1",
+          { kind: "approval", approvalId: "appr_keep" },
+          "tag_keep",
+          "tool_input",
+          "rest-of-keep!",
+          { partGeneration: "g_perm_1", offsetBytes: 11, totalBytes: 24, isComplete: true },
+        ),
+      });
+    });
+    await act(async () => {
+      await loadKeep;
+    });
+
+    let loadDrop!: Promise<void>;
+    act(() => {
+      loadDrop = result.current.loadMoreApprovalDetail(apprDrop);
+    });
+    const reqDrop = ws.lastSentOfType("session.entry.detail.get");
+    expect(reqDrop).toBeDefined();
+    act(() => {
+      ws.simulateMessage({
+        type: "session.entry.detail.result",
+        nodeId: "node-a",
+        correlationId: reqDrop!.id,
+        payload: makeTextDetailResult(
+          "sess-1",
+          { kind: "approval", approvalId: "appr_drop" },
+          "tag_drop",
+          "tool_input",
+          "rest-of-drop!",
+          { partGeneration: "g_perm_1", offsetBytes: 11, totalBytes: 24, isComplete: true },
+        ),
+      });
+    });
+    await act(async () => {
+      await loadDrop;
+    });
+
+    // Mark both approvals as deciding
+    act(() => {
+      result.current.decideApproval(apprKeep, { kind: "permission_selected", optionId: "opt_allow" });
+      result.current.decideApproval(apprDrop, { kind: "permission_selected", optionId: "opt_allow" });
+    });
+    expect(result.current.approvalDetailsById.has("appr_keep")).toBe(true);
+    expect(result.current.approvalDetailsById.has("appr_drop")).toBe(true);
+    expect(result.current.decidingApprovalIds.has("appr_keep")).toBe(true);
+    expect(result.current.decidingApprovalIds.has("appr_drop")).toBe(true);
+
+    // Queue a prior state update on the same fiber batch before onSessionSnapshot arrives
+    // so React defers setRemoteSessionsByKey's updater until render.
+    act(() => {
+      ws.simulateMessage({
+        type: "session.delta",
+        nodeId: "node-a",
+        payload: {
+          nodeId: "node-a",
+          sessionId: "sess-1",
+          seq: 2,
+          ops: [{ op: "status_update", status: "needs_permission" }],
+        },
+      });
+      ws.simulateMessage({
+        type: "session.snapshot",
+        nodeId: "node-a",
+        payload: makeCatalogSnapshot("node-a", "sess-1", {
+          seq: 2,
+          pendingApprovalIds: ["appr_keep"],
+          header: { id: "sess-1", nodeId: "node-a", title: "Original Title" },
+        }),
+      });
+    });
+
+    expect(result.current.approvalDetailsById.has("appr_keep")).toBe(true);
+    expect(result.current.decidingApprovalIds.has("appr_keep")).toBe(true);
+    expect(result.current.approvalDetailsById.has("appr_drop")).toBe(false);
+    expect(result.current.decidingApprovalIds.has("appr_drop")).toBe(false);
+  });
+
+  it("5.2 returns non-null results and syncs nodes in Demo landBranch, landBranchesBatch, and resetMainline under queued React updates", async () => {
+    const demoNodes = buildDemoNodes();
+    const { result, onError } = renderUseC2CRemoteHarness({
+      client: null,
+      connection: { hubUrl: "", token: "", demoMode: true },
+      initialNodes: demoNodes,
+    });
+
+    act(() => {
+      result.current.selectRemoteSession("desktop-workstation", "sess_local_1");
+    });
+
+    const initialEpoch = result.current.activeRemoteSession!.mainlineEpoch!;
+    const broadcastRes = await act(async () =>
+      result.current.broadcastBranches({
+        prompt: "Evaluate sync strategies",
+        autoLand: false,
+        targets: [
+          { agentProfileId: "codex", title: "Branch A" },
+          { agentProfileId: "antigravity", title: "Branch B" },
+          { agentProfileId: "claude", title: "Branch C" },
+        ],
+      }),
+    );
+    expect(broadcastRes?.branches).toHaveLength(3);
+    const anchorId = broadcastRes!.anchorEntryId;
+    const [brA, brB, brC] = broadcastRes!.branches.map((b) => b.branchId);
+
+    // Queue a pending update on the fiber in the same act() before calling Demo actions
+    let landSingleRes: Awaited<ReturnType<typeof result.current.landBranch>> = null;
+    let landBatchRes: Awaited<ReturnType<typeof result.current.landBranchesBatch>> = null;
+    let resetRes: Awaited<ReturnType<typeof result.current.resetMainline>> = null;
+    let firstTurnRes: Awaited<ReturnType<typeof result.current.resetMainline>> = null;
+
+    await act(async () => {
+      result.current.setNodes((prev) => [...prev]);
+      landSingleRes = await result.current.landBranch(brA);
+      landBatchRes = await result.current.landBranchesBatch([brB, brC]);
+      resetRes = await result.current.resetMainline(anchorId);
+      firstTurnRes = await result.current.resetMainline("demo_u1", { includeAnchor: true });
+    });
+
+    expect(landSingleRes).not.toBeNull();
+    expect(landSingleRes!.branchId).toBe(brA);
+    expect(landBatchRes).not.toBeNull();
+    expect(landBatchRes!.items.map((item) => item.branchId)).toEqual([brB, brC]);
+    expect(resetRes).not.toBeNull();
+    expect(resetRes!.noOp).toBe(false);
+    expect(resetRes!.mainlineEpoch).toBe(initialEpoch + 1);
+    expect(firstTurnRes).toBeNull();
+    expect(onError).toHaveBeenCalledWith("cannot_reset_first_turn");
+
+    const syncedHeader = result.current.nodes
+      .find((n) => n.nodeId === "desktop-workstation")
+      ?.sessions?.find((s) => s.id === "sess_local_1");
+    expect(syncedHeader?.mainlineEpoch).toBe(initialEpoch + 1);
+    expect(syncedHeader?.activeBranchCount).toBe(
+      result.current.activeRemoteSession?.header.activeBranchCount,
+    );
+  });
+
+  it("5.3 rolls back only the optimistically changed fields (and nodes summary) on setRemoteConfig / switchRemoteProvider errors without clobbering in-flight deltas or approvals", async () => {
+    const { client } = makeMockClient();
+    const { result } = renderUseC2CRemoteHarness({
+      client,
+      connection: { hubUrl: "https://hub.example.test", token: "pgt_synth", demoMode: false },
+    });
+    const ws = await connectInitialWs();
+
+    act(() => {
+      result.current.selectRemoteSession("node-a", "sess-1");
+    });
+    const sub = ws.lastSentOfType("session.subscribe");
+    act(() => {
+      ws.simulateMessage({
+        type: "session.snapshot",
+        nodeId: "node-a",
+        correlationId: sub?.id,
+        payload: makeCatalogSnapshot("node-a", "sess-1", { seq: 1 }),
+      });
+    });
+
+    // 1) setRemoteConfig optimistic change + concurrent delta & approval before rejection
+    let cfgPromise!: Promise<void>;
+    act(() => {
+      cfgPromise = result.current.setRemoteConfig("model", "gpt-5-mini");
+    });
+    const cfgReq = ws.lastSentOfType("session.config.set");
+    expect(result.current.activeRemoteSession?.header.currentModelId).toBe("gpt-5-mini");
+    expect(
+      result.current.nodes
+        .find((n) => n.nodeId === "node-a")
+        ?.sessions?.find((s) => s.id === "sess-1")?.currentModelId,
+    ).toBe("gpt-5-mini");
+
+    const inflightAppr = makePermissionApproval("node-a", "sess-1", "appr_inflight_cfg");
+    act(() => {
+      ws.simulateMessage({
+        type: "session.delta",
+        nodeId: "node-a",
+        payload: {
+          nodeId: "node-a",
+          sessionId: "sess-1",
+          seq: 2,
+          ops: [
+            {
+              op: "entry_append",
+              entry: makeUserPromptEntry("u_inflight_cfg", 2, "Arrived while config RPC in-flight"),
+            },
+          ],
+        },
+      });
+      ws.simulateMessage({
+        type: "approval.requested",
+        nodeId: "node-a",
+        payload: inflightAppr,
+      });
+    });
+
+    await act(async () => {
+      ws.simulateMessage({
+        type: "error",
+        correlationId: cfgReq?.id,
+        payload: { code: "config_rejected", message: "Model quota exceeded" },
+      });
+      await cfgPromise;
+    });
+
+    expect(result.current.activeRemoteSession?.header.currentModelId).toBe("gpt-5-codex");
+    expect(
+      result.current.activeRemoteSession?.configOptions.find((o) => o.id === "model")?.currentValue,
+    ).toBe("gpt-5-codex");
+    expect(
+      result.current.nodes
+        .find((n) => n.nodeId === "node-a")
+        ?.sessions?.find((s) => s.id === "sess-1")?.currentModelId,
+    ).toBe("gpt-5-codex");
+    expect(
+      result.current.activeRemoteSession?.entries.some((e) => e.id === "u_inflight_cfg"),
+    ).toBe(true);
+    expect(
+      result.current.activeRemoteSession?.pendingApprovals.some(
+        (a) => a.approvalId === "appr_inflight_cfg",
+      ),
+    ).toBe(true);
+
+    // 2) switchRemoteProvider optimistic change + concurrent delta & approval before rejection
+    let switchPromise!: Promise<void>;
+    act(() => {
+      switchPromise = result.current.switchRemoteProvider("claude");
+    });
+    const switchReq = ws.lastSentOfType("session.switch_provider");
+    expect(result.current.activeRemoteSession?.header.agentId).toBe("claude");
+
+    const inflightSwitchAppr = makePermissionApproval("node-a", "sess-1", "appr_inflight_sw");
+    act(() => {
+      ws.simulateMessage({
+        type: "session.delta",
+        nodeId: "node-a",
+        payload: {
+          nodeId: "node-a",
+          sessionId: "sess-1",
+          seq: 3,
+          ops: [
+            {
+              op: "entry_append",
+              entry: makeUserPromptEntry("u_inflight_sw", 3, "Arrived while switch RPC in-flight"),
+            },
+          ],
+        },
+      });
+      ws.simulateMessage({
+        type: "approval.requested",
+        nodeId: "node-a",
+        payload: inflightSwitchAppr,
+      });
+    });
+
+    await act(async () => {
+      ws.simulateMessage({
+        type: "error",
+        correlationId: switchReq?.id,
+        payload: { code: "switch_failed", message: "Provider unavailable" },
+      });
+      await switchPromise;
+    });
+
+    expect(result.current.activeRemoteSession?.header.agentId).toBe("codex");
+    expect(
+      result.current.activeRemoteSession?.entries.some((e) => e.id === "u_inflight_sw"),
+    ).toBe(true);
+    expect(
+      result.current.activeRemoteSession?.pendingApprovals.some(
+        (a) => a.approvalId === "appr_inflight_sw",
+      ),
+    ).toBe(true);
+  });
+
+  it("5.4 never resurrects cleared sessions when resetRemote aborts in-flight setRemoteConfig or switchRemoteProvider", async () => {
+    const { client } = makeMockClient();
+    const { result } = renderUseC2CRemoteHarness({
+      client,
+      connection: { hubUrl: "https://hub.example.test", token: "pgt_synth", demoMode: false },
+    });
+    const ws = await connectInitialWs();
+
+    // Case A: in-flight setRemoteConfig rejected by resetRemote()
+    act(() => {
+      result.current.selectRemoteSession("node-a", "sess-zombie-cfg");
+    });
+    const sub1 = ws.lastSentOfType("session.subscribe");
+    act(() => {
+      ws.simulateMessage({
+        type: "session.snapshot",
+        nodeId: "node-a",
+        correlationId: sub1?.id,
+        payload: makeCatalogSnapshot("node-a", "sess-zombie-cfg", { seq: 4 }),
+      });
+    });
+    expect(result.current.activeRemoteSession?.loading).toBe(false);
+    expect(result.current.activeRemoteSession?.entries).toHaveLength(1);
+
+    let cfgPromise!: Promise<void>;
+    act(() => {
+      cfgPromise = result.current.setRemoteConfig("model", "gpt-5-mini");
+    });
+    await act(async () => {
+      result.current.resetRemote();
+      await cfgPromise;
+    });
+
+    // Re-selecting the same key must create a fresh loading state instead of exposing the zombie snapshot
+    act(() => {
+      result.current.selectRemoteSession("node-a", "sess-zombie-cfg");
+    });
+    expect(result.current.activeRemoteSession?.loading).toBe(true);
+    expect(result.current.activeRemoteSession?.entries).toHaveLength(0);
+
+    // Case B: in-flight switchRemoteProvider rejected by resetRemote()
+    const harnessB = renderUseC2CRemoteHarness({
+      client,
+      connection: { hubUrl: "https://hub.example.test", token: "pgt_synth_b", demoMode: false },
+    });
+    const wsB = await connectInitialWs();
+    act(() => {
+      harnessB.result.current.selectRemoteSession("node-a", "sess-zombie-sw");
+    });
+    const sub2 = wsB.lastSentOfType("session.subscribe");
+    act(() => {
+      wsB.simulateMessage({
+        type: "session.snapshot",
+        nodeId: "node-a",
+        correlationId: sub2?.id,
+        payload: makeCatalogSnapshot("node-a", "sess-zombie-sw", { seq: 6 }),
+      });
+    });
+
+    let swPromise!: Promise<void>;
+    act(() => {
+      swPromise = harnessB.result.current.switchRemoteProvider("claude");
+    });
+    await act(async () => {
+      harnessB.result.current.resetRemote();
+      await swPromise;
+    });
+
+    act(() => {
+      harnessB.result.current.selectRemoteSession("node-a", "sess-zombie-sw");
+    });
+    expect(harnessB.result.current.activeRemoteSession?.loading).toBe(true);
+    expect(harnessB.result.current.activeRemoteSession?.entries).toHaveLength(0);
+    harnessB.unmount();
+  });
+
+  it("5.5 blocks late loadRemoteFile responses after detachRemote and clears all residual state on resetRemote", async () => {
+    const { client } = makeMockClient();
+    const { result, rerender } = renderUseC2CRemoteHarness({
+      client,
+      connection: { hubUrl: "https://hub.example.test", token: "pgt_synth", demoMode: false },
+      initialNodes: [
+        {
+          nodeId: "node-a",
+          name: "Node Alpha",
+          online: false,
+          hasMoreSessions: true,
+          sessions: [],
+        },
+      ],
+    });
+    const ws1 = await connectInitialWs();
+
+    act(() => {
+      result.current.selectRemoteSession("node-a", "sess-1");
+    });
+    const sub1 = ws1.lastSentOfType("session.subscribe");
+    act(() => {
+      ws1.simulateMessage({
+        type: "session.snapshot",
+        nodeId: "node-a",
+        correlationId: sub1?.id,
+        payload: makeCatalogSnapshot("node-a", "sess-1", { seq: 1 }),
+      });
+    });
+
+    // 1) detachRemote must clear previewLoading and ignore late loadRemoteFile response
+    let detachPreviewPromise!: Promise<void>;
+    act(() => {
+      detachPreviewPromise = result.current.openRemoteFile("src/stale-after-detach.ts");
+    });
+    const lateReadReq = ws1.lastSentOfType("node.file.read");
+    expect(result.current.previewLoading).toBe(true);
+
+    act(() => {
+      result.current.detachRemote();
+    });
+    expect(result.current.previewLoading).toBe(false);
+
+    const lateFile: RemoteFileReadResult = {
+      path: "src/stale-after-detach.ts",
+      resolvedPath: "/workspace/demo-app/src/stale-after-detach.ts",
+      exists: true,
+      isBinary: false,
+      text: "export const stale = true;",
+    };
+    await act(async () => {
+      ws1.simulateMessage({
+        type: "ack",
+        correlationId: lateReadReq?.id,
+        payload: { ok: true, file: lateFile },
+      });
+      await detachPreviewPromise;
+    });
+    expect(result.current.previewFile).toBeNull();
+    expect(result.current.previewError).toBeNull();
+    expect(result.current.previewLoading).toBe(false);
+
+    // 2) resetRemote must clear resyncCooldownRef, landingBranchIds, loadingMoreNodeIds, and previewLoading
+    act(() => {
+      result.current.selectRemoteSession("node-a", "sess-1");
+    });
+    // Populate resyncCooldownRef via offline -> online transition
+    act(() => {
+      ws1.simulateMessage({
+        type: "node.presence",
+        payload: { nodes: [{ nodeId: "node-a", name: "Node Alpha", online: true }] },
+      });
+    });
+    // Populate landingBranchIds, loadingMoreNodeIds, previewLoading with in-flight RPCs
+    let landPromise!: Promise<unknown>;
+    let moreSessionsPromise!: Promise<void>;
+    let resetPreviewPromise!: Promise<void>;
+    act(() => {
+      landPromise = result.current.landBranch("br-inflight");
+      moreSessionsPromise = result.current.loadMoreNodeSessions("node-a");
+      resetPreviewPromise = result.current.openRemoteFile("src/stale-after-reset.ts");
+    });
+    expect(result.current.landingBranchIds.has("br-inflight")).toBe(true);
+    expect(result.current.loadingMoreNodeIds.has("node-a")).toBe(true);
+    expect(result.current.previewLoading).toBe(true);
+
+    // Reset synchronously clears all in-flight loading flags before rejecting RPCs settle
+    act(() => {
+      result.current.resetRemote();
+    });
+    expect(result.current.landingBranchIds.size).toBe(0);
+    expect(result.current.loadingMoreNodeIds.size).toBe(0);
+    expect(result.current.previewLoading).toBe(false);
+    expect(result.current.previewFile).toBeNull();
+    expect(result.current.previewError).toBeNull();
+
+    await act(async () => {
+      await Promise.all([landPromise, moreSessionsPromise, resetPreviewPromise]);
+    });
+    expect(result.current.previewFile).toBeNull();
+    expect(result.current.previewError).toBeNull();
+
+    // Reconnect within < 1500ms; cleared resyncCooldownRef must allow immediate offline -> online resync
+    rerender({
+      client,
+      connection: { hubUrl: "https://hub.example.test", token: "pgt_synth_2", demoMode: false },
+    });
+    const ws2 = await connectInitialWs();
+    act(() => {
+      result.current.setNodes((prev) =>
+        prev.map((n) => (n.nodeId === "node-a" ? { ...n, online: false } : n)),
+      );
+      result.current.selectRemoteSession("node-a", "sess-1");
+    });
+    // Settle the initial manual subscribe so HubSocket single-flight slot is free for presence resync
+    const sub2 = ws2.lastSentOfType("session.subscribe");
+    act(() => {
+      ws2.simulateMessage({
+        type: "session.snapshot",
+        nodeId: "node-a",
+        correlationId: sub2?.id,
+        payload: makeCatalogSnapshot("node-a", "sess-1", { seq: 1 }),
+      });
+    });
+    const subsBeforePresence = ws2.sentOfType("session.subscribe").length;
+    act(() => {
+      ws2.simulateMessage({
+        type: "node.presence",
+        payload: { nodes: [{ nodeId: "node-a", name: "Node Alpha", online: true }] },
+      });
+    });
+    expect(ws2.sentOfType("session.subscribe").length).toBe(subsBeforePresence + 1);
+
+    // 3) resetRemote must also clear demoResetUndoRef so stale previousEpoch cannot leak across resets
+    const demoHarness = renderUseC2CRemoteHarness({
+      client: null,
+      connection: { hubUrl: "", token: "", demoMode: true },
+      initialNodes: buildDemoNodes(),
+    });
+    act(() => {
+      demoHarness.result.current.selectRemoteSession("desktop-workstation", "sess_local_1");
+    });
+    const demoInitEpoch = demoHarness.result.current.activeRemoteSession!.mainlineEpoch!;
+    const b1 = await act(async () =>
+      demoHarness.result.current.broadcastBranches({
+        prompt: "First run",
+        autoLand: false,
+        targets: [{ agentProfileId: "codex", title: "Run 1" }],
+      }),
+    );
+    await act(async () => {
+      await demoHarness.result.current.landBranch(b1!.branches[0].branchId);
+      await demoHarness.result.current.resetMainline(b1!.anchorEntryId);
+    });
+    expect(demoHarness.result.current.activeRemoteSession?.mainlineEpoch).toBe(demoInitEpoch + 1);
+
+    // Reset clears demoResetUndoRef; re-select fresh session and advance epoch by +2 via switchAdopted
+    act(() => {
+      demoHarness.result.current.resetRemote();
+    });
+    act(() => {
+      demoHarness.result.current.selectRemoteSession("desktop-workstation", "sess_local_1");
+    });
+    const b2 = await act(async () =>
+      demoHarness.result.current.broadcastBranches({
+        prompt: "Second run",
+        autoLand: false,
+        targets: [
+          { agentProfileId: "codex", title: "B1" },
+          { agentProfileId: "antigravity", title: "B2" },
+          { agentProfileId: "claude", title: "B3" },
+        ],
+      }),
+    );
+    const [x1, x2, x3] = b2!.branches.map((b) => b.branchId);
+    await act(async () => {
+      await demoHarness.result.current.landBranch(x1);
+      await demoHarness.result.current.landBranch(x2, { switchAdopted: true }); // epoch -> demoInitEpoch + 1
+      await demoHarness.result.current.landBranch(x3, { switchAdopted: true }); // epoch -> demoInitEpoch + 2
+    });
+    expect(demoHarness.result.current.activeRemoteSession?.mainlineEpoch).toBe(demoInitEpoch + 2);
+
+    // Undo without a fresh reset snapshot must decrement by 1 (not jump back to stale demoInitEpoch)
+    await act(async () => {
+      await demoHarness.result.current.undoMainlineReset();
+    });
+    expect(demoHarness.result.current.activeRemoteSession?.mainlineEpoch).toBe(demoInitEpoch + 1);
+    demoHarness.unmount();
+  });
+
+  it("5.6 aborts an in-flight Demo simulated turn on hook unmount without scheduling further streaming timers", async () => {
+    const demoNodes = buildDemoNodes();
+    const { result, unmount } = renderUseC2CRemoteHarness({
+      client: null,
+      connection: { hubUrl: "", token: "", demoMode: true },
+      initialNodes: demoNodes,
+    });
+
+    act(() => {
+      result.current.selectRemoteSession("desktop-workstation", "sess_local_1");
+    });
+
+    const setTimeoutSpy = vi.spyOn(window, "setTimeout");
+    let turnPromise!: Promise<boolean>;
+    act(() => {
+      turnPromise = result.current.sendRemotePrompt("Abort me on unmount");
+    });
+    expect(result.current.isRemoteBusy).toBe(true);
+
+    unmount();
+    const timersScheduledBeforeUnmount = setTimeoutSpy.mock.calls.length;
+
+    await flushTimers(500);
+    await act(async () => {
+      await turnPromise;
+    });
+
+    expect(setTimeoutSpy.mock.calls.length).toBe(timersScheduledBeforeUnmount);
+  });
+});
