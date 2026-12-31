@@ -25,6 +25,7 @@ import type {
   RemoteSessionHeader,
   RemoteSessionRef,
 } from "../api/types";
+import type { CreateRemoteSessionFormInput } from "../c2c/c2cTypes";
 import {
   isActiveTurnSessionStatus,
   isNeedsPermissionSessionStatus,
@@ -37,12 +38,7 @@ import { ProviderGlyph } from "./ProviderGlyph";
 export type ActivePage = "workbench" | "admin" | "settings";
 export type SidebarViewMode = "projects" | "knowledge";
 
-export interface CreateRemoteSessionFormInput {
-  projectId?: string;
-  workspacePath?: string;
-  agentId?: string;
-  title?: string;
-}
+export type { CreateRemoteSessionFormInput };
 
 export interface SidebarProps {
   open: boolean;

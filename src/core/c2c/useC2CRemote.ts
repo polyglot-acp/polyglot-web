@@ -1,9 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { Dispatch, SetStateAction } from "react";
 
-import type { PolyglotClient } from "../api/client";
 import { HubPagePriority } from "../api/hubPageScheduler";
-import { HubRpcError, HubSocket, type HubSocketStatus } from "../api/hubSocket";
+import { HubSocket, type HubSocketStatus } from "../api/hubSocket";
 import {
   MAX_BROADCAST_TARGETS,
   type ApprovalDetailViewSnapshot,
@@ -16,7 +14,6 @@ import {
   type BranchReturnPolicy,
   type BranchTargetSpec,
   type ComposerAttachment,
-  type ConnectionConfig,
   type DetailPageCursor,
   type DetailTarget,
   type EntryAssetSource,
@@ -40,7 +37,6 @@ import {
   type ShellHighlightResult,
   type SideBranchRecord,
   type SideBranchSummaryIndex,
-  type TranscriptEntry,
 } from "../api/types";
 import {
   buildDemoConfigOptions,
@@ -51,9 +47,6 @@ import {
   buildDemoShellComplete,
   buildDemoShellHighlight,
 } from "../demo/fixtures";
-import type { Locale } from "../i18n/messages";
-import type { CreateRemoteSessionFormInput } from "../ui/Sidebar";
-import type { InlineImageResult, RemoteImageResolver } from "../ui/MarkdownView";
 import {
   buildAgentNameMap,
   resolveAgentDisplayName,
@@ -69,7 +62,6 @@ import {
   applySessionDelta,
   applySessionSnapshot,
   backfillNodeAgentCapabilities,
-  buildPreviewImageSrc,
   countActiveBranches,
   createInitialRemoteSessionState,
   extractHeaderConfigSummary,
@@ -78,7 +70,6 @@ import {
   hydrateNodesWithAgentCache,
   isActiveMainlineEntry,
   isActiveTurnSessionStatus,
-  isPermissionOptionAllow,
   isPlaceholderTitle,
   isPreviewableImageFile,
   mergeNodeInventoryIntoSessionState,
@@ -105,120 +96,28 @@ import {
 import {
   RemoteBlobImageCache,
   buildEntryAssetCacheKey,
-  buildImageCacheScopeKey,
-  buildPathImageCacheKey,
 } from "./remoteBlobImageCache";
+import {
+  MAX_REMOTE_ASSET_CACHE,
+  detailControllerKey,
+  extractEntryDetailTag,
+  isPermissionOutcomeApproved,
+  isUnsupportedBatchLandError,
+  nextCredentialScope,
+  remoteAssetCacheKey,
+  toInlineImageResult,
+  type CreateRemoteSessionFormInput,
+  type CredentialScopeState,
+  type DemoResetUndoRecord,
+  type InlineImageResult,
+  type PendingSentImage,
+  type RemoteFilePreviewRequest,
+  type RemoteImageResolver,
+  type RemoteShellInfo,
+  type UseC2CRemoteOptions,
+} from "./c2cTypes";
 
-const MAX_REMOTE_ASSET_CACHE = 64;
-
-const UNSUPPORTED_RPC_ERROR_CODES = new Set<string>([
-  "unsupported_type",
-  "unknown_type",
-  "unsupported_in_headless_acpd",
-]);
-
-/**
- * Returns true only when `landBranchesBatch` failed with a structured Hub/node
- * unsupported-RPC error code, preventing transient or entity-missing errors
- * (e.g. `Session not found` / `Branch not found`) from triggering side-effect
- * replay via sequential `landBranch`.
- */
-export function isUnsupportedBatchLandError(err: unknown): boolean {
-  if (!(err instanceof HubRpcError)) return false;
-  return UNSUPPORTED_RPC_ERROR_CODES.has(err.code.trim().toLowerCase());
-}
-
-/**
- * Resolves demo approval decision strictly from the selected `PermissionOption`
- * structured `kind` rather than guessing from opaque `optionId` strings.
- */
-export function isPermissionOutcomeApproved(
-  approval: RemoteApprovalRequest,
-  outcome: ApprovalOutcome,
-): boolean {
-  if (outcome.kind !== "permission_selected") return false;
-  const selectedOption = approval.permission?.options?.find(
-    (opt) => opt.optionId === outcome.optionId,
-  );
-  return isPermissionOptionAllow(selectedOption?.kind);
-}
-
-function remoteAssetCacheKey(
-  scopeKey: string,
-  nodeId: string,
-  path: string,
-  workspacePath?: string,
-): string {
-  return buildPathImageCacheKey(scopeKey, nodeId, path, workspacePath);
-}
-
-interface CredentialScopeState {
-  hubUrl: string;
-  token: string;
-  demoMode: boolean;
-  epoch: number;
-  scopeKey: string;
-}
-
-function nextCredentialScope(
-  prev: CredentialScopeState | null,
-  connection: ConnectionConfig | null,
-): CredentialScopeState {
-  const hubUrl = connection?.hubUrl ?? "";
-  const token = connection?.token ?? "";
-  const demoMode = Boolean(connection?.demoMode);
-  if (
-    prev &&
-    prev.hubUrl === hubUrl &&
-    prev.token === token &&
-    prev.demoMode === demoMode
-  ) {
-    return prev;
-  }
-  const epoch = prev ? prev.epoch + 1 : 1;
-  return {
-    hubUrl,
-    token,
-    demoMode,
-    epoch,
-    scopeKey: buildImageCacheScopeKey(hubUrl, epoch, demoMode),
-  };
-}
-
-function detailControllerKey(
-  nodeId: string,
-  sessionId: string,
-  entryId: string,
-  traceEntryId?: string | null,
-): string {
-  return `${nodeId}::${sessionId}::${entryId}::${traceEntryId ?? ""}`;
-}
-
-function extractEntryDetailTag(
-  entries: readonly TranscriptEntry[],
-  entryId: string,
-  traceEntryId: string | null,
-): string | null {
-  for (const entry of entries) {
-    if (entry.id !== entryId) continue;
-    if (traceEntryId) {
-      if (entry.type === "assistant_message" && entry.landedTrace) {
-        const nested = entry.landedTrace.find((t) => t.id === traceEntryId);
-        return nested?.detailTag ?? null;
-      }
-      return null;
-    }
-    if (
-      entry.type === "thought" ||
-      entry.type === "tool_call" ||
-      entry.type === "local_shell"
-    ) {
-      return entry.detailTag ?? null;
-    }
-    return null;
-  }
-  return null;
-}
+export type { RemoteFilePreviewRequest, UseC2CRemoteOptions };
 
 interface ApprovalDetailTracker {
   kind: "permission" | "cross_session_dispatch";
@@ -253,36 +152,6 @@ function toApprovalDetailSnapshot(
   };
 }
 
-function toInlineImageResult(file: RemoteFileReadResult): InlineImageResult {
-  const src = isPreviewableImageFile(file) ? buildPreviewImageSrc(file) : null;
-  return {
-    exists: Boolean(file.exists && src),
-    src,
-    resolvedPath: file.resolvedPath,
-    byteSize: file.byteSize ?? null,
-    mimeType: file.mimeType ?? null,
-    error: file.error ?? null,
-  };
-}
-
-export interface RemoteFilePreviewRequest {
-  nodeId: string;
-  path: string;
-  line?: number;
-  workspacePath?: string;
-}
-
-export interface UseC2CRemoteOptions {
-  client: PolyglotClient | null;
-  connection: ConnectionConfig | null;
-  nodes: HubNodeInfo[];
-  setNodes: Dispatch<SetStateAction<HubNodeInfo[]>>;
-  deviceName?: string;
-  locale: Locale;
-  onError: (message: string | null) => void;
-  onRemoteSelected: () => void;
-}
-
 export function useC2CRemote({
   client,
   connection,
@@ -310,10 +179,7 @@ export function useC2CRemote({
   const [previewFile, setPreviewFile] = useState<RemoteFileReadResult | null>(null);
   const [previewError, setPreviewError] = useState<string | null>(null);
   const [runningRemoteShell, setRunningRemoteShell] = useState(false);
-  const [remoteShellInfo, setRemoteShellInfo] = useState<{
-    platform?: string;
-    shellName?: string;
-  } | null>(null);
+  const [remoteShellInfo, setRemoteShellInfo] = useState<RemoteShellInfo | null>(null);
   const [remoteSkillsCatalog, setRemoteSkillsCatalog] = useState<NodeSkillsListResult>({
     skills: [],
     commands: [],
@@ -349,17 +215,9 @@ export function useC2CRemote({
   const [approvalDetailsById, setApprovalDetailsById] = useState<
     ReadonlyMap<string, ApprovalDetailViewSnapshot>
   >(() => new Map());
-  const pendingSentImagesRef = useRef<
-    Map<
-      string,
-      Array<{
-        displayName: string;
-        src: string;
-        byteSize?: number;
-        createdAt: number;
-      }>
-    >
-  >(new Map());
+  const pendingSentImagesRef = useRef<Map<string, PendingSentImage[]>>(
+    new Map(),
+  );
   const assetInflightRef = useRef<Map<string, Promise<InlineImageResult | null>>>(new Map());
   const skillsCacheRef = useRef<Map<string, NodeSkillsListResult>>(new Map());
   const hubSocketRef = useRef<HubSocket | null>(null);
@@ -466,23 +324,7 @@ export function useC2CRemote({
   }, [activeRemoteSession]);
 
   const [landingBranchIds, setLandingBranchIds] = useState<Set<string>>(() => new Set());
-  const demoResetUndoRef = useRef<
-    Map<
-      string,
-      {
-        previousEpoch: number;
-        nextEpoch: number;
-        detachedEntryIds: string[];
-        detachedBranchIds: string[];
-        unlandedBranches: Array<{
-          branchId: string;
-          summaryEntryId: string | null;
-          mergeGroupId: string | null;
-          landedBy?: BranchLandedBy;
-        }>;
-      }
-    >
-  >(new Map());
+  const demoResetUndoRef = useRef<Map<string, DemoResetUndoRecord>>(new Map());
 
   // Realtime Hub WebSocket lifecycle (presence, inventory, snapshots, deltas, approvals)
   useEffect(() => {

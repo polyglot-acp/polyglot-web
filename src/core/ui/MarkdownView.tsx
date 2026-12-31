@@ -13,7 +13,13 @@ import katex from "katex";
 import { Code2, Eye, Image as ImageIcon, ImageOff, Maximize2 } from "lucide-react";
 import { Marked } from "marked";
 
+import type {
+  InlineImageResult,
+  RemoteImageResolver,
+} from "../c2c/c2cTypes";
 import { hljs } from "./hljsCore";
+
+export type { InlineImageResult, RemoteImageResolver };
 
 const EXTERNAL_SCHEME_RE = /^(?:https?:|mailto:|tel:|data:|blob:)/i;
 const WINDOWS_DRIVE_RE = /^[A-Za-z]:[\\/]/;
@@ -312,20 +318,6 @@ md.use({
     },
   },
 });
-
-export interface InlineImageResult {
-  exists: boolean;
-  src: string | null;
-  resolvedPath?: string;
-  byteSize?: number | null;
-  mimeType?: string | null;
-  error?: string | null;
-}
-
-export interface RemoteImageResolver {
-  getCached?: (path: string) => InlineImageResult | undefined;
-  load: (path: string) => Promise<InlineImageResult | null>;
-}
 
 export interface MarkdownImageLabels {
   inspect?: string;

@@ -14,13 +14,16 @@ import {
 
 import type { RemoteFileReadResult } from "../api/types";
 import type { Messages } from "../i18n/messages";
-import type { InlineImageResult, RemoteImageResolver } from "../ui/MarkdownView";
 import { AERO_SNAPPY, AERO_SPRING, AeroPresence } from "../ui/motionPresets";
 import { pathBasename } from "../ui/TranscriptEntryList";
+import type {
+  InlineImageResult,
+  RemoteFilePreviewRequest,
+  RemoteImageResolver,
+} from "./c2cTypes";
 import { buildPreviewImageSrc, isPreviewableImageFile } from "./remoteSessionState";
 import { defaultPreviewPlugins, isMarkdownFilePath } from "./preview/registry";
 import type { PreviewTabMode } from "./preview/types";
-import type { RemoteFilePreviewRequest } from "./useC2CRemote";
 
 const STORAGE_DRAWER_WIDTH = "polyglot.web.filePreviewWidth.v1";
 const DEFAULT_DRAWER_WIDTH = 720;

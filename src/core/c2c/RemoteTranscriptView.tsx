@@ -25,13 +25,13 @@ import type {
 } from "../api/types";
 import type { Messages } from "../i18n/messages";
 import { buildAgentNameMap, resolveBranchDisplayLabel } from "../ui/branchHelpers";
-import type { RemoteImageResolver } from "../ui/MarkdownView";
 import { AERO_SNAPPY, AeroPresence } from "../ui/motionPresets";
 import { TranscriptEntryList, pathBasename } from "../ui/TranscriptEntryList";
 import {
   ChildCompletionCapsule,
   ReassembledDetailPartView,
 } from "../ui/TranscriptTracePrimitives";
+import type { RemoteImageResolver } from "./c2cTypes";
 import { EntryDetailReassembler } from "./detailReassembler";
 import {
   getUnpersistedChildCompletions,

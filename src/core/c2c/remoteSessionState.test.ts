@@ -42,7 +42,7 @@ import {
 import {
   isPermissionOutcomeApproved,
   isUnsupportedBatchLandError,
-} from "./useC2CRemote";
+} from "./c2cTypes";
 
 function makeSlice(text: string) {
   const bytes = utf8ByteLength(text);
