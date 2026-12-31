@@ -1,54 +1,48 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  ArrowUp,
-  ChevronDown,
-  ChevronRight,
-  Clock,
-  CornerDownLeft,
-  EyeOff,
-  Flag,
-  GitBranch,
-  Globe,
-  ListChecks,
-  Maximize2,
-  Paperclip,
-  Pause,
-  Play,
-  Satellite,
-  Shield,
-  SlidersHorizontal,
-  Sparkles,
-  Square,
-  Terminal,
-  Upload,
-  Users,
-  X,
-  Zap,
-} from "lucide-react";
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ClipboardEvent,
+  type KeyboardEvent,
+  type RefObject,
+} from "react";
+import { GitBranch, Maximize2, Paperclip, Upload } from "lucide-react";
 
 import type {
+  ComposerAttachment,
   ComposerShellMode,
-  ComposerWorkflowModeId,
-  ModePreference,
   PromptDispatchMode,
-  RemoteConfigOption,
+  ShellCompletionItem,
+  ShellCompletionResult,
 } from "../api/types";
 import {
-  BYPASS_PERMISSIONS_MODE_ID,
   resolveRemoteConfigSlots,
+  type ResolvedRemoteConfigSlots,
 } from "../c2c/remoteSessionState";
+import type { Messages } from "../i18n/messages";
 import { PROVIDER_CATALOG } from "../theme/presets";
-import { AerospaceSelect, type AerospaceSelectOption } from "./AerospaceSelect";
-import { BroadcastSlotPicker } from "./BroadcastSlotPicker";
-import type { WorkflowModeMeta } from "./composerCatalog";
+import type {
+  MentionMatchToken,
+  ShellStyledSegment,
+  SlashCommandCatalogResult,
+  SlashCommandEntry,
+  WorkflowModeMeta,
+} from "./composerCatalog";
 import {
-  ComposerAttachmentStrip,
-  ComposerQuoteCommentList,
+  CloudControlsStrip,
+  ComposerActionButton,
+  RemoteControlsStrip,
+} from "./ComposerControlsBar";
+import { ComposerFocusModal } from "./ComposerFocusModal";
+import { ComposerBusyStatusStrips, ComposerModeStrips } from "./ComposerModeStrips";
+import {
   MentionPickerPopover,
   ShellCompletionPopover,
   SlashCommandPopover,
+  type SessionReferenceOption,
 } from "./ComposerOverlays";
-import { ComposerFocusModal } from "./ComposerFocusModal";
 import {
   isFastSpeedEnabled,
   type ComposerBroadcastSpec,
@@ -57,8 +51,6 @@ import {
   type ComposerRemoteContext,
   type ComposerSubmitPayload,
 } from "./composerTypes";
-import { LunarPhaseGlyph, lunarPhaseForChoice } from "./LunarPhaseGlyph";
-import { ProviderGlyph } from "./ProviderGlyph";
 import { useComposerAttachments } from "./useComposerAttachments";
 import { useComposerBroadcast } from "./useComposerBroadcast";
 import { useComposerCompletion } from "./useComposerCompletion";
@@ -73,98 +65,536 @@ export {
   type ComposerSubmitPayload,
 };
 
-function WorkflowModeIcon({ id }: { id: ComposerWorkflowModeId }) {
-  switch (id) {
-    case "goal":
-      return <Flag size={12.5} />;
-    case "plan":
-      return <ListChecks size={12.5} />;
-    case "browser":
-      return <Globe size={12.5} />;
-    case "schedule":
-      return <Clock size={12.5} />;
-    case "teamwork":
-      return <Users size={12.5} />;
-    case "boost":
-      return <Sparkles size={12.5} />;
+function resolveComposerPlaceholder({
+  shellMode,
+  forkContext,
+  broadcastEnabled,
+  canBroadcast,
+  broadcastSlotsCount,
+  workflowMode,
+  canDispatchWhileBusy,
+  remoteNodeName,
+  messages,
+}: {
+  shellMode: ComposerShellMode | null;
+  forkContext: ComposerForkContext | null;
+  broadcastEnabled: boolean;
+  canBroadcast: boolean;
+  broadcastSlotsCount: number;
+  workflowMode: WorkflowModeMeta | null;
+  canDispatchWhileBusy: boolean;
+  remoteNodeName: string | null;
+  messages: Messages;
+}): string {
+  if (shellMode === "localOnly") return messages.shellPrivatePlaceholder;
+  if (shellMode === "agentAware") return messages.shellSharedPlaceholder;
+  if (forkContext && canBroadcast && broadcastSlotsCount > 0) {
+    return messages.composerForkPlaceholder(broadcastSlotsCount);
   }
+  if (broadcastEnabled && canBroadcast && broadcastSlotsCount > 0) {
+    return messages.composerBroadcastPlaceholder(broadcastSlotsCount);
+  }
+  if (workflowMode) return workflowMode.hintText;
+  if (canDispatchWhileBusy) return messages.remoteBusyPlaceholder;
+  if (remoteNodeName) return messages.remoteComposerPlaceholder(remoteNodeName);
+  return messages.composerPlaceholder;
 }
 
-function ExtraOptionsMenu({
-  options,
-  disabled,
-  updatingConfigId,
-  onSetConfig,
+function resolveShellCardClass({
+  shellMode,
+  isRemoteShell,
+  isLocalOnlyShell,
+  workflowMode,
+  isRemoteUplinkCard,
 }: {
-  options: RemoteConfigOption[];
-  disabled: boolean;
-  updatingConfigId?: string | null;
-  onSetConfig?: (configId: string, value: string) => void;
+  shellMode: ComposerShellMode | null;
+  isRemoteShell: boolean;
+  isLocalOnlyShell: boolean;
+  workflowMode: WorkflowModeMeta | null;
+  isRemoteUplinkCard: boolean;
+}): string {
+  if (shellMode !== null) {
+    const tone = isRemoteShell ? "shell-remote" : isLocalOnlyShell ? "shell-private" : "shell-shared";
+    return `shell-mode ${tone}`;
+  }
+  if (workflowMode !== null) return "workflow-mode";
+  return isRemoteUplinkCard ? "remote-uplink" : "";
+}
+
+function resolveRemoteShellSubtitle(
+  shellTargetLabel: string | null | undefined,
+  isLocalOnlyShell: boolean,
+  messages: Messages,
+): string {
+  const base = isLocalOnlyShell ? messages.shellPrivateSubtitle : messages.shellSharedSubtitle;
+  return shellTargetLabel ? `${shellTargetLabel} · ${base}` : base;
+}
+
+function resolveIsDisabledSend({
+  shellMode,
+  isOffline,
+  runningShell,
+  value,
+  hasPendingUploads,
+  attachmentsCount,
+  workflowMode,
+}: {
+  shellMode: ComposerShellMode | null;
+  isOffline: boolean;
+  runningShell: boolean;
+  value: string;
+  hasPendingUploads: boolean;
+  attachmentsCount: number;
+  workflowMode: WorkflowModeMeta | null;
+}): boolean {
+  if (shellMode !== null) {
+    return isOffline || runningShell || value.trim().length === 0;
+  }
+  return (
+    isOffline ||
+    hasPendingUploads ||
+    (value.trim().length === 0 && attachmentsCount === 0 && !workflowMode)
+  );
+}
+
+function resolveActiveModelDisplayLabel(
+  remoteContext: ComposerRemoteContext | null,
+  slots: ResolvedRemoteConfigSlots,
+  model: string,
+): string | null {
+  if (remoteContext) {
+    if (!slots.model?.currentValue) return null;
+    return (
+      slots.model.options.find((c) => c.value === slots.model!.currentValue)?.name ||
+      slots.model.currentValue
+    );
+  }
+  return model || null;
+}
+
+function createAttachmentPreviewHandler(
+  onPreviewFile?: (path: string) => void,
+): ((att: ComposerAttachment) => void) | undefined {
+  if (!onPreviewFile) return undefined;
+  return (att) => {
+    const targetPath = att.path || att.relativePath;
+    if (targetPath && (att.kind === "file" || att.kind === "image")) {
+      onPreviewFile(targetPath);
+    }
+  };
+}
+
+function ComposerActivePopover({
+  hasShellCompletion,
+  shellCompletion,
+  shellCompIdx,
+  onShellHover,
+  onShellSelect,
+  hasSlashPopover,
+  slashCatalog,
+  slashSelectedIdx,
+  onSlashHover,
+  onSlashSelect,
+  hasMentionPopover,
+  activeMention,
+  mentionSessions,
+  mentionFiles,
+  mentionScanning,
+  mentionSelectedIdx,
+  onMentionHover,
+  onSelectMentionSession,
+  onSelectMentionFile,
+  activeAgentId,
+  activeAgentName,
+  messages,
+}: {
+  hasShellCompletion: boolean;
+  shellCompletion: ShellCompletionResult | null;
+  shellCompIdx: number;
+  onShellHover: (index: number) => void;
+  onShellSelect: (comp: ShellCompletionResult, item: ShellCompletionItem) => void;
+  hasSlashPopover: boolean;
+  slashCatalog: SlashCommandCatalogResult;
+  slashSelectedIdx: number;
+  onSlashHover: (index: number) => void;
+  onSlashSelect: (entry: SlashCommandEntry) => void;
+  hasMentionPopover: boolean;
+  activeMention: MentionMatchToken | null;
+  mentionSessions: SessionReferenceOption[];
+  mentionFiles: ShellCompletionItem[];
+  mentionScanning: boolean;
+  mentionSelectedIdx: number;
+  onMentionHover: (index: number) => void;
+  onSelectMentionSession: (sess: SessionReferenceOption) => void;
+  onSelectMentionFile: (item: ShellCompletionItem) => void;
+  activeAgentId: string;
+  activeAgentName: string;
+  messages: Messages;
 }) {
-  const [open, setOpen] = useState(false);
-  const rootRef = useRef<HTMLDivElement | null>(null);
+  if (hasShellCompletion && shellCompletion) {
+    return (
+      <ShellCompletionPopover
+        items={shellCompletion.items}
+        prefix={shellCompletion.prefix}
+        selectedIndex={shellCompIdx}
+        messages={messages}
+        onHover={onShellHover}
+        onSelect={(item) => onShellSelect(shellCompletion, item)}
+      />
+    );
+  }
+  if (hasSlashPopover) {
+    return (
+      <SlashCommandPopover
+        catalog={slashCatalog}
+        selectedIndex={slashSelectedIdx}
+        agentId={activeAgentId}
+        agentName={activeAgentName}
+        messages={messages}
+        onHover={onSlashHover}
+        onSelect={onSlashSelect}
+      />
+    );
+  }
+  if (hasMentionPopover && activeMention) {
+    return (
+      <MentionPickerPopover
+        query={activeMention.query}
+        sessions={mentionSessions}
+        files={mentionFiles}
+        loading={mentionScanning}
+        selectedIndex={mentionSelectedIdx}
+        messages={messages}
+        onHover={onMentionHover}
+        onSelectSession={onSelectMentionSession}
+        onSelectFile={onSelectMentionFile}
+      />
+    );
+  }
+  return null;
+}
 
-  useEffect(() => {
-    if (!open) return;
-    function onDocClick(ev: MouseEvent) {
-      if (rootRef.current && !rootRef.current.contains(ev.target as Node)) {
-        setOpen(false);
-      }
-    }
-    function onKey(ev: KeyboardEvent) {
-      if (ev.key === "Escape") setOpen(false);
-    }
-    document.addEventListener("mousedown", onDocClick);
-    document.addEventListener("keydown", onKey);
-    return () => {
-      document.removeEventListener("mousedown", onDocClick);
-      document.removeEventListener("keydown", onKey);
-    };
-  }, [open]);
+function ShellHighlightLayer({
+  heroMode,
+  segments,
+  value,
+}: {
+  heroMode: boolean;
+  segments: ShellStyledSegment[];
+  value: string;
+}) {
+  return (
+    <div
+      className={`composer-shell-highlight ${heroMode ? "hero" : "docked"}`}
+      aria-hidden="true"
+    >
+      {segments.map((seg, idx) => (
+        <span
+          key={idx}
+          style={{
+            color: seg.color,
+            backgroundColor: seg.background,
+            fontWeight: seg.bold ? 600 : undefined,
+            fontStyle: seg.italic ? "italic" : undefined,
+            textDecoration: seg.underline ? "underline" : undefined,
+            opacity: seg.faint ? 0.65 : undefined,
+          }}
+        >
+          {seg.text}
+        </span>
+      ))}
+      {value.endsWith("\n") ? " " : null}
+    </div>
+  );
+}
 
-  if (options.length === 0) return null;
+function ComposerTextareaInput({
+  activeRef,
+  heroMode,
+  shellMode,
+  isRemoteShell,
+  isLocalOnlyShell,
+  shellSegments,
+  hasShellSpans,
+  placeholder,
+  value,
+  isOffline,
+  onTextChange,
+  onCursorSelectionChange,
+  onPaste,
+  onKeyDown,
+}: {
+  activeRef: RefObject<HTMLTextAreaElement | null>;
+  heroMode: boolean;
+  shellMode: ComposerShellMode | null;
+  isRemoteShell: boolean;
+  isLocalOnlyShell: boolean;
+  shellSegments: ShellStyledSegment[];
+  hasShellSpans: boolean;
+  placeholder: string;
+  value: string;
+  isOffline: boolean;
+  onTextChange: (nextRaw: string, selectionStart: number) => void;
+  onCursorSelectionChange: (el: HTMLTextAreaElement) => void;
+  onPaste: (e: ClipboardEvent<HTMLTextAreaElement>) => void;
+  onKeyDown: (e: KeyboardEvent<HTMLTextAreaElement>) => void;
+}) {
+  const hasHighlightLayer = shellMode !== null && shellSegments.length > 0 && hasShellSpans;
+  const prefixTone = isRemoteShell ? "remote" : isLocalOnlyShell ? "private" : "shared";
 
   return (
-    <div ref={rootRef} className="aero-select variant-ghost">
-      <button
-        type="button"
-        className={`composer-ghost-icon-btn ${open ? "open" : ""}`}
-        disabled={disabled}
-        aria-label="Additional options"
-        aria-expanded={open}
-        title={options.map((o) => o.name).join(" · ")}
-        onClick={() => setOpen((v) => !v)}
-      >
-        <SlidersHorizontal size={12.5} />
-      </button>
-
-      {open && (
-        <div className="aero-select-menu placement-top align-right composer-extras-menu">
-          {options.map((opt) => (
-            <div key={opt.id} className="composer-extra-section">
-              <div className="composer-extra-title">{opt.name}</div>
-              <div className="composer-extra-choices">
-                {opt.options.map((c) => {
-                  const active = c.value === opt.currentValue;
-                  return (
-                    <button
-                      key={c.value}
-                      type="button"
-                      disabled={updatingConfigId === opt.id}
-                      className={`composer-extra-chip ${active ? "active" : ""}`}
-                      onClick={() => {
-                        onSetConfig?.(opt.id, c.value);
-                      }}
-                    >
-                      {c.name}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          ))}
-        </div>
+    <div className={`composer-input-row ${shellMode !== null ? "shell-active" : ""}`}>
+      {shellMode !== null && (
+        <span className={`composer-shell-prefix ${prefixTone}`} aria-hidden="true">
+          {isLocalOnlyShell ? "!! $" : "! $"}
+        </span>
       )}
+      <div className="composer-input-stack">
+        {hasHighlightLayer && (
+          <ShellHighlightLayer heroMode={heroMode} segments={shellSegments} value={value} />
+        )}
+        <textarea
+          ref={activeRef}
+          className={`composer-textarea ${heroMode ? "hero" : "docked"} ${
+            shellMode !== null ? "shell-mono" : ""
+          } ${hasHighlightLayer ? "has-shell-highlight" : ""}`}
+          placeholder={placeholder}
+          value={value}
+          onChange={(e) =>
+            onTextChange(e.target.value, e.target.selectionStart ?? e.target.value.length)
+          }
+          onSelect={(e) => onCursorSelectionChange(e.currentTarget)}
+          onClick={(e) => onCursorSelectionChange(e.currentTarget)}
+          onPaste={onPaste}
+          onKeyDown={onKeyDown}
+          rows={heroMode ? 3 : 1}
+          disabled={isOffline}
+          aria-label={placeholder}
+        />
+      </div>
+    </div>
+  );
+}
+
+function ComposerToolbarRightActions({
+  hasRemoteContext,
+  canBroadcast,
+  isMultiTargetPanelOpen,
+  broadcastSlotsCount,
+  onToggleBroadcast,
+  shellMode,
+  hasUploadHandler,
+  onOpenFilePicker,
+  onOpenFocusModal,
+  isOffline,
+  messages,
+  trailingAction,
+}: {
+  hasRemoteContext: boolean;
+  canBroadcast: boolean;
+  isMultiTargetPanelOpen: boolean;
+  broadcastSlotsCount: number;
+  onToggleBroadcast: () => void;
+  shellMode: ComposerShellMode | null;
+  hasUploadHandler: boolean;
+  onOpenFilePicker: () => void;
+  onOpenFocusModal: () => void;
+  isOffline: boolean;
+  messages: Messages;
+  trailingAction?: React.ReactNode;
+}) {
+  return (
+    <div className="composer-toolbar-right">
+      {hasRemoteContext && canBroadcast && (
+        <button
+          type="button"
+          data-testid="composer-broadcast-toggle"
+          className={`composer-ghost-toggle composer-broadcast-toggle-btn ${
+            isMultiTargetPanelOpen ? "active" : ""
+          }`}
+          disabled={isOffline}
+          aria-label={messages.composerBroadcastTooltip}
+          title={messages.composerBroadcastTooltip}
+          onClick={onToggleBroadcast}
+        >
+          <GitBranch size={12.5} />
+          <span className="composer-broadcast-toggle-label">
+            {messages.composerBroadcastToggle}
+          </span>
+          {isMultiTargetPanelOpen && broadcastSlotsCount > 0 && (
+            <span className="composer-broadcast-toggle-count">{broadcastSlotsCount}</span>
+          )}
+        </button>
+      )}
+      {shellMode === null && hasUploadHandler && (
+        <button
+          type="button"
+          className="composer-ghost-icon-btn composer-attach-btn"
+          disabled={isOffline}
+          title={messages.attachFilesTooltip}
+          aria-label={messages.attachFilesAction}
+          onClick={onOpenFilePicker}
+        >
+          <Paperclip size={13.5} />
+        </button>
+      )}
+      {shellMode === null && (
+        <button
+          type="button"
+          className="composer-ghost-icon-btn composer-focus-expand-btn"
+          disabled={isOffline}
+          title={messages.focusModeTooltip}
+          aria-label={messages.focusModeOpen}
+          onClick={onOpenFocusModal}
+        >
+          <Maximize2 size={13} />
+        </button>
+      )}
+      {trailingAction}
+    </div>
+  );
+}
+
+function resolveComposerView({
+  shellMode,
+  remoteContext,
+  remoteTheme,
+  providerId,
+  heroMode,
+  busy,
+  value,
+  workflowMode,
+  hasPendingUploads,
+  attachmentsCount,
+  isDraggingFiles,
+  forkContext,
+  broadcastEnabled,
+  canBroadcast,
+  broadcastSlotsCount,
+  messages,
+}: {
+  shellMode: ComposerShellMode | null;
+  remoteContext: ComposerRemoteContext | null;
+  remoteTheme?: boolean;
+  providerId: string;
+  heroMode: boolean;
+  busy: boolean;
+  value: string;
+  workflowMode: WorkflowModeMeta | null;
+  hasPendingUploads: boolean;
+  attachmentsCount: number;
+  isDraggingFiles: boolean;
+  forkContext: ComposerForkContext | null;
+  broadcastEnabled: boolean;
+  canBroadcast: boolean;
+  broadcastSlotsCount: number;
+  messages: Messages;
+}) {
+  const isOffline = Boolean(remoteContext?.offline);
+  const canDispatchWhileBusy = Boolean(
+    busy && !heroMode && remoteContext?.allowBusyDispatch && !isOffline && shellMode === null,
+  );
+  const isLocalOnlyShell = shellMode === "localOnly";
+  const isRemoteShell = Boolean(shellMode !== null && remoteContext);
+  const isDisabledSend = resolveIsDisabledSend({
+    shellMode,
+    isOffline,
+    runningShell: Boolean(remoteContext?.runningShell),
+    value,
+    hasPendingUploads,
+    attachmentsCount,
+    workflowMode,
+  });
+  const placeholder = resolveComposerPlaceholder({
+    shellMode,
+    forkContext,
+    broadcastEnabled,
+    canBroadcast,
+    broadcastSlotsCount,
+    workflowMode,
+    canDispatchWhileBusy,
+    remoteNodeName: remoteContext?.nodeName ?? null,
+    messages,
+  });
+  const remoteShellSub = resolveRemoteShellSubtitle(
+    remoteContext?.shellTargetLabel,
+    isLocalOnlyShell,
+    messages,
+  );
+  const shellCardClass = resolveShellCardClass({
+    shellMode,
+    isRemoteShell,
+    isLocalOnlyShell,
+    workflowMode,
+    isRemoteUplinkCard: shellMode === null && Boolean(remoteTheme ?? remoteContext),
+  });
+  const cardClassName = [
+    "composer-card",
+    heroMode ? "hero" : "docked",
+    shellCardClass,
+    busy ? "is-busy" : "",
+    !heroMode && canDispatchWhileBusy ? "can-busy-dispatch" : "",
+    isDraggingFiles ? "is-drag-over" : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
+
+  return {
+    activeAgentId: remoteContext?.agentId || providerId,
+    isOffline,
+    canDispatchWhileBusy,
+    isLocalOnlyShell,
+    isRemoteShell,
+    isDisabledSend,
+    placeholder,
+    remoteShellSub,
+    cardClassName,
+  };
+}
+
+function ComposerHiddenFileInput({
+  enabled,
+  fileInputRef,
+  onFilesSelected,
+}: {
+  enabled: boolean;
+  fileInputRef: RefObject<HTMLInputElement | null>;
+  onFilesSelected: (files: FileList) => void;
+}) {
+  if (!enabled) return null;
+  return (
+    <input
+      ref={fileInputRef}
+      type="file"
+      multiple
+      className="composer-file-input-hidden"
+      tabIndex={-1}
+      aria-hidden="true"
+      onChange={(e) => {
+        if (e.target.files && e.target.files.length > 0) {
+          onFilesSelected(e.target.files);
+        }
+        e.target.value = "";
+      }}
+    />
+  );
+}
+
+function ComposerDropOverlay({
+  visible,
+  messages,
+}: {
+  visible: boolean;
+  messages: Messages;
+}) {
+  if (!visible) return null;
+  return (
+    <div className="composer-drop-overlay" aria-live="polite">
+      <Upload size={16} />
+      <div className="composer-drop-overlay-text">
+        <span className="composer-drop-overlay-title">{messages.dropFilesOverlayTitle}</span>
+        <span className="composer-drop-overlay-sub">{messages.dropFilesOverlaySubtitle}</span>
+      </div>
     </div>
   );
 }
@@ -204,6 +634,7 @@ export function Composer({
   const [workflowMode, setWorkflowMode] = useState<WorkflowModeMeta | null>(null);
   const [cursorOffset, setCursorOffset] = useState(value.length);
   const attCounterRef = useRef(0);
+  const [focusModalOpen, setFocusModalOpen] = useState(false);
 
   const setValueAndCursor = useCallback(
     (nextText: string, nextCursor?: number) => {
@@ -225,13 +656,9 @@ export function Composer({
     [activeRef, onChange],
   );
 
-  // Focused Prompt Editor modal state (mirrors Desktop ComposerFocusDialog)
-  const [focusModalOpen, setFocusModalOpen] = useState(false);
-
   const providerMeta =
     PROVIDER_CATALOG.find((p) => p.id === providerId) ?? PROVIDER_CATALOG[0];
 
-  const activeAgentId = remoteContext?.agentId || providerId;
   const activeAgentName = useMemo(() => {
     if (remoteContext?.agentId) {
       const found = remoteContext.agents?.find((a) => a.id === remoteContext.agentId);
@@ -281,110 +708,11 @@ export function Composer({
     onUniversalCommand,
   });
 
-  const [queueCollapsed, setQueueCollapsed] = useState(false);
-
-  const canDispatchWhileBusy = Boolean(
-    busy &&
-      !heroMode &&
-      remoteContext?.allowBusyDispatch &&
-      !remoteContext.offline &&
-      shellMode === null,
-  );
-
-  const placeholder =
-    shellMode === "localOnly"
-      ? messages.shellPrivatePlaceholder
-      : shellMode === "agentAware"
-        ? messages.shellSharedPlaceholder
-        : broadcast.forkContext && broadcast.canBroadcast && broadcast.broadcastSlots.length > 0
-          ? messages.composerForkPlaceholder(broadcast.broadcastSlots.length)
-          : broadcast.broadcastEnabled &&
-              broadcast.canBroadcast &&
-              broadcast.broadcastSlots.length > 0
-            ? messages.composerBroadcastPlaceholder(broadcast.broadcastSlots.length)
-            : workflowMode
-              ? workflowMode.hintText
-              : canDispatchWhileBusy
-                ? messages.remoteBusyPlaceholder
-                : remoteContext
-                  ? messages.remoteComposerPlaceholder(remoteContext.nodeName)
-                  : messages.composerPlaceholder;
-
-  const isDisabledSend =
-    shellMode !== null
-      ? Boolean(remoteContext?.offline) ||
-        Boolean(remoteContext?.runningShell) ||
-        value.trim().length === 0
-      : Boolean(remoteContext?.offline) ||
-        attachmentsState.hasPendingUploads ||
-        (value.trim().length === 0 && attachmentsState.attachments.length === 0 && !workflowMode);
-
-  const providerOptions = useMemo<AerospaceSelectOption[]>(
-    () =>
-      PROVIDER_CATALOG.map((p) => ({
-        value: p.id,
-        label: p.label,
-        icon: <ProviderGlyph agentId={p.id} size={13} branded />,
-      })),
-    [],
-  );
-
-  const modelOptions = useMemo<AerospaceSelectOption[]>(
-    () =>
-      providerMeta.suggestedModels.map((m) => ({
-        value: m,
-        label: m,
-      })),
-    [providerMeta],
-  );
-
-  const trackOptions = useMemo<AerospaceSelectOption[]>(
-    () => [
-      { value: "auto", label: messages.trackAuto },
-      { value: "direct", label: messages.trackDirect },
-      { value: "worker", label: messages.trackWorker },
-      { value: "c2c", label: messages.trackC2C },
-    ],
-    [messages],
-  );
-
-  const remoteAgentOptions = useMemo<AerospaceSelectOption[]>(() => {
-    const agents = remoteContext?.agents ?? [];
-    if (agents.length === 0) return [];
-    return agents.map((a) => ({
-      value: a.id,
-      label: a.name || a.id,
-      icon: (
-        <ProviderGlyph
-          agentId={a.id}
-          providerKind={a.providerKind}
-          size={13}
-          branded={a.installed !== false}
-        />
-      ),
-      badge: a.installed === false ? messages.notInstalled : a.tierLabel ?? a.version ?? null,
-      disabled: a.installed === false && a.id !== remoteContext?.agentId,
-    }));
-  }, [remoteContext?.agents, remoteContext?.agentId, messages.notInstalled]);
-
-  const agentSelectLabel =
-    remoteContext?.agentMenuLabel ?? (heroMode ? messages.agentLabel : messages.switchAgentLabel);
-
   // Exact Desktop slot deduplication: max 1 model, 1 thought (+folded speed), 1 mode (+folded collab)
   const slots = useMemo(
     () => resolveRemoteConfigSlots(remoteContext?.configOptions ?? []),
     [remoteContext?.configOptions],
   );
-
-  const thoughtPhase = useMemo(
-    () =>
-      slots.thought
-        ? lunarPhaseForChoice(slots.thought.options, slots.thought.currentValue)
-        : 0.5,
-    [slots.thought],
-  );
-
-  const fastActive = isFastSpeedEnabled(slots.speed);
 
   useEffect(() => {
     const el = activeRef.current;
@@ -395,6 +723,25 @@ export function Composer({
     el.style.height = `${nextH}px`;
     el.style.overflowY = value.length > 0 && el.scrollHeight > maxH ? "auto" : "hidden";
   }, [value, activeRef, heroMode, shellMode]);
+
+  const view = resolveComposerView({
+    shellMode,
+    remoteContext,
+    remoteTheme,
+    providerId,
+    heroMode,
+    busy,
+    value,
+    workflowMode,
+    hasPendingUploads: attachmentsState.hasPendingUploads,
+    attachmentsCount: attachmentsState.attachments.length,
+    isDraggingFiles: attachmentsState.isDraggingFiles,
+    forkContext: broadcast.forkContext,
+    broadcastEnabled: broadcast.broadcastEnabled,
+    canBroadcast: broadcast.canBroadcast,
+    broadcastSlotsCount: broadcast.broadcastSlots.length,
+    messages,
+  });
 
   const handleTextChange = useCallback(
     (nextRaw: string, selectionStart: number) => {
@@ -437,7 +784,7 @@ export function Composer({
 
       if (
         overrideDispatchMode === "steer" &&
-        isDisabledSend &&
+        view.isDisabledSend &&
         remoteContext?.steerPhase === "awaiting_tool_boundary" &&
         remoteContext.onForceInterruptSteer
       ) {
@@ -445,12 +792,11 @@ export function Composer({
         return;
       }
 
-      if ((busy && !canDispatchWhileBusy) || isDisabledSend) return;
+      if ((busy && !view.canDispatchWhileBusy) || view.isDisabledSend) return;
       const dispatchMode =
-        overrideDispatchMode ?? (canDispatchWhileBusy ? "enqueue" : undefined);
+        overrideDispatchMode ?? (view.canDispatchWhileBusy ? "enqueue" : undefined);
       const forceInterrupt =
-        dispatchMode === "steer" &&
-        remoteContext?.steerPhase === "awaiting_tool_boundary";
+        dispatchMode === "steer" && remoteContext?.steerPhase === "awaiting_tool_boundary";
       const normalizedAttachments = attachmentsState.normalizeAttachmentsForSubmit();
       const activeBroadcast = broadcast.buildBroadcastSpec();
 
@@ -476,18 +822,18 @@ export function Composer({
       attachmentsState,
       broadcast,
       busy,
-      canDispatchWhileBusy,
-      isDisabledSend,
       onSubmit,
       remoteContext,
       shell,
       shellMode,
       value,
+      view.canDispatchWhileBusy,
+      view.isDisabledSend,
       workflowMode,
     ],
   );
 
-  function handleKeyDown(e: React.KeyboardEvent<HTMLTextAreaElement>) {
+  function handleKeyDown(e: KeyboardEvent<HTMLTextAreaElement>) {
     // Strict CJK IME composition guard matching polyglot-client.
     if (e.nativeEvent.isComposing || e.keyCode === 229) {
       return;
@@ -534,7 +880,7 @@ export function Composer({
     // 6. Enter to submit (Shift+Enter inserts newline; Ctrl/Cmd+Enter steers while busy)
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
-      if (canDispatchWhileBusy && (e.ctrlKey || e.metaKey)) {
+      if (view.canDispatchWhileBusy && (e.ctrlKey || e.metaKey)) {
         handleDispatchSubmit("steer");
       } else {
         handleDispatchSubmit();
@@ -542,1004 +888,212 @@ export function Composer({
     }
   }
 
-  const isLocalOnlyShell = shellMode === "localOnly";
-  const isRemoteShell = Boolean(shellMode !== null && remoteContext);
-  const remoteShellSub = remoteContext?.shellTargetLabel
-    ? `${remoteContext.shellTargetLabel} · ${isLocalOnlyShell ? messages.shellPrivateSubtitle : messages.shellSharedSubtitle}`
-    : isLocalOnlyShell
-      ? messages.shellPrivateSubtitle
-      : messages.shellSharedSubtitle;
-
-  const actionButton =
-    shellMode !== null ? (
-      <button
-        type="button"
-        className={`composer-action-btn shell-run ${isLocalOnlyShell ? "private" : "shared"}`}
-        disabled={isDisabledSend}
-        onClick={() => handleDispatchSubmit()}
-        title={messages.shellRunAction}
-        aria-label={messages.shellRunAction}
-      >
-        <Play size={13} fill="currentColor" />
-      </button>
-    ) : busy ? (
-      canDispatchWhileBusy && !isDisabledSend ? (
-        <div className="composer-busy-actions">
-          <button
-            type="button"
-            className="composer-action-btn steer"
-            onClick={() => handleDispatchSubmit("steer")}
-            title={messages.composerSteer}
-            aria-label={messages.composerSteer}
-          >
-            <CornerDownLeft size={13.5} />
-          </button>
-          <button
-            type="button"
-            className="composer-action-btn send"
-            onClick={() => handleDispatchSubmit("enqueue")}
-            title={messages.composerEnqueue}
-            aria-label={messages.composerEnqueue}
-          >
-            <ArrowUp size={15} strokeWidth={2.25} />
-          </button>
-          <button
-            type="button"
-            className="composer-action-btn stop"
-            onClick={onStop}
-            title={messages.stop}
-            aria-label={messages.stop}
-          >
-            <Square size={11.5} fill="currentColor" />
-          </button>
-        </div>
-      ) : (
-        <button
-          type="button"
-          className="composer-action-btn stop"
-          onClick={onStop}
-          title={messages.stop}
-          aria-label={messages.stop}
-        >
-          <Square size={12} fill="currentColor" />
-        </button>
-      )
-    ) : (
-      <button
-        type="button"
-        className="composer-action-btn send"
-        disabled={isDisabledSend}
-        onClick={() => handleDispatchSubmit()}
-        title={
-          broadcast.forkContext &&
-          broadcast.canBroadcast &&
-          broadcast.broadcastSlots.length > 0
-            ? messages.composerForkSendAction(broadcast.broadcastSlots.length)
-            : broadcast.broadcastEnabled &&
-                broadcast.canBroadcast &&
-                broadcast.broadcastSlots.length > 0
-              ? messages.composerBroadcastSendAction(broadcast.broadcastSlots.length)
-              : messages.send
-        }
-        aria-label={
-          broadcast.forkContext &&
-          broadcast.canBroadcast &&
-          broadcast.broadcastSlots.length > 0
-            ? messages.composerForkSendAction(broadcast.broadcastSlots.length)
-            : broadcast.broadcastEnabled &&
-                broadcast.canBroadcast &&
-                broadcast.broadcastSlots.length > 0
-              ? messages.composerBroadcastSendAction(broadcast.broadcastSlots.length)
-              : messages.send
-        }
-      >
-        <ArrowUp size={15} strokeWidth={2.25} />
-      </button>
-    );
-
-  const speedFooter =
-    slots.speed && slots.speed.options.length >= 2 ? (
-      <div className="composer-menu-toggle-row">
-        <span className="composer-menu-toggle-label">
-          <Zap size={12} className={fastActive ? "fast-bolt-active" : ""} />
-          <span>{slots.speed.name || "Fast mode"}</span>
-        </span>
-        <div className="composer-extra-choices">
-          {slots.speed.options.map((c) => (
-            <button
-              key={c.value}
-              type="button"
-              className={`composer-extra-chip ${
-                c.value === slots.speed!.currentValue ? "active" : ""
-              }`}
-              disabled={remoteContext?.updatingConfigId === slots.speed!.id}
-              onClick={() => remoteContext?.onSetConfig?.(slots.speed!.id, c.value)}
-            >
-              {c.name}
-            </button>
-          ))}
-        </div>
-      </div>
-    ) : undefined;
-
-  const collabFooter =
-    slots.collaboration && slots.collaboration.options.length >= 2 ? (
-      <div className="composer-menu-toggle-row">
-        <span className="composer-menu-toggle-label">
-          <span>{slots.collaboration.name || "Collaboration"}</span>
-        </span>
-        <div className="composer-extra-choices">
-          {slots.collaboration.options.map((c) => (
-            <button
-              key={c.value}
-              type="button"
-              className={`composer-extra-chip ${
-                c.value === slots.collaboration!.currentValue ? "active" : ""
-              }`}
-              disabled={remoteContext?.updatingConfigId === slots.collaboration!.id}
-              onClick={() =>
-                remoteContext?.onSetConfig?.(slots.collaboration!.id, c.value)
-              }
-            >
-              {c.name}
-            </button>
-          ))}
-        </div>
-      </div>
-    ) : undefined;
+  const activeModelDisplayLabel = useMemo(
+    () => resolveActiveModelDisplayLabel(remoteContext, slots, model),
+    [model, remoteContext, slots],
+  );
+  const handlePreviewAttachment = useMemo(
+    () => createAttachmentPreviewHandler(remoteContext?.onPreviewFile),
+    [remoteContext?.onPreviewFile],
+  );
 
   const controlsStrip = (
     <div className="composer-toolbar-left">
       {remoteContext ? (
-        <>
-          {remoteAgentOptions.length > 0 && remoteContext.onSwitchProvider ? (
-            <AerospaceSelect
-              ariaLabel={agentSelectLabel}
-              value={remoteContext.agentId ?? remoteAgentOptions[0].value}
-              options={remoteAgentOptions}
-              variant="ghost"
-              placement="top"
-              menuHeader={agentSelectLabel}
-              disabled={busy || Boolean(remoteContext.offline)}
-              busy={Boolean(remoteContext.switchingProvider)}
-              title={
-                remoteContext.switchingProvider
-                  ? messages.switchingAgent
-                  : agentSelectLabel
-              }
-              onChange={(nextAgent) => remoteContext.onSwitchProvider?.(nextAgent)}
-            />
-          ) : (
-            remoteContext.agentId && (
-              <span className="composer-static-agent">
-                <ProviderGlyph
-                  agentId={remoteContext.agentId}
-                  providerKind={
-                    remoteContext.agents?.find((a) => a.id === remoteContext.agentId)
-                      ?.providerKind
-                  }
-                  size={13}
-                  branded
-                />
-                <span>{remoteContext.agentId}</span>
-              </span>
-            )
-          )}
-
-          {slots.model && (
-            <>
-              <span className="composer-micro-dot" aria-hidden="true" />
-              <AerospaceSelect
-                ariaLabel={messages.modelLabel}
-                value={slots.model.currentValue}
-                options={slots.model.options.map((c) => ({
-                  value: c.value,
-                  label: c.name,
-                  description: c.description,
-                  group: c.group,
-                }))}
-                variant="ghost"
-                placement="top"
-                menuHeader={slots.model.name || messages.modelLabel}
-                disabled={Boolean(remoteContext.offline)}
-                busy={
-                  Boolean(remoteContext.switchingProvider) ||
-                  remoteContext.updatingConfigId === slots.model.id
-                }
-                title={slots.model.description || slots.model.name}
-                onChange={(val) => remoteContext.onSetConfig?.(slots.model!.id, val)}
-              />
-            </>
-          )}
-
-          {slots.thought && (
-            <>
-              <span className="composer-micro-dot" aria-hidden="true" />
-              <AerospaceSelect
-                ariaLabel={messages.reasoningEffortLabel}
-                value={slots.thought.currentValue}
-                options={slots.thought.options.map((c) => ({
-                  value: c.value,
-                  label: c.name,
-                  description: c.description,
-                  group: c.group,
-                  icon: (
-                    <LunarPhaseGlyph
-                      phase={lunarPhaseForChoice(slots.thought!.options, c.value)}
-                      size={13}
-                    />
-                  ),
-                }))}
-                variant="ghost"
-                placement="top"
-                icon={<LunarPhaseGlyph phase={thoughtPhase} size={13} />}
-                trailingBadge={
-                  fastActive ? <Zap size={10.5} className="fast-bolt-active" /> : undefined
-                }
-                menuHeader={slots.thought.name || messages.reasoningEffortLabel}
-                menuFooter={speedFooter}
-                disabled={Boolean(remoteContext.offline)}
-                busy={
-                  Boolean(remoteContext.switchingProvider) ||
-                  remoteContext.updatingConfigId === slots.thought.id
-                }
-                title={slots.thought.description || slots.thought.name}
-                onChange={(val) => remoteContext.onSetConfig?.(slots.thought!.id, val)}
-              />
-            </>
-          )}
-
-          {slots.mode && (
-            <>
-              <span className="composer-micro-dot" aria-hidden="true" />
-              <AerospaceSelect
-                ariaLabel={messages.executionModeLabel}
-                value={slots.mode.currentValue}
-                options={(() => {
-                  const base = slots.mode!.options.map((c) => ({
-                    value: c.value,
-                    label: c.name,
-                    description: c.description,
-                    group: c.group,
-                  }));
-                  if (!base.some((c) => c.value === BYPASS_PERMISSIONS_MODE_ID)) {
-                    base.push({
-                      value: BYPASS_PERMISSIONS_MODE_ID,
-                      label: locale === "zh" ? "跳过权限审批" : "Bypass Permissions",
-                      description:
-                        locale === "zh"
-                          ? "自动放行全部编辑、命令与工具调用（无需确认）"
-                          : "Auto-approve all edits, commands, and tool calls",
-                      group: null,
-                    });
-                  }
-                  return base;
-                })()}
-                variant="ghost"
-                placement="top"
-                align="right"
-                className={
-                  slots.mode.currentValue === BYPASS_PERMISSIONS_MODE_ID
-                    ? "composer-mode-bypass"
-                    : undefined
-                }
-                icon={<Shield size={11.5} />}
-                menuHeader={slots.mode.name || messages.executionModeLabel}
-                menuFooter={collabFooter}
-                disabled={Boolean(remoteContext.offline)}
-                busy={
-                  Boolean(remoteContext.switchingProvider) ||
-                  remoteContext.updatingConfigId === slots.mode.id
-                }
-                title={slots.mode.description || slots.mode.name}
-                onChange={(val) => remoteContext.onSetConfig?.(slots.mode!.id, val)}
-              />
-            </>
-          )}
-
-          {slots.extras.length > 0 && (
-            <ExtraOptionsMenu
-              options={slots.extras}
-              disabled={
-                Boolean(remoteContext.offline) ||
-                Boolean(remoteContext.switchingProvider)
-              }
-              updatingConfigId={remoteContext.updatingConfigId}
-              onSetConfig={remoteContext.onSetConfig}
-            />
-          )}
-        </>
+        <RemoteControlsStrip
+          remoteContext={remoteContext}
+          slots={slots}
+          busy={busy}
+          heroMode={heroMode}
+          locale={locale}
+          messages={messages}
+        />
       ) : (
-        <>
-          <AerospaceSelect
-            ariaLabel="Provider"
-            value={providerId}
-            options={providerOptions}
-            variant="ghost"
-            placement="top"
-            disabled={lockSessionConfig || busy}
-            onChange={onSelectProvider}
-          />
-
-          <span className="composer-micro-dot" aria-hidden="true" />
-
-          <AerospaceSelect
-            ariaLabel="Model"
-            value={model}
-            options={modelOptions}
-            variant="ghost"
-            placement="top"
-            disabled={busy}
-            onChange={onSelectModel}
-          />
-
-          {!lockSessionConfig && (
-            <>
-              <span className="composer-micro-dot" aria-hidden="true" />
-              <AerospaceSelect
-                ariaLabel="Execution Track"
-                value={modePreference}
-                options={trackOptions}
-                variant="ghost"
-                placement="top"
-                disabled={busy}
-                onChange={(val) => onSelectMode(val as ModePreference)}
-              />
-            </>
-          )}
-
-          {providerId === "gemini" && (
-            <>
-              <span className="composer-micro-dot" aria-hidden="true" />
-              <button
-                type="button"
-                className={`composer-ghost-toggle ${enableGoogleSearch ? "active" : ""}`}
-                onClick={onToggleGoogleSearch}
-                disabled={busy}
-                title={messages.googleSearch}
-              >
-                <Globe size={12.5} />
-                <span>{messages.googleSearch}</span>
-              </button>
-            </>
-          )}
-        </>
+        <CloudControlsStrip
+          providerId={providerId}
+          model={model}
+          modePreference={modePreference}
+          enableGoogleSearch={enableGoogleSearch}
+          lockSessionConfig={lockSessionConfig}
+          busy={busy}
+          onSelectProvider={onSelectProvider}
+          onSelectModel={onSelectModel}
+          onSelectMode={onSelectMode}
+          onToggleGoogleSearch={onToggleGoogleSearch}
+          messages={messages}
+        />
       )}
     </div>
   );
 
-  const modePillsAndAttachments = (
-    <>
-      {shellMode !== null && (
-        <div className="composer-mode-strip">
-          <button
-            type="button"
-            className={`composer-shell-pill ${isRemoteShell ? "remote" : isLocalOnlyShell ? "private" : "shared"}`}
-            title={isLocalOnlyShell ? messages.shellToggleToShared : messages.shellToggleToPrivate}
-            onClick={shell.toggleShellPrivacy}
-          >
-            {isRemoteShell ? (
-              <Satellite size={12.5} />
-            ) : isLocalOnlyShell ? (
-              <EyeOff size={12.5} />
-            ) : (
-              <Terminal size={12.5} />
-            )}
-            <span className="composer-shell-pill-label">
-              {isLocalOnlyShell ? messages.shellPrivatePill : messages.shellSharedPill}
-            </span>
-            <span className="composer-shell-pill-sub">{remoteShellSub}</span>
-          </button>
-          <button
-            type="button"
-            className="composer-mode-exit-btn"
-            title={messages.shellExitTooltip}
-            aria-label={messages.shellExitTooltip}
-            onClick={shell.exitShellMode}
-          >
-            <X size={12} />
-          </button>
-        </div>
-      )}
-
-      {shellMode === null && workflowMode !== null && (
-        <div className="composer-mode-strip">
-          <div className="composer-workflow-pill">
-            <WorkflowModeIcon id={workflowMode.id} />
-            <span className="composer-workflow-pill-label">{workflowMode.label}</span>
-            <span className="composer-workflow-pill-sub">{workflowMode.subtitle}</span>
-            <button
-              type="button"
-              className="composer-workflow-exit-btn"
-              aria-label={`Exit ${workflowMode.label}`}
-              onClick={() => {
-                setWorkflowMode(null);
-                activeRef.current?.focus();
-              }}
-            >
-              <X size={11.5} />
-            </button>
-          </div>
-        </div>
-      )}
-
-      {broadcast.isMultiTargetPanelOpen && (
-        <div
-          className={`composer-broadcast-strip ${broadcast.forkContext ? "is-fork-context" : ""}`}
-          data-testid={broadcast.forkContext ? "composer-fork-strip" : "composer-broadcast-strip"}
-        >
-          {broadcast.forkContext && (
-            <div className="composer-fork-header-row" data-testid="composer-fork-context-banner">
-              <span className="composer-fork-badge">
-                <GitBranch size={11.5} />
-                <span>{messages.composerForkStripTitle(broadcast.forkContext.turnIndex)}</span>
-              </span>
-              {broadcast.forkContext.snippet && (
-                <span className="composer-fork-snippet" title={broadcast.forkContext.snippet}>
-                  · {broadcast.forkContext.snippet}
-                </span>
-              )}
-              <button
-                type="button"
-                className="composer-mode-exit-btn"
-                title={messages.composerForkDismissTooltip}
-                aria-label={messages.composerForkDismissTooltip}
-                onClick={() => remoteContext?.onDismissForkContext?.()}
-              >
-                <X size={12} />
-              </button>
-            </div>
-          )}
-
-          <div className="composer-broadcast-row">
-            <span className="composer-broadcast-label">
-              {!broadcast.forkContext && <GitBranch size={11.5} />}
-              <span>{messages.composerBroadcastTargetsLabel}</span>
-              <span className="composer-broadcast-meta mono">
-                {messages.composerBroadcastTargetsCount(broadcast.broadcastSlots.length)} ·{" "}
-                {messages.composerBroadcastMaxTargetsHint}
-              </span>
-            </span>
-            {!broadcast.forkContext && (
-              <button
-                type="button"
-                className="composer-mode-exit-btn"
-                style={{ marginLeft: "auto" }}
-                aria-label={messages.cancel}
-                onClick={broadcast.dismissBroadcastPanel}
-              >
-                <X size={12} />
-              </button>
-            )}
-          </div>
-
-          <BroadcastSlotPicker
-            agents={broadcast.availableBroadcastAgents}
-            slots={broadcast.broadcastSlots}
-            onChangeSlots={broadcast.handleChangeBroadcastSlots}
-            disabled={Boolean(remoteContext?.offline)}
-            messages={messages}
-          />
-
-          <div className="composer-broadcast-row composer-broadcast-policy-row">
-            <span className="composer-broadcast-label">
-              {messages.composerBroadcastPolicyLabel}
-            </span>
-            <div
-              className="composer-broadcast-segmented"
-              role="group"
-              aria-label={messages.composerBroadcastPolicyLabel}
-            >
-              {(
-                [
-                  { id: "direct", label: messages.composerBroadcastPolicyDirect },
-                  { id: "manual", label: messages.composerBroadcastPolicyManual },
-                ] as const
-              ).map((opt) => (
-                <button
-                  key={opt.id}
-                  type="button"
-                  className={`composer-broadcast-seg-btn ${broadcast.broadcastReturnPolicy === opt.id ? "active" : ""}`}
-                  aria-pressed={broadcast.broadcastReturnPolicy === opt.id}
-                  onClick={() => broadcast.selectBroadcastReturnPolicy(opt.id)}
-                >
-                  {opt.label}
-                </button>
-              ))}
-            </div>
-          </div>
-          <div className="composer-broadcast-hint">
-            {broadcast.broadcastReturnPolicy === "direct"
-              ? messages.composerBroadcastHintDirect
-              : messages.composerBroadcastHintManual}
-          </div>
-        </div>
-      )}
-
-      {shellMode === null && attachmentsState.nonQuoteAttachments.length > 0 && (
-        <ComposerAttachmentStrip
-          attachments={attachmentsState.nonQuoteAttachments}
-          messages={messages}
-          onRemove={attachmentsState.handleRemoveAttachment}
-          onRetryAttachment={attachmentsState.handleRetryAttachment}
-          onClickAttachment={
-            remoteContext?.onPreviewFile
-              ? (att) => {
-                  const targetPath = att.path || att.relativePath;
-                  if (targetPath && (att.kind === "file" || att.kind === "image")) {
-                    remoteContext.onPreviewFile?.(targetPath);
-                  }
-                }
-              : undefined
-          }
-        />
-      )}
-
-      {shellMode === null && attachmentsState.quoteAttachments.length > 0 && (
-        <ComposerQuoteCommentList
-          quotes={attachmentsState.quoteAttachments}
-          messages={messages}
-          autoFocusQuoteId={attachmentsState.latestAddedQuoteId}
-          onCommentChanged={attachmentsState.handleUpdateQuoteComment}
-          onRemove={attachmentsState.handleRemoveAttachment}
-          onJumpToQuote={onJumpToQuote}
-          onSubmit={() => handleDispatchSubmit()}
-        />
-      )}
-    </>
+  const actionButton = (
+    <ComposerActionButton
+      shellMode={shellMode}
+      busy={busy}
+      canDispatchWhileBusy={view.canDispatchWhileBusy}
+      isDisabledSend={view.isDisabledSend}
+      forkContext={broadcast.forkContext}
+      broadcastEnabled={broadcast.broadcastEnabled}
+      canBroadcast={broadcast.canBroadcast}
+      broadcastSlotsCount={broadcast.broadcastSlots.length}
+      onDispatchSubmit={handleDispatchSubmit}
+      onStop={onStop}
+      messages={messages}
+    />
   );
-
-  const activePopover = shell.hasShellCompletion && shell.shellCompletion ? (
-    <ShellCompletionPopover
-      items={shell.shellCompletion.items}
-      prefix={shell.shellCompletion.prefix}
-      selectedIndex={shell.shellCompIdx}
-      messages={messages}
-      onHover={shell.setShellCompIdx}
-      onSelect={(item) => shell.applyShellCompletionItem(shell.shellCompletion!, item)}
-    />
-  ) : completion.hasSlashPopover ? (
-    <SlashCommandPopover
-      catalog={completion.slashCatalog}
-      selectedIndex={completion.slashSelectedIdx}
-      agentId={activeAgentId}
-      agentName={activeAgentName}
-      messages={messages}
-      onHover={completion.setSlashSelectedIdx}
-      onSelect={completion.handleSelectSlashEntry}
-    />
-  ) : completion.hasMentionPopover && completion.activeMention ? (
-    <MentionPickerPopover
-      query={completion.activeMention.query}
-      sessions={completion.mentionSessions}
-      files={completion.mentionFiles}
-      loading={completion.mentionScanning}
-      selectedIndex={completion.mentionSelectedIdx}
-      messages={messages}
-      onHover={completion.setMentionSelectedIdx}
-      onSelectSession={completion.handleSelectMentionSession}
-      onSelectFile={(item) => completion.handleSelectMentionFile(item, false)}
-    />
-  ) : null;
-
-  const hasHighlightLayer =
-    shellMode !== null && shell.shellSegments.length > 0 && shell.shellSpans.length > 0;
 
   const textareaElement = (
-    <div className={`composer-input-row ${shellMode !== null ? "shell-active" : ""}`}>
-      {shellMode !== null && (
-        <span
-          className={`composer-shell-prefix ${isRemoteShell ? "remote" : isLocalOnlyShell ? "private" : "shared"}`}
-          aria-hidden="true"
-        >
-          {isLocalOnlyShell ? "!! $" : "! $"}
-        </span>
-      )}
-      <div className="composer-input-stack">
-        {hasHighlightLayer && (
-          <div className={`composer-shell-highlight ${heroMode ? "hero" : "docked"}`} aria-hidden="true">
-            {shell.shellSegments.map((seg, idx) => (
-              <span
-                key={idx}
-                style={{
-                  color: seg.color,
-                  backgroundColor: seg.background,
-                  fontWeight: seg.bold ? 600 : undefined,
-                  fontStyle: seg.italic ? "italic" : undefined,
-                  textDecoration: seg.underline ? "underline" : undefined,
-                  opacity: seg.faint ? 0.65 : undefined,
-                }}
-              >
-                {seg.text}
-              </span>
-            ))}
-            {value.endsWith("\n") ? " " : null}
-          </div>
-        )}
-        <textarea
-          ref={activeRef}
-          className={`composer-textarea ${heroMode ? "hero" : "docked"} ${
-            shellMode !== null ? "shell-mono" : ""
-          } ${hasHighlightLayer ? "has-shell-highlight" : ""}`}
-          placeholder={placeholder}
-          value={value}
-          onChange={(e) => handleTextChange(e.target.value, e.target.selectionStart ?? e.target.value.length)}
-          onSelect={(e) => handleCursorSelectionChange(e.currentTarget)}
-          onClick={(e) => handleCursorSelectionChange(e.currentTarget)}
-          onPaste={attachmentsState.handlePaste}
-          onKeyDown={handleKeyDown}
-          rows={heroMode ? 3 : 1}
-          disabled={Boolean(remoteContext?.offline)}
-          aria-label={placeholder}
-        />
-      </div>
-    </div>
-  );
-
-  const isRemoteUplinkCard =
-    shellMode === null && Boolean(remoteTheme ?? remoteContext);
-  const shellCardClass =
-    shellMode !== null
-      ? `shell-mode ${isRemoteShell ? "shell-remote" : isLocalOnlyShell ? "shell-private" : "shell-shared"}`
-      : workflowMode !== null
-        ? "workflow-mode"
-        : isRemoteUplinkCard
-          ? "remote-uplink"
-          : "";
-
-  const activeModelDisplayLabel = useMemo(() => {
-    if (remoteContext) {
-      if (slots.model?.currentValue) {
-        return (
-          slots.model.options.find((c) => c.value === slots.model!.currentValue)?.name ||
-          slots.model.currentValue
-        );
-      }
-      return null;
-    }
-    return model || null;
-  }, [model, remoteContext, slots.model]);
-
-  const attachFilesButton =
-    shellMode === null && remoteContext?.onUploadFile ? (
-      <button
-        type="button"
-        className="composer-ghost-icon-btn composer-attach-btn"
-        disabled={Boolean(remoteContext.offline)}
-        title={messages.attachFilesTooltip}
-        aria-label={messages.attachFilesAction}
-        onClick={attachmentsState.openFilePicker}
-      >
-        <Paperclip size={13.5} />
-      </button>
-    ) : null;
-
-  const hiddenFileInput = remoteContext?.onUploadFile ? (
-    <input
-      ref={attachmentsState.fileInputRef}
-      type="file"
-      multiple
-      className="composer-file-input-hidden"
-      tabIndex={-1}
-      aria-hidden="true"
-      onChange={(e) => {
-        if (e.target.files && e.target.files.length > 0) {
-          attachmentsState.enqueueLocalFiles(e.target.files);
-        }
-        e.target.value = "";
-      }}
-    />
-  ) : null;
-
-  const dropOverlay = attachmentsState.isDraggingFiles ? (
-    <div className="composer-drop-overlay" aria-live="polite">
-      <Upload size={16} />
-      <div className="composer-drop-overlay-text">
-        <span className="composer-drop-overlay-title">{messages.dropFilesOverlayTitle}</span>
-        <span className="composer-drop-overlay-sub">{messages.dropFilesOverlaySubtitle}</span>
-      </div>
-    </div>
-  ) : null;
-
-  const focusExpandButton =
-    shellMode === null ? (
-      <button
-        type="button"
-        className="composer-ghost-icon-btn composer-focus-expand-btn"
-        disabled={Boolean(remoteContext?.offline)}
-        title={messages.focusModeTooltip}
-        aria-label={messages.focusModeOpen}
-        onClick={() => setFocusModalOpen(true)}
-      >
-        <Maximize2 size={13} />
-      </button>
-    ) : null;
-
-  const queuedPrompts = (remoteContext?.queuedPrompts ?? []).filter(
-    (item) => !item.isChildCompletionNotification,
-  );
-  const isQueuePaused = Boolean(remoteContext?.isQueuePaused);
-  const steerPhase = remoteContext?.steerPhase ?? "idle";
-  const steerBuffer = remoteContext?.steerBuffer ?? [];
-  const runningBackgroundTasks = (remoteContext?.backgroundTasks ?? []).filter(
-    (t) => t.status === "running",
-  );
-
-  const backgroundTasksStrip =
-    !heroMode && runningBackgroundTasks.length > 0 ? (
-      <div className="composer-bg-tasks-strip" data-testid="background-tasks-strip">
-        {runningBackgroundTasks.map((task) => (
-          <span key={task.id} className="composer-bg-task-chip" title={task.title}>
-            <Clock size={11} />
-            <span className="composer-bg-task-kind">
-              {messages.backgroundTaskRunningLabel}
-            </span>
-            <span className="composer-bg-task-title">{task.title}</span>
-          </span>
-        ))}
-      </div>
-    ) : null;
-
-  const steerBufferStrip =
-    !heroMode && (steerPhase !== "idle" || steerBuffer.length > 0) ? (
-      <div
-        className={`composer-steer-strip ${
-          steerPhase === "awaiting_tool_boundary" ? "is-awaiting" : "is-cancelling"
-        }`}
-        data-testid="steer-buffer-strip"
-      >
-        <div className="composer-steer-main">
-          <CornerDownLeft size={12.5} />
-          <span className="composer-steer-status">
-            {steerPhase === "awaiting_tool_boundary"
-              ? messages.steerAwaitingToolBoundary
-              : messages.steerCancelling}
-          </span>
-          {steerBuffer[0]?.text && (
-            <span className="composer-steer-preview" title={steerBuffer[0].text}>
-              {steerBuffer[0].text}
-            </span>
-          )}
-          {steerBuffer.length > 1 && (
-            <span className="composer-queue-badge">+{steerBuffer.length - 1}</span>
-          )}
-        </div>
-        {steerPhase === "awaiting_tool_boundary" &&
-          remoteContext?.onForceInterruptSteer && (
-            <button
-              type="button"
-              className="composer-steer-force-btn"
-              disabled={Boolean(remoteContext.offline)}
-              onClick={() => remoteContext.onForceInterruptSteer?.()}
-            >
-              <CornerDownLeft size={11} />
-              <span>{messages.steerForceInterruptNow}</span>
-            </button>
-          )}
-      </div>
-    ) : null;
-
-  const queueStrip =
-    !heroMode && queuedPrompts.length > 0 ? (
-      <div className="composer-queue-strip">
-        <div className="composer-queue-header">
-          <button
-            type="button"
-            className="composer-queue-toggle"
-            aria-expanded={!queueCollapsed}
-            onClick={() => setQueueCollapsed((prev) => !prev)}
-          >
-            {queueCollapsed ? <ChevronRight size={12} /> : <ChevronDown size={12} />}
-            <span className="composer-queue-title">
-              {messages.queueHeaderCount(queuedPrompts.length)}
-            </span>
-            <span className={`composer-queue-hint ${isQueuePaused ? "is-paused" : ""}`}>
-              {isQueuePaused ? messages.queuePausedLabel : messages.queueAutoSendHint}
-            </span>
-          </button>
-
-          {remoteContext?.onControlQueue && (
-            <div className="composer-queue-header-actions">
-              <button
-                type="button"
-                className="composer-queue-ctrl-btn"
-                disabled={Boolean(remoteContext.offline)}
-                onClick={() =>
-                  remoteContext.onControlQueue?.(isQueuePaused ? "resume" : "pause")
-                }
-              >
-                {isQueuePaused ? <Play size={11} /> : <Pause size={11} />}
-                <span>
-                  {isQueuePaused ? messages.queueResumeAction : messages.queuePauseAction}
-                </span>
-              </button>
-              <button
-                type="button"
-                className="composer-queue-ctrl-btn danger"
-                disabled={Boolean(remoteContext.offline)}
-                onClick={() => remoteContext.onControlQueue?.("clear")}
-              >
-                <span>{messages.queueClearAction}</span>
-              </button>
-            </div>
-          )}
-        </div>
-
-        {!queueCollapsed && (
-          <div className="composer-queue-items">
-            {queuedPrompts.map((item, idx) => (
-              <div key={item.id} className="composer-queue-item">
-                <span className="composer-queue-index">{idx + 1}</span>
-                <span className="composer-queue-text" title={item.text}>
-                  {item.workflowModeName ? `/${item.workflowModeName} ` : ""}
-                  {item.text}
-                </span>
-                {item.configOverrides?.model && (
-                  <span className="composer-queue-badge model">
-                    {item.configOverrides.model}
-                  </span>
-                )}
-                {item.attachments && item.attachments.length > 0 && (
-                  <span className="composer-queue-badge">
-                    <Paperclip size={10} />
-                    {item.attachments.length}
-                  </span>
-                )}
-                {remoteContext?.onControlQueue && (
-                  <div className="composer-queue-item-actions">
-                    <button
-                      type="button"
-                      className="composer-queue-icon-btn remove"
-                      disabled={Boolean(remoteContext.offline)}
-                      title={messages.queueRemoveTooltip}
-                      aria-label={messages.queueRemoveTooltip}
-                      onClick={() =>
-                        remoteContext.onControlQueue?.("remove", { itemId: item.id })
-                      }
-                    >
-                      <X size={11.5} />
-                    </button>
-                  </div>
-                )}
-              </div>
-            ))}
-          </div>
-        )}
-      </div>
-    ) : null;
-
-  const focusModal = (
-    <ComposerFocusModal
-      open={focusModalOpen}
+    <ComposerTextareaInput
+      activeRef={activeRef}
+      heroMode={heroMode}
+      shellMode={shellMode}
+      isRemoteShell={view.isRemoteShell}
+      isLocalOnlyShell={view.isLocalOnlyShell}
+      shellSegments={shell.shellSegments}
+      hasShellSpans={shell.shellSpans.length > 0}
+      placeholder={view.placeholder}
       value={value}
-      onChange={onChange}
-      onClose={() => {
-        setFocusModalOpen(false);
-        window.requestAnimationFrame(() => activeRef.current?.focus());
-      }}
-      onSubmit={() => handleDispatchSubmit()}
-      onSteer={canDispatchWhileBusy ? () => handleDispatchSubmit("steer") : undefined}
-      onStop={onStop}
+      isOffline={view.isOffline}
+      onTextChange={handleTextChange}
+      onCursorSelectionChange={handleCursorSelectionChange}
       onPaste={attachmentsState.handlePaste}
-      busy={busy}
-      canDispatchWhileBusy={canDispatchWhileBusy}
-      disabledSend={isDisabledSend}
-      agentId={activeAgentId}
-      agentName={activeAgentName}
-      modelLabel={activeModelDisplayLabel}
-      remoteNodeName={remoteContext?.nodeName ?? null}
-      workflowMode={workflowMode}
-      onClearWorkflowMode={() => setWorkflowMode(null)}
-      attachments={attachmentsState.attachments}
-      onRemoveAttachment={attachmentsState.handleRemoveAttachment}
-      onUpdateQuoteComment={attachmentsState.handleUpdateQuoteComment}
-      onJumpToQuote={onJumpToQuote}
-      onRetryAttachment={attachmentsState.handleRetryAttachment}
-      onPickFiles={attachmentsState.openFilePicker}
-      canPickFiles={attachmentsState.canUploadFiles}
-      onClickAttachment={
-        remoteContext?.onPreviewFile
-          ? (att) => {
-              const targetPath = att.path || att.relativePath;
-              if (targetPath && (att.kind === "file" || att.kind === "image")) {
-                remoteContext.onPreviewFile?.(targetPath);
-              }
-            }
-          : undefined
-      }
-      messages={messages}
+      onKeyDown={handleKeyDown}
     />
   );
-
-  const broadcastToggleButton =
-    remoteContext && broadcast.canBroadcast ? (
-      <button
-        type="button"
-        data-testid="composer-broadcast-toggle"
-        className={`composer-ghost-toggle composer-broadcast-toggle-btn ${
-          broadcast.isMultiTargetPanelOpen ? "active" : ""
-        }`}
-        disabled={Boolean(remoteContext.offline)}
-        aria-label={messages.composerBroadcastTooltip}
-        title={messages.composerBroadcastTooltip}
-        onClick={broadcast.toggleBroadcastMode}
-      >
-        <GitBranch size={12.5} />
-        <span className="composer-broadcast-toggle-label">
-          {messages.composerBroadcastToggle}
-        </span>
-        {broadcast.isMultiTargetPanelOpen && broadcast.broadcastSlots.length > 0 && (
-          <span className="composer-broadcast-toggle-count">
-            {broadcast.broadcastSlots.length}
-          </span>
-        )}
-      </button>
-    ) : null;
-
-  if (heroMode) {
-    return (
-      <div className="composer-anchor">
-        {hiddenFileInput}
-        {activePopover}
-        <div
-          className={`composer-card hero ${shellCardClass} ${busy ? "is-busy" : ""} ${
-            attachmentsState.isDraggingFiles ? "is-drag-over" : ""
-          }`}
-          onDragEnter={attachmentsState.handleDragEnter}
-          onDragOver={attachmentsState.handleDragOver}
-          onDragLeave={attachmentsState.handleDragLeave}
-          onDrop={attachmentsState.handleDrop}
-        >
-          {dropOverlay}
-          {modePillsAndAttachments}
-          <div className="composer-hero-input-wrap">{textareaElement}</div>
-          <div className="composer-toolbar hero">
-            {controlsStrip}
-            <div className="composer-toolbar-right">
-              {broadcastToggleButton}
-              {attachFilesButton}
-              {focusExpandButton}
-              {actionButton}
-            </div>
-          </div>
-        </div>
-        {focusModal}
-      </div>
-    );
-  }
 
   return (
     <div className="composer-anchor">
-      {hiddenFileInput}
-      {activePopover}
-      {backgroundTasksStrip}
-      {steerBufferStrip}
-      {queueStrip}
+      <ComposerHiddenFileInput
+        enabled={Boolean(remoteContext?.onUploadFile)}
+        fileInputRef={attachmentsState.fileInputRef}
+        onFilesSelected={attachmentsState.enqueueLocalFiles}
+      />
+      <ComposerActivePopover
+        hasShellCompletion={shell.hasShellCompletion}
+        shellCompletion={shell.shellCompletion}
+        shellCompIdx={shell.shellCompIdx}
+        onShellHover={shell.setShellCompIdx}
+        onShellSelect={shell.applyShellCompletionItem}
+        hasSlashPopover={completion.hasSlashPopover}
+        slashCatalog={completion.slashCatalog}
+        slashSelectedIdx={completion.slashSelectedIdx}
+        onSlashHover={completion.setSlashSelectedIdx}
+        onSlashSelect={completion.handleSelectSlashEntry}
+        hasMentionPopover={completion.hasMentionPopover}
+        activeMention={completion.activeMention}
+        mentionSessions={completion.mentionSessions}
+        mentionFiles={completion.mentionFiles}
+        mentionScanning={completion.mentionScanning}
+        mentionSelectedIdx={completion.mentionSelectedIdx}
+        onMentionHover={completion.setMentionSelectedIdx}
+        onSelectMentionSession={completion.handleSelectMentionSession}
+        onSelectMentionFile={(item) => completion.handleSelectMentionFile(item, false)}
+        activeAgentId={view.activeAgentId}
+        activeAgentName={activeAgentName}
+        messages={messages}
+      />
+      <ComposerBusyStatusStrips
+        heroMode={heroMode}
+        remoteContext={remoteContext}
+        messages={messages}
+      />
       <div
-        className={`composer-card docked ${shellCardClass} ${busy ? "is-busy" : ""} ${
-          canDispatchWhileBusy ? "can-busy-dispatch" : ""
-        } ${attachmentsState.isDraggingFiles ? "is-drag-over" : ""}`}
+        className={view.cardClassName}
         onDragEnter={attachmentsState.handleDragEnter}
         onDragOver={attachmentsState.handleDragOver}
         onDragLeave={attachmentsState.handleDragLeave}
         onDrop={attachmentsState.handleDrop}
       >
-        {dropOverlay}
-        {modePillsAndAttachments}
-        <div className="composer-docked-row">
-          {textareaElement}
-          {actionButton}
-        </div>
-        <div className="composer-toolbar docked">
-          {controlsStrip}
-          <div className="composer-toolbar-right">
-            {broadcastToggleButton}
-            {attachFilesButton}
-            {focusExpandButton}
+        <ComposerDropOverlay visible={attachmentsState.isDraggingFiles} messages={messages} />
+        <ComposerModeStrips
+          shellMode={shellMode}
+          isRemoteShell={view.isRemoteShell}
+          remoteShellSub={view.remoteShellSub}
+          onToggleShellPrivacy={shell.toggleShellPrivacy}
+          onExitShellMode={shell.exitShellMode}
+          workflowMode={workflowMode}
+          onExitWorkflowMode={() => {
+            setWorkflowMode(null);
+            activeRef.current?.focus();
+          }}
+          isMultiTargetPanelOpen={broadcast.isMultiTargetPanelOpen}
+          forkContext={broadcast.forkContext}
+          availableBroadcastAgents={broadcast.availableBroadcastAgents}
+          broadcastSlots={broadcast.broadcastSlots}
+          broadcastReturnPolicy={broadcast.broadcastReturnPolicy}
+          onChangeBroadcastSlots={broadcast.handleChangeBroadcastSlots}
+          onSelectBroadcastReturnPolicy={broadcast.selectBroadcastReturnPolicy}
+          onDismissBroadcastPanel={broadcast.dismissBroadcastPanel}
+          onDismissForkContext={remoteContext?.onDismissForkContext}
+          offline={view.isOffline}
+          nonQuoteAttachments={attachmentsState.nonQuoteAttachments}
+          quoteAttachments={attachmentsState.quoteAttachments}
+          latestAddedQuoteId={attachmentsState.latestAddedQuoteId}
+          onRemoveAttachment={attachmentsState.handleRemoveAttachment}
+          onRetryAttachment={attachmentsState.handleRetryAttachment}
+          onUpdateQuoteComment={attachmentsState.handleUpdateQuoteComment}
+          onPreviewFile={remoteContext?.onPreviewFile}
+          onJumpToQuote={onJumpToQuote}
+          onSubmit={() => handleDispatchSubmit()}
+          messages={messages}
+        />
+        {heroMode ? (
+          <div className="composer-hero-input-wrap">{textareaElement}</div>
+        ) : (
+          <div className="composer-docked-row">
+            {textareaElement}
+            {actionButton}
           </div>
+        )}
+        <div className={`composer-toolbar ${heroMode ? "hero" : "docked"}`}>
+          {controlsStrip}
+          <ComposerToolbarRightActions
+            hasRemoteContext={Boolean(remoteContext)}
+            canBroadcast={broadcast.canBroadcast}
+            isMultiTargetPanelOpen={broadcast.isMultiTargetPanelOpen}
+            broadcastSlotsCount={broadcast.broadcastSlots.length}
+            onToggleBroadcast={broadcast.toggleBroadcastMode}
+            shellMode={shellMode}
+            hasUploadHandler={Boolean(remoteContext?.onUploadFile)}
+            onOpenFilePicker={attachmentsState.openFilePicker}
+            onOpenFocusModal={() => setFocusModalOpen(true)}
+            isOffline={view.isOffline}
+            messages={messages}
+            trailingAction={heroMode ? actionButton : undefined}
+          />
         </div>
       </div>
-      {focusModal}
+      <ComposerFocusModal
+        open={focusModalOpen}
+        value={value}
+        onChange={onChange}
+        onClose={() => {
+          setFocusModalOpen(false);
+          window.requestAnimationFrame(() => activeRef.current?.focus());
+        }}
+        onSubmit={() => handleDispatchSubmit()}
+        onSteer={view.canDispatchWhileBusy ? () => handleDispatchSubmit("steer") : undefined}
+        onStop={onStop}
+        onPaste={attachmentsState.handlePaste}
+        busy={busy}
+        canDispatchWhileBusy={view.canDispatchWhileBusy}
+        disabledSend={view.isDisabledSend}
+        agentId={view.activeAgentId}
+        agentName={activeAgentName}
+        modelLabel={activeModelDisplayLabel}
+        remoteNodeName={remoteContext?.nodeName ?? null}
+        workflowMode={workflowMode}
+        onClearWorkflowMode={() => setWorkflowMode(null)}
+        attachments={attachmentsState.attachments}
+        onRemoveAttachment={attachmentsState.handleRemoveAttachment}
+        onUpdateQuoteComment={attachmentsState.handleUpdateQuoteComment}
+        onJumpToQuote={onJumpToQuote}
+        onRetryAttachment={attachmentsState.handleRetryAttachment}
+        onPickFiles={attachmentsState.openFilePicker}
+        canPickFiles={attachmentsState.canUploadFiles}
+        onClickAttachment={handlePreviewAttachment}
+        messages={messages}
+      />
     </div>
   );
 }
