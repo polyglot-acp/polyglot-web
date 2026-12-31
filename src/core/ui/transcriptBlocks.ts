@@ -2,11 +2,13 @@ import type {
   AssistantMessageEntry,
   ChildCompletionEntry,
   CompactionEntry,
+  HostTurnMeta,
   LocalShellEntry,
   ProviderHandoffEntry,
   ThoughtEntry,
   ToolCallEntry,
   TranscriptEntry,
+  TurnPresentation,
   UserPromptEntry,
 } from "../api/types";
 
@@ -60,10 +62,39 @@ export type TranscriptBlock =
       entries: AssistantMessageEntry[];
     }
   | {
+      kind: "host_turn_pill";
+      key: string;
+      hostTurnId: string;
+      turnMeta: HostTurnMeta;
+      entries: TranscriptEntry[];
+    }
+  | {
       kind: "trace";
       key: string;
       items: TraceItem[];
     };
+
+export function getEntryTurnMeta(entry: TranscriptEntry): HostTurnMeta | null {
+  if (
+    entry.type === "user_prompt" ||
+    entry.type === "assistant_message" ||
+    entry.type === "thought" ||
+    entry.type === "tool_call"
+  ) {
+    return entry.turnMeta ?? null;
+  }
+  return null;
+}
+
+export function resolveHostTurnPresentation(
+  meta: HostTurnMeta | null | undefined,
+): TurnPresentation {
+  if (!meta) return "bubble";
+  if (meta.presentation === "bubble" || meta.presentation === "pill" || meta.presentation === "hidden") {
+    return meta.presentation;
+  }
+  return meta.origin === "host" ? "pill" : "bubble";
+}
 
 export interface ToolDiffStats {
   added: number;
@@ -118,6 +149,8 @@ export interface GroupTranscriptBlocksOptions {
   includeDetached?: boolean;
   /** When false, omits `thought` entries from grouped trace blocks (pure display-layer filter). */
   showThoughts?: boolean;
+  /** When true, includes `turnMeta.presentation === "hidden"` maintenance entries. */
+  includeHiddenHostTurns?: boolean;
 }
 
 export function groupTranscriptBlocks(
@@ -130,6 +163,7 @@ export function groupTranscriptBlocks(
   const targetBranchId = options?.branchId ?? null;
   const includeDetached = options?.includeDetached ?? false;
   const showThoughts = options?.showThoughts ?? true;
+  const includeHiddenHostTurns = options?.includeHiddenHostTurns ?? false;
 
   let currentTrace: { key: string; items: TraceItem[] } | null = null;
 
@@ -150,7 +184,12 @@ export function groupTranscriptBlocks(
     if (!includeDetached && entry.detached) {
       continue;
     }
-    if (!showThoughts && entry.type === "thought") {
+    const turnMeta = getEntryTurnMeta(entry);
+    const presentation = resolveHostTurnPresentation(turnMeta);
+    if (presentation === "hidden" && !includeHiddenHostTurns) {
+      continue;
+    }
+    if (!showThoughts && entry.type === "thought" && presentation !== "pill") {
       continue;
     }
     if (targetBranchId) {
@@ -163,6 +202,40 @@ export function groupTranscriptBlocks(
 
   for (let i = 0; i < filteredEntries.length; i += 1) {
     const entry = filteredEntries[i];
+    const turnMeta = getEntryTurnMeta(entry);
+    if (!targetBranchId && turnMeta && resolveHostTurnPresentation(turnMeta) === "pill") {
+      flushTrace();
+      const groupId = turnMeta.hostTurnId?.trim() || entry.id || `host:${i}`;
+      const grouped: TranscriptEntry[] = [entry];
+      let resolvedMeta: HostTurnMeta = turnMeta;
+      let j = i + 1;
+      while (j < filteredEntries.length) {
+        const next = filteredEntries[j];
+        const nextMeta = getEntryTurnMeta(next);
+        if (!nextMeta || resolveHostTurnPresentation(nextMeta) !== "pill") {
+          break;
+        }
+        const nextGroupId = nextMeta.hostTurnId?.trim() || next.id || `host:${j}`;
+        if (nextGroupId !== groupId) {
+          break;
+        }
+        grouped.push(next);
+        if (!resolvedMeta.pillMeta && nextMeta.pillMeta) {
+          resolvedMeta = nextMeta;
+        }
+        j += 1;
+      }
+      blocks.push({
+        kind: "host_turn_pill",
+        key: makeUniqueKey(`host:${groupId}`, seenBlockKeys),
+        hostTurnId: groupId,
+        turnMeta: resolvedMeta,
+        entries: grouped,
+      });
+      i = j - 1;
+      continue;
+    }
+
     if (entry.type === "thought" || entry.type === "tool_call") {
       if (!currentTrace) {
         currentTrace = {
@@ -477,6 +550,10 @@ export function estimateBlockHeight(block: TranscriptBlock | undefined): number 
       }
     }
     return Math.max(32, h);
+  }
+
+  if (block.kind === "host_turn_pill") {
+    return 42;
   }
 
   if (block.kind === "merge_group") {

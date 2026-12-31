@@ -2,6 +2,8 @@ import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useStat
 import type { RefObject } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import {
+  ChevronDown,
+  ChevronRight,
   Columns2,
   GitBranch,
   GitMerge,
@@ -10,13 +12,19 @@ import {
   Loader2,
   MessageSquarePlus,
   Quote,
+  RefreshCw,
   Rows3,
+  SlidersHorizontal,
+  Sparkles,
+  Tag,
+  Type,
 } from "lucide-react";
 
 import type {
   AssistantMessageEntry,
   ComposerAttachment,
   EntryDetailController,
+  HostTurnMeta,
   HubNodeAgent,
   HubNodeInfo,
   PromptAttachmentSummary,
@@ -592,6 +600,97 @@ function MainlineMergeGroupCard({
   );
 }
 
+function resolveHostTurnIcon(token?: string | null) {
+  switch (token?.trim().toLowerCase()) {
+    case "sparkle":
+    case "sparkles":
+    case "distill":
+      return Sparkles;
+    case "tag":
+    case "folder":
+    case "taxonomy":
+      return Tag;
+    case "sync":
+    case "refresh":
+      return RefreshCw;
+    case "title":
+    case "edit":
+      return Type;
+    default:
+      return SlidersHorizontal;
+  }
+}
+
+function HostTurnPillCard({
+  hostTurnId,
+  turnMeta,
+  entries,
+  sessionSettled,
+}: {
+  hostTurnId: string;
+  turnMeta: HostTurnMeta;
+  entries: TranscriptEntry[];
+  sessionSettled?: boolean;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const label = turnMeta.pillMeta?.label?.trim() || "Host maintenance";
+  const Icon = resolveHostTurnIcon(turnMeta.pillMeta?.icon);
+  const isRunning =
+    !sessionSettled &&
+    entries.some(
+      (entry) =>
+        (entry.type === "assistant_message" && entry.isStreaming) ||
+        (entry.type === "thought" && entry.completedAt == null) ||
+        (entry.type === "tool_call" &&
+          (entry.status === "pending" || entry.status === "in_progress")),
+    );
+
+  return (
+    <div
+      className={`host-turn-pill${isRunning ? " is-running" : ""}${expanded ? " is-expanded" : ""}`}
+      data-host-turn-id={hostTurnId}
+    >
+      <button
+        type="button"
+        className="host-turn-pill-trigger"
+        aria-expanded={expanded}
+        onClick={() => setExpanded((prev) => !prev)}
+      >
+        <Icon size={13.5} className="host-turn-pill-icon" aria-hidden="true" />
+        <span className="host-turn-pill-label">{label}</span>
+        <span className="host-turn-pill-meta">
+          {isRunning ? "Running…" : `${entries.length} steps`}
+        </span>
+        {expanded ? (
+          <ChevronDown size={13.5} aria-hidden="true" />
+        ) : (
+          <ChevronRight size={13.5} aria-hidden="true" />
+        )}
+      </button>
+      {expanded && (
+        <div className="host-turn-pill-body">
+          {entries.map((entry) => {
+            const text =
+              entry.type === "user_prompt" || entry.type === "assistant_message"
+                ? entry.text
+                : entry.type === "tool_call"
+                  ? `${entry.title} (${entry.status})`
+                  : entry.type === "thought"
+                    ? "Thought"
+                    : "";
+            return (
+              <div key={entry.id} className="host-turn-pill-step">
+                <span className="host-turn-pill-step-kind">{entry.type}</span>
+                {text}
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function renderTranscriptBlock(block: TranscriptBlock, opts: RenderBlockOptions) {
   const {
     sessionId,
@@ -647,6 +746,17 @@ function renderTranscriptBlock(block: TranscriptBlock, opts: RenderBlockOptions)
         onOpenLightbox={onOpenLightbox}
         onInspectBranch={onInspectBranch}
         onOpenTurnGraph={onOpenTurnGraph}
+      />
+    );
+  }
+
+  if (block.kind === "host_turn_pill") {
+    return (
+      <HostTurnPillCard
+        hostTurnId={block.hostTurnId}
+        turnMeta={block.turnMeta}
+        entries={block.entries}
+        sessionSettled={sessionSettled}
       />
     );
   }
@@ -1073,6 +1183,19 @@ function areTranscriptBlocksEqual(a: TranscriptBlock, b: TranscriptBlock): boole
   if (a.kind === "trace" && b.kind === "trace") {
     return areTraceItemsEqual(a.items, b.items);
   }
+  if (a.kind === "host_turn_pill" && b.kind === "host_turn_pill") {
+    if (
+      a.hostTurnId !== b.hostTurnId ||
+      a.turnMeta !== b.turnMeta ||
+      a.entries.length !== b.entries.length
+    ) {
+      return false;
+    }
+    for (let i = 0; i < a.entries.length; i += 1) {
+      if (a.entries[i] !== b.entries[i]) return false;
+    }
+    return true;
+  }
   if (a.kind === "merge_group" && b.kind === "merge_group") {
     if (a.mergeGroupId !== b.mergeGroupId || a.entries.length !== b.entries.length) {
       return false;
@@ -1089,6 +1212,9 @@ function blockContainsEntryId(block: TranscriptBlock, entryId?: string | null): 
   if (!entryId) return false;
   if (block.kind === "entry") {
     return block.entry.id === entryId;
+  }
+  if (block.kind === "host_turn_pill") {
+    return block.entries.some((e) => e.id === entryId);
   }
   if (block.kind === "merge_group") {
     return block.entries.some((e) => e.id === entryId);
@@ -1111,6 +1237,9 @@ function blockHasAttachedBranches(
 ): boolean {
   if (block.kind === "entry") {
     return branchesByAnchor.has(block.entry.id);
+  }
+  if (block.kind === "host_turn_pill") {
+    return false;
   }
   if (block.kind === "merge_group") {
     return block.entries.some((e) => branchesByAnchor.has(e.id));
@@ -1370,6 +1499,10 @@ export function TranscriptEntryList({
     blocks.forEach((block, idx) => {
       if (block.kind === "entry") {
         map.set(block.entry.id, idx);
+      } else if (block.kind === "host_turn_pill") {
+        for (const entry of block.entries) {
+          map.set(entry.id, idx);
+        }
       } else if (block.kind === "merge_group") {
         for (const entry of block.entries) {
           map.set(entry.id, idx);
