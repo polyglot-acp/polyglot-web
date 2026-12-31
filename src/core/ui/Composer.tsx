@@ -29,7 +29,6 @@ import {
 import {
   MAX_BROADCAST_TARGETS,
   type BroadcastTargetSlot,
-  type ComposerAttachment,
   type ComposerShellMode,
   type ComposerWorkflowModeId,
   type ModePreference,
@@ -42,7 +41,6 @@ import {
   BYPASS_PERMISSIONS_MODE_ID,
   resolveRemoteConfigSlots,
 } from "../c2c/remoteSessionState";
-import { generateTransferId } from "../c2c/fileTransfer";
 import { PROVIDER_CATALOG } from "../theme/presets";
 import { AerospaceSelect, type AerospaceSelectOption } from "./AerospaceSelect";
 import { isAgentAvailable } from "./branchHelpers";
@@ -77,6 +75,7 @@ import {
 } from "./composerTypes";
 import { LunarPhaseGlyph, lunarPhaseForChoice } from "./LunarPhaseGlyph";
 import { ProviderGlyph } from "./ProviderGlyph";
+import { useComposerAttachments } from "./useComposerAttachments";
 import { useComposerShell } from "./useComposerShell";
 
 export {
@@ -87,16 +86,6 @@ export {
   type ComposerRemoteContext,
   type ComposerSubmitPayload,
 };
-
-function revokeBlobUrl(url: string | undefined): void {
-  if (
-    url?.startsWith("blob:") &&
-    typeof URL !== "undefined" &&
-    typeof URL.revokeObjectURL === "function"
-  ) {
-    URL.revokeObjectURL(url);
-  }
-}
 
 function WorkflowModeIcon({ id }: { id: ComposerWorkflowModeId }) {
   switch (id) {
@@ -254,21 +243,12 @@ export function Composer({
   const [slashSelectedIdx, setSlashSelectedIdx] = useState(0);
   const [dismissedSlashToken, setDismissedSlashToken] = useState<string | null>(null);
 
-  // `@` Context & Attachment Strip state
-  const [attachments, setAttachments] = useState<ComposerAttachment[]>([]);
-  const [latestAddedQuoteId, setLatestAddedQuoteId] = useState<string | null>(null);
+  // `@` Mention Popover state
   const [dismissedMentionKey, setDismissedMentionKey] = useState<string | null>(null);
   const [mentionFiles, setMentionFiles] = useState<ShellCompletionItem[]>([]);
   const [mentionScanning, setMentionScanning] = useState(false);
   const [mentionSelectedIdx, setMentionSelectedIdx] = useState(0);
   const mentionEpochRef = useRef(0);
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const uploadJobsRef = useRef<
-    Map<string, { file: File; transferId: string; controller: AbortController }>
-  >(new Map());
-  const ownedBlobUrlsRef = useRef<Map<string, string>>(new Map());
-  const dragDepthRef = useRef(0);
-  const [isDraggingFiles, setIsDraggingFiles] = useState(false);
 
   // Focused Prompt Editor modal state (mirrors Desktop ComposerFocusDialog)
   const [focusModalOpen, setFocusModalOpen] = useState(false);
@@ -421,12 +401,14 @@ export function Composer({
     remoteContext,
   });
 
-  const canUploadFiles = Boolean(
-    remoteContext?.onUploadFile && !remoteContext.offline && shellMode === null,
-  );
-  const hasPendingUploads = attachments.some(
-    (a) => a.uploadStatus === "uploading" || a.uploadStatus === "error",
-  );
+  const attachmentsState = useComposerAttachments({
+    shellMode,
+    remoteContext,
+    attCounterRef,
+    incomingAttachments,
+    onConsumeIncomingAttachments,
+    uploadFailedShort: messages.uploadFailedShort,
+  });
 
   const providerMeta =
     PROVIDER_CATALOG.find((p) => p.id === providerId) ?? PROVIDER_CATALOG[0];
@@ -569,8 +551,8 @@ export function Composer({
         Boolean(remoteContext?.runningShell) ||
         value.trim().length === 0
       : Boolean(remoteContext?.offline) ||
-        hasPendingUploads ||
-        (value.trim().length === 0 && attachments.length === 0 && !workflowMode);
+        attachmentsState.hasPendingUploads ||
+        (value.trim().length === 0 && attachmentsState.attachments.length === 0 && !workflowMode);
 
   const providerOptions = useMemo<AerospaceSelectOption[]>(
     () =>
@@ -649,255 +631,6 @@ export function Composer({
     el.style.overflowY = value.length > 0 && el.scrollHeight > maxH ? "auto" : "hidden";
   }, [value, activeRef, heroMode, shellMode]);
 
-  const addAttachment = useCallback((next: ComposerAttachment) => {
-    setAttachments((prev) => {
-      const dup = prev.some((a) => {
-        if (a.kind !== next.kind) return false;
-        if (next.kind === "quote") {
-          return (
-            a.sourceEntryId === next.sourceEntryId &&
-            a.quotedText === next.quotedText &&
-            (a.comment ?? "") === (next.comment ?? "")
-          );
-        }
-        return (
-          (Boolean(a.sourceSessionId) && a.sourceSessionId === next.sourceSessionId) ||
-          (Boolean(a.path) && a.path === next.path)
-        );
-      });
-      return dup ? prev : [...prev, next];
-    });
-  }, []);
-
-  useEffect(() => {
-    if (!incomingAttachments || incomingAttachments.length === 0) return;
-    let nextFocusQuoteId: string | null = null;
-    for (const att of incomingAttachments) {
-      addAttachment(att);
-      if (att.kind === "quote" && !att.comment?.trim()) {
-        nextFocusQuoteId = att.id;
-      }
-    }
-    if (nextFocusQuoteId) {
-      setLatestAddedQuoteId(nextFocusQuoteId);
-    }
-    onConsumeIncomingAttachments?.();
-  }, [incomingAttachments, addAttachment, onConsumeIncomingAttachments]);
-
-  const handleUpdateQuoteComment = useCallback((quoteId: string, nextComment: string) => {
-    setAttachments((prev) =>
-      prev.map((a) => (a.id === quoteId ? { ...a, comment: nextComment } : a)),
-    );
-  }, []);
-
-  const onUploadFile = remoteContext?.onUploadFile;
-  const onAbortFileTransfer = remoteContext?.onAbortFileTransfer;
-  const onAbortFileTransferRef = useRef(onAbortFileTransfer);
-  onAbortFileTransferRef.current = onAbortFileTransfer;
-
-  useEffect(() => {
-    const uploadJobs = uploadJobsRef.current;
-    const ownedBlobUrls = ownedBlobUrlsRef.current;
-    return () => {
-      for (const job of uploadJobs.values()) {
-        job.controller.abort();
-        onAbortFileTransferRef.current?.(job.transferId);
-      }
-      uploadJobs.clear();
-      for (const url of ownedBlobUrls.values()) {
-        revokeBlobUrl(url);
-      }
-      ownedBlobUrls.clear();
-    };
-  }, []);
-
-  const startUploadForAttachment = useCallback(
-    (attId: string, file: File, transferId: string) => {
-      if (!onUploadFile) return;
-      const controller = new AbortController();
-      uploadJobsRef.current.set(attId, { file, transferId, controller });
-      void onUploadFile(file, {
-        transferId,
-        signal: controller.signal,
-        onProgress: (percent) => {
-          if (controller.signal.aborted) return;
-          setAttachments((prev) =>
-            prev.map((a) =>
-              a.id === attId ? { ...a, uploadStatus: "uploading", uploadProgress: percent } : a,
-            ),
-          );
-        },
-      })
-        .then((staged) => {
-          if (controller.signal.aborted) return;
-          uploadJobsRef.current.delete(attId);
-          setAttachments((prev) =>
-            prev.map((a) =>
-              a.id === attId
-                ? {
-                    ...a,
-                    kind: staged.isImage ? "image" : "file",
-                    displayName: staged.displayName || file.name,
-                    path: staged.resolvedPath,
-                    mimeType: staged.mimeType || file.type || a.mimeType,
-                    byteSize: staged.byteSize,
-                    uploadStatus: "ready",
-                    uploadProgress: 100,
-                    uploadError: undefined,
-                  }
-                : a,
-            ),
-          );
-        })
-        .catch((err) => {
-          if (
-            controller.signal.aborted ||
-            (err instanceof DOMException && err.name === "AbortError")
-          ) {
-            return;
-          }
-          const msg = err instanceof Error ? err.message : messages.uploadFailedShort;
-          setAttachments((prev) =>
-            prev.map((a) =>
-              a.id === attId
-                ? {
-                    ...a,
-                    uploadStatus: "error",
-                    uploadError: msg,
-                  }
-                : a,
-            ),
-          );
-        });
-    },
-    [messages.uploadFailedShort, onUploadFile],
-  );
-
-  const enqueueLocalFiles = useCallback(
-    (files: FileList | File[]) => {
-      if (!onUploadFile) return;
-      const list = Array.from(files);
-      for (const file of list) {
-        attCounterRef.current += 1;
-        const id = `att_upload_${attCounterRef.current}`;
-        const transferId = generateTransferId();
-        const isImage = file.type.startsWith("image/");
-        const previewUrl =
-          isImage && typeof URL !== "undefined" && typeof URL.createObjectURL === "function"
-            ? URL.createObjectURL(file)
-            : undefined;
-        if (previewUrl?.startsWith("blob:")) {
-          ownedBlobUrlsRef.current.set(id, previewUrl);
-        }
-        setAttachments((prev) => [
-          ...prev,
-          {
-            id,
-            kind: isImage ? "image" : "file",
-            displayName: file.name || `upload-${attCounterRef.current}`,
-            mimeType: file.type || undefined,
-            byteSize: file.size,
-            previewUrl,
-            transferId,
-            uploadStatus: "uploading",
-            uploadProgress: 0,
-          },
-        ]);
-        startUploadForAttachment(id, file, transferId);
-      }
-    },
-    [onUploadFile, startUploadForAttachment],
-  );
-
-  const handleRemoveAttachment = useCallback(
-    (id: string) => {
-      const job = uploadJobsRef.current.get(id);
-      if (job) {
-        job.controller.abort();
-        uploadJobsRef.current.delete(id);
-        onAbortFileTransfer?.(job.transferId);
-      }
-      const ownedUrl = ownedBlobUrlsRef.current.get(id);
-      if (ownedUrl) {
-        ownedBlobUrlsRef.current.delete(id);
-        revokeBlobUrl(ownedUrl);
-      }
-      setAttachments((prev) => {
-        const target = prev.find((a) => a.id === id);
-        if (!ownedUrl) {
-          revokeBlobUrl(target?.previewUrl);
-        }
-        return prev.filter((a) => a.id !== id);
-      });
-      setLatestAddedQuoteId((prev) => (prev === id ? null : prev));
-    },
-    [onAbortFileTransfer],
-  );
-
-  const handleRetryAttachment = useCallback(
-    (id: string) => {
-      const job = uploadJobsRef.current.get(id);
-      if (!job) return;
-      setAttachments((prev) =>
-        prev.map((a) =>
-          a.id === id
-            ? { ...a, uploadStatus: "uploading", uploadError: undefined }
-            : a,
-        ),
-      );
-      startUploadForAttachment(id, job.file, job.transferId);
-    },
-    [startUploadForAttachment],
-  );
-
-  const openFilePicker = useCallback(() => {
-    if (!canUploadFiles) return;
-    fileInputRef.current?.click();
-  }, [canUploadFiles]);
-
-  const handleDragEnter = useCallback(
-    (e: React.DragEvent<HTMLDivElement>) => {
-      if (!canUploadFiles) return;
-      if (!Array.from(e.dataTransfer?.types ?? []).includes("Files")) return;
-      e.preventDefault();
-      dragDepthRef.current += 1;
-      setIsDraggingFiles(true);
-    },
-    [canUploadFiles],
-  );
-
-  const handleDragOver = useCallback(
-    (e: React.DragEvent<HTMLDivElement>) => {
-      if (!canUploadFiles) return;
-      if (!Array.from(e.dataTransfer?.types ?? []).includes("Files")) return;
-      e.preventDefault();
-      e.dataTransfer.dropEffect = "copy";
-    },
-    [canUploadFiles],
-  );
-
-  const handleDragLeave = useCallback((e: React.DragEvent<HTMLDivElement>) => {
-    if (!Array.from(e.dataTransfer?.types ?? []).includes("Files")) return;
-    e.preventDefault();
-    dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
-    if (dragDepthRef.current === 0) {
-      setIsDraggingFiles(false);
-    }
-  }, []);
-
-  const handleDrop = useCallback(
-    (e: React.DragEvent<HTMLDivElement>) => {
-      if (!canUploadFiles) return;
-      const dropped = e.dataTransfer?.files;
-      if (!dropped || dropped.length === 0) return;
-      e.preventDefault();
-      dragDepthRef.current = 0;
-      setIsDraggingFiles(false);
-      enqueueLocalFiles(dropped);
-    },
-    [canUploadFiles, enqueueLocalFiles],
-  );
-
   const handleTextChange = useCallback(
     (nextRaw: string, selectionStart: number) => {
       setDismissedSlashToken(null);
@@ -973,7 +706,7 @@ export function Composer({
   const handleSelectMentionSession = useCallback(
     (sess: SessionReferenceOption) => {
       attCounterRef.current += 1;
-      addAttachment({
+      attachmentsState.addAttachment({
         id: `att_sess_${attCounterRef.current}`,
         kind: "session",
         displayName: sess.title,
@@ -985,7 +718,7 @@ export function Composer({
       });
       stripMentionAndAdvance("");
     },
-    [addAttachment, stripMentionAndAdvance],
+    [attachmentsState, stripMentionAndAdvance],
   );
 
   const handleSelectMentionFile = useCallback(
@@ -1000,7 +733,7 @@ export function Composer({
       const trimmed = normalized.replace(/\/+$/, "");
       const base = trimmed.split("/").pop() || cleanPath;
       attCounterRef.current += 1;
-      addAttachment({
+      attachmentsState.addAttachment({
         id: `att_file_${attCounterRef.current}`,
         kind: item.kind === "directory" ? "folder" : "file",
         displayName: item.kind === "directory" ? `${base}/` : base,
@@ -1009,7 +742,7 @@ export function Composer({
       });
       stripMentionAndAdvance("");
     },
-    [addAttachment, stripMentionAndAdvance],
+    [attachmentsState, stripMentionAndAdvance],
   );
 
   const handleDispatchSubmit = useCallback(
@@ -1035,15 +768,7 @@ export function Composer({
       const forceInterrupt =
         dispatchMode === "steer" &&
         remoteContext?.steerPhase === "awaiting_tool_boundary";
-      const normalizedAttachments = attachments.map((a) => {
-        if (a.kind !== "quote") return a;
-        const trimmedComment = a.comment?.trim();
-        if (trimmedComment) {
-          return trimmedComment === a.comment ? a : { ...a, comment: trimmedComment };
-        }
-        const { comment: _unused, ...rest } = a;
-        return rest;
-      });
+      const normalizedAttachments = attachmentsState.normalizeAttachmentsForSubmit();
       const effectiveBroadcastSlots = isMultiTargetPanelOpen
         ? broadcastSlots
             .filter((slot) => availableBroadcastAgents.some((a) => a.id === slot.agentId))
@@ -1071,13 +796,11 @@ export function Composer({
         ...(activeBroadcast ? { broadcast: activeBroadcast } : {}),
       };
       shell.invalidateShellCompletionEpoch();
-      // Synchronously relinquish ownership of submitted local blob: URLs before onSubmit,
-      // so a parent unmount in the same React batch never revokes handed-off previews.
-      for (const att of normalizedAttachments) {
-        ownedBlobUrlsRef.current.delete(att.id);
-      }
-      setAttachments([]);
-      setLatestAddedQuoteId(null);
+      // Synchronously relinquish ownership of submitted local blob: URLs before clearing
+      // attachments and calling onSubmit, so a parent unmount in the same React batch
+      // never revokes handed-off previews.
+      attachmentsState.relinquishSubmittedBlobUrls(normalizedAttachments);
+      attachmentsState.clearAttachmentsAfterSubmit();
       setWorkflowMode(null);
       if (forkContext) {
         remoteContext?.onDismissForkContext?.();
@@ -1087,7 +810,7 @@ export function Composer({
       onSubmit(payload);
     },
     [
-      attachments,
+      attachmentsState,
       availableBroadcastAgents,
       broadcastReturnPolicy,
       broadcastSlots,
@@ -1104,23 +827,6 @@ export function Composer({
       workflowMode,
     ],
   );
-
-  function handlePaste(e: React.ClipboardEvent<HTMLTextAreaElement>) {
-    const items = e.clipboardData?.items;
-    if (!items) return;
-    const pastedFiles: File[] = [];
-    for (const item of Array.from(items)) {
-      if (item.kind === "file") {
-        const file = item.getAsFile();
-        if (file) pastedFiles.push(file);
-      }
-    }
-    if (pastedFiles.length === 0) return;
-    if (onUploadFile && !remoteContext?.offline && shellMode === null) {
-      e.preventDefault();
-      enqueueLocalFiles(pastedFiles);
-    }
-  }
 
   function handleKeyDown(e: React.KeyboardEvent<HTMLTextAreaElement>) {
     // Strict CJK IME composition guard matching polyglot-client.
@@ -1589,15 +1295,6 @@ export function Composer({
     </div>
   );
 
-  const nonQuoteAttachments = useMemo(
-    () => attachments.filter((a) => a.kind !== "quote"),
-    [attachments],
-  );
-  const quoteAttachments = useMemo(
-    () => attachments.filter((a) => a.kind === "quote"),
-    [attachments],
-  );
-
   const modePillsAndAttachments = (
     <>
       {shellMode !== null && (
@@ -1749,12 +1446,12 @@ export function Composer({
         </div>
       )}
 
-      {shellMode === null && nonQuoteAttachments.length > 0 && (
+      {shellMode === null && attachmentsState.nonQuoteAttachments.length > 0 && (
         <ComposerAttachmentStrip
-          attachments={nonQuoteAttachments}
+          attachments={attachmentsState.nonQuoteAttachments}
           messages={messages}
-          onRemove={handleRemoveAttachment}
-          onRetryAttachment={handleRetryAttachment}
+          onRemove={attachmentsState.handleRemoveAttachment}
+          onRetryAttachment={attachmentsState.handleRetryAttachment}
           onClickAttachment={
             remoteContext?.onPreviewFile
               ? (att) => {
@@ -1768,13 +1465,13 @@ export function Composer({
         />
       )}
 
-      {shellMode === null && quoteAttachments.length > 0 && (
+      {shellMode === null && attachmentsState.quoteAttachments.length > 0 && (
         <ComposerQuoteCommentList
-          quotes={quoteAttachments}
+          quotes={attachmentsState.quoteAttachments}
           messages={messages}
-          autoFocusQuoteId={latestAddedQuoteId}
-          onCommentChanged={handleUpdateQuoteComment}
-          onRemove={handleRemoveAttachment}
+          autoFocusQuoteId={attachmentsState.latestAddedQuoteId}
+          onCommentChanged={attachmentsState.handleUpdateQuoteComment}
+          onRemove={attachmentsState.handleRemoveAttachment}
           onJumpToQuote={onJumpToQuote}
           onSubmit={() => handleDispatchSubmit()}
         />
@@ -1859,7 +1556,7 @@ export function Composer({
           onChange={(e) => handleTextChange(e.target.value, e.target.selectionStart ?? e.target.value.length)}
           onSelect={(e) => handleCursorSelectionChange(e.currentTarget)}
           onClick={(e) => handleCursorSelectionChange(e.currentTarget)}
-          onPaste={handlePaste}
+          onPaste={attachmentsState.handlePaste}
           onKeyDown={handleKeyDown}
           rows={heroMode ? 3 : 1}
           disabled={Boolean(remoteContext?.offline)}
@@ -1901,7 +1598,7 @@ export function Composer({
         disabled={Boolean(remoteContext.offline)}
         title={messages.attachFilesTooltip}
         aria-label={messages.attachFilesAction}
-        onClick={openFilePicker}
+        onClick={attachmentsState.openFilePicker}
       >
         <Paperclip size={13.5} />
       </button>
@@ -1909,7 +1606,7 @@ export function Composer({
 
   const hiddenFileInput = remoteContext?.onUploadFile ? (
     <input
-      ref={fileInputRef}
+      ref={attachmentsState.fileInputRef}
       type="file"
       multiple
       className="composer-file-input-hidden"
@@ -1917,14 +1614,14 @@ export function Composer({
       aria-hidden="true"
       onChange={(e) => {
         if (e.target.files && e.target.files.length > 0) {
-          enqueueLocalFiles(e.target.files);
+          attachmentsState.enqueueLocalFiles(e.target.files);
         }
         e.target.value = "";
       }}
     />
   ) : null;
 
-  const dropOverlay = isDraggingFiles ? (
+  const dropOverlay = attachmentsState.isDraggingFiles ? (
     <div className="composer-drop-overlay" aria-live="polite">
       <Upload size={16} />
       <div className="composer-drop-overlay-text">
@@ -2113,7 +1810,7 @@ export function Composer({
       onSubmit={() => handleDispatchSubmit()}
       onSteer={canDispatchWhileBusy ? () => handleDispatchSubmit("steer") : undefined}
       onStop={onStop}
-      onPaste={handlePaste}
+      onPaste={attachmentsState.handlePaste}
       busy={busy}
       canDispatchWhileBusy={canDispatchWhileBusy}
       disabledSend={isDisabledSend}
@@ -2123,13 +1820,13 @@ export function Composer({
       remoteNodeName={remoteContext?.nodeName ?? null}
       workflowMode={workflowMode}
       onClearWorkflowMode={() => setWorkflowMode(null)}
-      attachments={attachments}
-      onRemoveAttachment={handleRemoveAttachment}
-      onUpdateQuoteComment={handleUpdateQuoteComment}
+      attachments={attachmentsState.attachments}
+      onRemoveAttachment={attachmentsState.handleRemoveAttachment}
+      onUpdateQuoteComment={attachmentsState.handleUpdateQuoteComment}
       onJumpToQuote={onJumpToQuote}
-      onRetryAttachment={handleRetryAttachment}
-      onPickFiles={openFilePicker}
-      canPickFiles={canUploadFiles}
+      onRetryAttachment={attachmentsState.handleRetryAttachment}
+      onPickFiles={attachmentsState.openFilePicker}
+      canPickFiles={attachmentsState.canUploadFiles}
       onClickAttachment={
         remoteContext?.onPreviewFile
           ? (att) => {
@@ -2176,12 +1873,12 @@ export function Composer({
         {activePopover}
         <div
           className={`composer-card hero ${shellCardClass} ${busy ? "is-busy" : ""} ${
-            isDraggingFiles ? "is-drag-over" : ""
+            attachmentsState.isDraggingFiles ? "is-drag-over" : ""
           }`}
-          onDragEnter={handleDragEnter}
-          onDragOver={handleDragOver}
-          onDragLeave={handleDragLeave}
-          onDrop={handleDrop}
+          onDragEnter={attachmentsState.handleDragEnter}
+          onDragOver={attachmentsState.handleDragOver}
+          onDragLeave={attachmentsState.handleDragLeave}
+          onDrop={attachmentsState.handleDrop}
         >
           {dropOverlay}
           {modePillsAndAttachments}
@@ -2211,11 +1908,11 @@ export function Composer({
       <div
         className={`composer-card docked ${shellCardClass} ${busy ? "is-busy" : ""} ${
           canDispatchWhileBusy ? "can-busy-dispatch" : ""
-        } ${isDraggingFiles ? "is-drag-over" : ""}`}
-        onDragEnter={handleDragEnter}
-        onDragOver={handleDragOver}
-        onDragLeave={handleDragLeave}
-        onDrop={handleDrop}
+        } ${attachmentsState.isDraggingFiles ? "is-drag-over" : ""}`}
+        onDragEnter={attachmentsState.handleDragEnter}
+        onDragOver={attachmentsState.handleDragOver}
+        onDragLeave={attachmentsState.handleDragLeave}
+        onDrop={attachmentsState.handleDrop}
       >
         {dropOverlay}
         {modePillsAndAttachments}
