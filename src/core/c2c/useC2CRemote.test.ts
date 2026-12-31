@@ -3291,10 +3291,9 @@ describe("Suite 5: State updater purity, targeted rollback, and cleanup races", 
     };
     await act(async () => {
       ws1.simulateMessage({
-        type: "node.file.read.result",
-        nodeId: "node-a",
+        type: "ack",
         correlationId: lateReadReq?.id,
-        payload: lateFile,
+        payload: { ok: true, file: lateFile },
       });
       await detachPreviewPromise;
     });
