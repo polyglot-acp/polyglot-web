@@ -26,6 +26,7 @@ Resource cleanup is kept symmetric across all four exit/switch paths:
 
 ## Supporting Modules
 
+- `branchDisplay.ts`: Shared non-UI agent alias map, agent display name resolution, and Markdown preview stripping consumed by both `c2cDemoBranchEngine.ts` and `src/core/ui/branchHelpers.ts`.
 - `remoteSessionState.ts`: Pure reducers for snapshots, coalesced deltas, approvals, config normalization, and node inventory.
 - `detailReassembler.ts`: UTF-8 byte-slice reassemblers and `RunningDetailPullController`.
 - `fileTransfer.ts`: Resumable chunked node file upload helper.

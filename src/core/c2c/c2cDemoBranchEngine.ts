@@ -9,7 +9,6 @@ import type {
   BranchPeekResult,
   BranchReturnPolicy,
   BranchTargetSpec,
-  HubNodeAgent,
   HubNodeInfo,
   MainlineResetResult,
   PromptAttachmentSummary,
@@ -24,6 +23,11 @@ import {
   buildDemoConfigOptions,
   buildDemoThoughtEntryDetail,
 } from "../demo/fixtures";
+import {
+  buildAgentNameMap,
+  resolveAgentDisplayName,
+  stripMarkdownForPreview,
+} from "./branchDisplay";
 import {
   countActiveBranches,
   createInitialRemoteSessionState,
@@ -51,13 +55,6 @@ type SessionEntry = RemoteSessionState["entries"][number];
 type AssistantEntry = Extract<SessionEntry, { type: "assistant_message" }>;
 type TraceEntry = Extract<SessionEntry, { type: "thought" | "tool_call" }>;
 
-const DEMO_AGENT_ID_ALIASES: Record<string, string[]> = {
-  antigravity: ["agy"],
-  agy: ["antigravity"],
-  "claude-code": ["claude"],
-  claude: ["claude-code"],
-};
-
 function getMainlineEpoch(session: RemoteSessionState): number {
   return session.mainlineEpoch ?? session.header.mainlineEpoch ?? 0;
 }
@@ -81,47 +78,6 @@ function withDemoSessionBranchState(
       activeBranchCount: countActiveBranches(sideBranches),
     },
   };
-}
-
-function buildDemoAgentNameMap(agents?: HubNodeAgent[]): Map<string, string> {
-  const map = new Map<string, string>();
-  if (!Array.isArray(agents)) return map;
-  for (const agent of agents) {
-    if (!agent.id) continue;
-    const display = agent.name?.trim() || agent.id;
-    map.set(agent.id, display);
-    for (const alias of DEMO_AGENT_ID_ALIASES[agent.id.toLowerCase()] ?? []) {
-      if (!map.has(alias)) map.set(alias, display);
-    }
-  }
-  return map;
-}
-
-function resolveDemoAgentDisplayName(
-  agentId: string | null | undefined,
-  agentNameById?: ReadonlyMap<string, string>,
-): string {
-  if (!agentId) return "Agent";
-  const direct = agentNameById?.get(agentId);
-  if (direct) return direct;
-  for (const alias of DEMO_AGENT_ID_ALIASES[agentId.toLowerCase()] ?? []) {
-    const hit = agentNameById?.get(alias);
-    if (hit) return hit;
-  }
-  return agentId;
-}
-
-function stripDemoMarkdownForPreview(raw: string): string {
-  return raw
-    .replace(/```[\s\S]*?```/g, " [code] ")
-    .replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1")
-    .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
-    .replace(/(^|\n)\s{0,3}#{1,6}\s+/g, "$1")
-    .replace(/(^|\n)\s{0,3}>\s?/g, "$1")
-    .replace(/(^|\n)\s*[-*+]\s+/g, "$1")
-    .replace(/[`*_~]+/g, "")
-    .replace(/\s+/g, " ")
-    .trim();
 }
 
 interface DemoLandBranchOptions {
@@ -203,7 +159,7 @@ function buildBroadcastTargetArtifacts(p: {
   const effort = p.target.configOverrides?.thought_level || undefined;
   const modelLabel = resolveTargetModelLabel(p.demoNode, p.target.agentProfileId, modelId);
   const displayAgent =
-    p.target.title || modelLabel || resolveDemoAgentDisplayName(p.target.agentProfileId, p.demoAgentNames);
+    p.target.title || modelLabel || resolveAgentDisplayName(p.target.agentProfileId, p.demoAgentNames);
   const replyText =
     `### ${displayAgent} perspective\n\n` +
     `Evaluated **"${p.trimmedPrompt.slice(0, 80)}"** on isolated side branch \`${branchId}\`.\n\n` +
@@ -321,7 +277,7 @@ function resolveDemoLandSummaryText(
 ): string {
   const custom = overrideSummary?.trim();
   if (custom) return custom;
-  if (shouldSummarize && latestAssistant) return `${stripDemoMarkdownForPreview(latestAssistant.text).slice(0, 260)}…`;
+  if (shouldSummarize && latestAssistant) return `${stripMarkdownForPreview(latestAssistant.text).slice(0, 260)}…`;
   if (latestAssistant) return latestAssistant.text;
   return hasTrace ? "" : `Landed findings from ${branch.title || branch.agentProfileId}.`;
 }
@@ -450,7 +406,7 @@ function buildDemoSiblingSummary(session: RemoteSessionState, branch: SideBranch
     messageCount: branchEntries.filter((e) => e.type === "user_prompt" || e.type === "assistant_message").length,
     summaryPreview:
       latestAssistant && latestAssistant.type === "assistant_message"
-        ? stripDemoMarkdownForPreview(latestAssistant.text).slice(0, 240)
+        ? stripMarkdownForPreview(latestAssistant.text).slice(0, 240)
         : null,
   };
 }
@@ -554,7 +510,7 @@ export function useC2CDemoBranchEngine({
       }
 
       const demoNode = nodesRef.current.find((n) => n.nodeId === ref.nodeId);
-      const demoAgentNames = buildDemoAgentNameMap(demoNode?.agents);
+      const demoAgentNames = buildAgentNameMap(demoNode?.agents);
       const sharedMergeGroupId = input.autoLand && input.targets.length >= 2 ? `demo-mg-${nowMs}` : null;
       input.targets.forEach((target, idx) => {
         const built = buildBroadcastTargetArtifacts({

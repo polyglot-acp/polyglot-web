@@ -17,6 +17,7 @@ import type {
   ShellCompletionItem,
   ShellCompletionResult,
   ShellHighlightResult,
+  SteerPhase,
 } from "../api/types";
 import { stripClientAttachmentFields } from "./fileTransfer";
 import {
@@ -41,7 +42,7 @@ interface UseC2CSessionActionsOptions {
   deviceName?: string;
   activeRemoteRef: RemoteSessionRef | null;
   activeRemoteRefCurrent: MutableRefObject<RemoteSessionRef | null>;
-  activeRemoteSession: RemoteSessionState | null;
+  activeRemoteSteerPhase: SteerPhase | undefined;
   isRemoteBusy: boolean;
   remoteSessionsRef: MutableRefObject<Record<string, RemoteSessionState>>;
   nodesRef: MutableRefObject<HubNodeInfo[]>;
@@ -85,11 +86,11 @@ interface SendRemotePromptOptions {
 function resolvePromptDispatch(
   prompt: string,
   opts: SendRemotePromptOptions | undefined,
-  activeRemoteSession: RemoteSessionState | null,
+  activeRemoteSteerPhase: SteerPhase | undefined,
   isRemoteBusy: boolean,
 ) {
   const isAwaitingBoundary =
-    !opts?.targetRef && activeRemoteSession?.steerPhase === "awaiting_tool_boundary";
+    !opts?.targetRef && activeRemoteSteerPhase === "awaiting_tool_boundary";
   const effectiveDispatchMode: PromptDispatchMode =
     opts?.dispatchMode ?? (!opts?.targetRef && isRemoteBusy ? "enqueue" : "normal");
   const effectiveForceInterrupt = Boolean(
@@ -308,7 +309,7 @@ export function useC2CSessionActions({
   deviceName,
   activeRemoteRef,
   activeRemoteRefCurrent,
-  activeRemoteSession,
+  activeRemoteSteerPhase,
   isRemoteBusy,
   remoteSessionsRef,
   nodesRef,
@@ -421,7 +422,7 @@ export function useC2CSessionActions({
       const target = opts?.targetRef ?? activeRemoteRef;
       if (!connection || !target) return false;
       const { effectiveDispatchMode, effectiveForceInterrupt, hasContent } =
-        resolvePromptDispatch(prompt, opts, activeRemoteSession, isRemoteBusy);
+        resolvePromptDispatch(prompt, opts, activeRemoteSteerPhase, isRemoteBusy);
       if (!hasContent) return false;
       onErrorRef.current(null);
 
@@ -460,7 +461,7 @@ export function useC2CSessionActions({
       }
     },
     [
-      activeRemoteRef, activeRemoteSession, connection, demoSessionEngine.sendDemoPrompt,
+      activeRemoteRef, activeRemoteSteerPhase, connection, demoSessionEngine.sendDemoPrompt,
       deviceName, hubSocketRef, isRemoteBusy, onErrorRef, recordPendingSentImages,
     ],
   );

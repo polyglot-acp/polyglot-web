@@ -197,7 +197,7 @@ export function useC2CRemote({
     deviceName,
     activeRemoteRef,
     activeRemoteRefCurrent,
-    activeRemoteSession,
+    activeRemoteSteerPhase: activeRemoteSession?.steerPhase,
     isRemoteBusy,
     remoteSessionsRef,
     nodesRef,
