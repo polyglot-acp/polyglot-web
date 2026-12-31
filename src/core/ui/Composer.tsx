@@ -32,7 +32,6 @@ import type {
   ModePreference,
   PromptDispatchMode,
   RemoteConfigOption,
-  ShellCompletionItem,
 } from "../api/types";
 import {
   BYPASS_PERMISSIONS_MODE_ID,
@@ -41,20 +40,13 @@ import {
 import { PROVIDER_CATALOG } from "../theme/presets";
 import { AerospaceSelect, type AerospaceSelectOption } from "./AerospaceSelect";
 import { BroadcastSlotPicker } from "./BroadcastSlotPicker";
-import {
-  buildSlashCommandCatalog,
-  extractActiveMentionToken,
-  workflowModeFromName,
-  type SlashCommandEntry,
-  type WorkflowModeMeta,
-} from "./composerCatalog";
+import type { WorkflowModeMeta } from "./composerCatalog";
 import {
   ComposerAttachmentStrip,
   ComposerQuoteCommentList,
   MentionPickerPopover,
   ShellCompletionPopover,
   SlashCommandPopover,
-  type SessionReferenceOption,
 } from "./ComposerOverlays";
 import { ComposerFocusModal } from "./ComposerFocusModal";
 import {
@@ -69,6 +61,7 @@ import { LunarPhaseGlyph, lunarPhaseForChoice } from "./LunarPhaseGlyph";
 import { ProviderGlyph } from "./ProviderGlyph";
 import { useComposerAttachments } from "./useComposerAttachments";
 import { useComposerBroadcast } from "./useComposerBroadcast";
+import { useComposerCompletion } from "./useComposerCompletion";
 import { useComposerShell } from "./useComposerShell";
 
 export {
@@ -232,19 +225,20 @@ export function Composer({
     [activeRef, onChange],
   );
 
-  // `/` Slash Command Popover state
-  const [slashSelectedIdx, setSlashSelectedIdx] = useState(0);
-  const [dismissedSlashToken, setDismissedSlashToken] = useState<string | null>(null);
-
-  // `@` Mention Popover state
-  const [dismissedMentionKey, setDismissedMentionKey] = useState<string | null>(null);
-  const [mentionFiles, setMentionFiles] = useState<ShellCompletionItem[]>([]);
-  const [mentionScanning, setMentionScanning] = useState(false);
-  const [mentionSelectedIdx, setMentionSelectedIdx] = useState(0);
-  const mentionEpochRef = useRef(0);
-
   // Focused Prompt Editor modal state (mirrors Desktop ComposerFocusDialog)
   const [focusModalOpen, setFocusModalOpen] = useState(false);
+
+  const providerMeta =
+    PROVIDER_CATALOG.find((p) => p.id === providerId) ?? PROVIDER_CATALOG[0];
+
+  const activeAgentId = remoteContext?.agentId || providerId;
+  const activeAgentName = useMemo(() => {
+    if (remoteContext?.agentId) {
+      const found = remoteContext.agents?.find((a) => a.id === remoteContext.agentId);
+      return found?.name || remoteContext.agentId;
+    }
+    return providerMeta.label;
+  }, [providerMeta.label, remoteContext?.agentId, remoteContext?.agents]);
 
   const broadcast = useComposerBroadcast({
     shellMode,
@@ -271,113 +265,21 @@ export function Composer({
     uploadFailedShort: messages.uploadFailedShort,
   });
 
-  const providerMeta =
-    PROVIDER_CATALOG.find((p) => p.id === providerId) ?? PROVIDER_CATALOG[0];
-
-  const activeAgentId = remoteContext?.agentId || providerId;
-  const activeAgentName = useMemo(() => {
-    if (remoteContext?.agentId) {
-      const found = remoteContext.agents?.find((a) => a.id === remoteContext.agentId);
-      return found?.name || remoteContext.agentId;
-    }
-    return providerMeta.label;
-  }, [providerMeta.label, remoteContext?.agentId, remoteContext?.agents]);
-
-  // ── `/` Slash command token detection ──────────────────────────────────────
-  const slashQuery = useMemo(() => {
-    if (shellMode !== null || workflowMode !== null) return null;
-    if (!value.startsWith("/")) return null;
-    if (/\s/.test(value)) return null;
-    const token = value.slice(1);
-    if (dismissedSlashToken !== null && dismissedSlashToken === value) return null;
-    return token;
-  }, [dismissedSlashToken, shellMode, value, workflowMode]);
-
-  const slashCatalog = useMemo(() => {
-    if (slashQuery === null) return { entries: [], sections: [] };
-    return buildSlashCommandCatalog({
-      query: slashQuery,
-      agentName: activeAgentName,
-      commands: remoteContext?.commands ?? [],
-      skills: remoteContext?.skills ?? [],
-      isRemote: Boolean(remoteContext),
-      locale,
-    });
-  }, [
+  const completion = useComposerCompletion({
+    value,
+    cursorOffset,
+    shellMode,
+    workflowMode,
+    setWorkflowMode,
     activeAgentName,
     locale,
     remoteContext,
-    slashQuery,
-  ]);
-
-  const hasSlashPopover = slashQuery !== null && slashCatalog.entries.length > 0;
-
-  useEffect(() => {
-    setSlashSelectedIdx(0);
-  }, [slashQuery, slashCatalog.entries.length]);
-
-  // ── `@` Mention token detection & live remote file search ──────────────────
-  const activeMention = useMemo(() => {
-    if (shellMode !== null || hasSlashPopover) return null;
-    const tok = extractActiveMentionToken(value, cursorOffset);
-    if (!tok) return null;
-    const key = `${tok.start}:${tok.query}`;
-    if (dismissedMentionKey === key) return null;
-    return tok;
-  }, [cursorOffset, dismissedMentionKey, hasSlashPopover, shellMode, value]);
-
-  const mentionSessions = useMemo(() => {
-    if (!activeMention) return [];
-    const q = activeMention.query.trim().toLowerCase();
-    return availableSessions
-      .filter((s) => {
-        if (!q) return true;
-        return (
-          s.title.toLowerCase().includes(q) ||
-          (s.projectName ?? "").toLowerCase().includes(q) ||
-          (s.remoteNodeName ?? "").toLowerCase().includes(q) ||
-          (s.worktreeBranch ?? "").toLowerCase().includes(q)
-        );
-      })
-      .slice(0, 8);
-  }, [activeMention, availableSessions]);
-
-  const onSearchWorkspaceFiles = remoteContext?.onSearchWorkspaceFiles;
-
-  useEffect(() => {
-    if (!activeMention) {
-      setMentionFiles([]);
-      setMentionScanning(false);
-      return;
-    }
-    setMentionSelectedIdx(0);
-    if (!onSearchWorkspaceFiles) {
-      setMentionFiles([]);
-      setMentionScanning(false);
-      return;
-    }
-    const epoch = ++mentionEpochRef.current;
-    setMentionScanning(true);
-    const timer = window.setTimeout(() => {
-      void onSearchWorkspaceFiles(activeMention.query)
-        .then((items) => {
-          if (mentionEpochRef.current !== epoch) return;
-          setMentionFiles(items);
-          setMentionScanning(false);
-        })
-        .catch(() => {
-          if (mentionEpochRef.current !== epoch) return;
-          setMentionFiles([]);
-          setMentionScanning(false);
-        });
-    }, 95);
-    return () => {
-      window.clearTimeout(timer);
-    };
-  }, [activeMention?.query, activeMention?.start, onSearchWorkspaceFiles]);
-
-  const hasMentionPopover = activeMention !== null;
-  const mentionTotalCount = mentionSessions.length + mentionFiles.length;
+    availableSessions,
+    attCounterRef,
+    addAttachment: attachmentsState.addAttachment,
+    setValueAndCursor,
+    onUniversalCommand,
+  });
 
   const [queueCollapsed, setQueueCollapsed] = useState(false);
 
@@ -496,8 +398,7 @@ export function Composer({
 
   const handleTextChange = useCallback(
     (nextRaw: string, selectionStart: number) => {
-      setDismissedSlashToken(null);
-      setDismissedMentionKey(null);
+      completion.resetDismissedPopovers();
       shell.clearShellCompletion();
       shell.resetHistoryNavigation();
 
@@ -507,23 +408,14 @@ export function Composer({
       }
 
       // 2. Auto-promote `/<workflow> <rest>` into a calm WorkflowModePill
-      if (shellMode === null && workflowMode === null && nextRaw.startsWith("/")) {
-        const wfMatch = nextRaw.match(/^\/([a-zA-Z0-9_-]+)\s+([\s\S]*)$/);
-        if (wfMatch) {
-          const mode = workflowModeFromName(wfMatch[1]);
-          if (mode) {
-            setWorkflowMode(mode);
-            const remainder = wfMatch[2] ?? "";
-            setValueAndCursor(remainder, remainder.length);
-            return;
-          }
-        }
+      if (completion.tryPromoteWorkflowPill(nextRaw)) {
+        return;
       }
 
       onChange(nextRaw);
       setCursorOffset(selectionStart);
     },
-    [onChange, setValueAndCursor, shell, shellMode, workflowMode],
+    [completion, onChange, shell],
   );
 
   const handleCursorSelectionChange = useCallback(
@@ -534,78 +426,6 @@ export function Composer({
       shell.handleSelectionChange(start, end);
     },
     [shell, value.length],
-  );
-
-  const handleSelectSlashEntry = useCallback(
-    (entry: SlashCommandEntry) => {
-      setDismissedSlashToken(null);
-      if (entry.universalActionId) {
-        setValueAndCursor("", 0);
-        onUniversalCommand?.(entry.universalActionId);
-        return;
-      }
-      if (entry.workflowMode) {
-        setWorkflowMode(entry.workflowMode);
-        setValueAndCursor("", 0);
-        return;
-      }
-      setValueAndCursor(`/${entry.name} `);
-    },
-    [onUniversalCommand, setValueAndCursor],
-  );
-
-  const stripMentionAndAdvance = useCallback(
-    (replacement = "") => {
-      if (!activeMention) return;
-      const before = value.slice(0, activeMention.start);
-      const after = value.slice(activeMention.end);
-      const next = `${before}${replacement}${after}`;
-      const pos = before.length + replacement.length;
-      setValueAndCursor(next, pos);
-    },
-    [activeMention, setValueAndCursor, value],
-  );
-
-  const handleSelectMentionSession = useCallback(
-    (sess: SessionReferenceOption) => {
-      attCounterRef.current += 1;
-      attachmentsState.addAttachment({
-        id: `att_sess_${attCounterRef.current}`,
-        kind: "session",
-        displayName: sess.title,
-        sourceSessionId: sess.id,
-        sourceNodeId: sess.remoteNodeId,
-        sourceNodeName: sess.remoteNodeName,
-        projectName: sess.projectName,
-        workspacePath: sess.workspacePath,
-      });
-      stripMentionAndAdvance("");
-    },
-    [attachmentsState, stripMentionAndAdvance],
-  );
-
-  const handleSelectMentionFile = useCallback(
-    (item: ShellCompletionItem, drillDirectory = false) => {
-      const cleanPath = item.value.replace(/^["']|["']$/g, "");
-      if (drillDirectory && item.kind === "directory") {
-        const nextDir = cleanPath.endsWith("/") || cleanPath.endsWith("\\") ? cleanPath : `${cleanPath}/`;
-        stripMentionAndAdvance(`@${nextDir}`);
-        return;
-      }
-      const normalized = cleanPath.replaceAll("\\", "/");
-      const trimmed = normalized.replace(/\/+$/, "");
-      const base = trimmed.split("/").pop() || cleanPath;
-      attCounterRef.current += 1;
-      attachmentsState.addAttachment({
-        id: `att_file_${attCounterRef.current}`,
-        kind: item.kind === "directory" ? "folder" : "file",
-        displayName: item.kind === "directory" ? `${base}/` : base,
-        path: cleanPath,
-        relativePath: cleanPath,
-      });
-      stripMentionAndAdvance("");
-    },
-    [attachmentsState, stripMentionAndAdvance],
   );
 
   const handleDispatchSubmit = useCallback(
@@ -677,64 +497,10 @@ export function Composer({
     if (shell.handleShellPopoverKeyDown(e)) return;
 
     // 2. Active `/` Slash Command Popover navigation
-    if (hasSlashPopover) {
-      const total = slashCatalog.entries.length;
-      if (e.key === "ArrowDown") {
-        e.preventDefault();
-        setSlashSelectedIdx((i) => (i + 1) % total);
-        return;
-      }
-      if (e.key === "ArrowUp") {
-        e.preventDefault();
-        setSlashSelectedIdx((i) => (i - 1 + total) % total);
-        return;
-      }
-      if (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey)) {
-        e.preventDefault();
-        const entry = slashCatalog.entries[Math.min(slashSelectedIdx, total - 1)];
-        if (entry) handleSelectSlashEntry(entry);
-        return;
-      }
-      if (e.key === "Escape") {
-        e.preventDefault();
-        setDismissedSlashToken(value);
-        return;
-      }
-    }
+    if (completion.handleSlashPopoverKeyDown(e)) return;
 
     // 3. Active `@` Mention Picker Popover navigation
-    if (hasMentionPopover && activeMention) {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        setDismissedMentionKey(`${activeMention.start}:${activeMention.query}`);
-        return;
-      }
-      if (mentionTotalCount > 0) {
-        if (e.key === "ArrowDown") {
-          e.preventDefault();
-          setMentionSelectedIdx((i) => (i + 1) % mentionTotalCount);
-          return;
-        }
-        if (e.key === "ArrowUp") {
-          e.preventDefault();
-          setMentionSelectedIdx((i) => (i - 1 + mentionTotalCount) % mentionTotalCount);
-          return;
-        }
-        if (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey)) {
-          e.preventDefault();
-          const idx = Math.min(mentionSelectedIdx, mentionTotalCount - 1);
-          if (idx < mentionSessions.length) {
-            handleSelectMentionSession(mentionSessions[idx]);
-          } else {
-            const fileItem = mentionFiles[idx - mentionSessions.length];
-            if (fileItem) {
-              handleSelectMentionFile(fileItem, e.key === "Tab" && fileItem.kind === "directory");
-            }
-          }
-          return;
-        }
-      }
-    }
+    if (completion.handleMentionPopoverKeyDown(e)) return;
 
     // 4. Shell Mode special keys (Tab autocomplete, Backspace step-down, Esc exit, ↑↓ history)
     if (shell.handleShellModeKeyDown(e)) return;
@@ -1332,27 +1098,27 @@ export function Composer({
       onHover={shell.setShellCompIdx}
       onSelect={(item) => shell.applyShellCompletionItem(shell.shellCompletion!, item)}
     />
-  ) : hasSlashPopover ? (
+  ) : completion.hasSlashPopover ? (
     <SlashCommandPopover
-      catalog={slashCatalog}
-      selectedIndex={slashSelectedIdx}
+      catalog={completion.slashCatalog}
+      selectedIndex={completion.slashSelectedIdx}
       agentId={activeAgentId}
       agentName={activeAgentName}
       messages={messages}
-      onHover={setSlashSelectedIdx}
-      onSelect={handleSelectSlashEntry}
+      onHover={completion.setSlashSelectedIdx}
+      onSelect={completion.handleSelectSlashEntry}
     />
-  ) : hasMentionPopover && activeMention ? (
+  ) : completion.hasMentionPopover && completion.activeMention ? (
     <MentionPickerPopover
-      query={activeMention.query}
-      sessions={mentionSessions}
-      files={mentionFiles}
-      loading={mentionScanning}
-      selectedIndex={mentionSelectedIdx}
+      query={completion.activeMention.query}
+      sessions={completion.mentionSessions}
+      files={completion.mentionFiles}
+      loading={completion.mentionScanning}
+      selectedIndex={completion.mentionSelectedIdx}
       messages={messages}
-      onHover={setMentionSelectedIdx}
-      onSelectSession={handleSelectMentionSession}
-      onSelectFile={(item) => handleSelectMentionFile(item, false)}
+      onHover={completion.setMentionSelectedIdx}
+      onSelectSession={completion.handleSelectMentionSession}
+      onSelectFile={(item) => completion.handleSelectMentionFile(item, false)}
     />
   ) : null;
 
