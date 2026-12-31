@@ -229,7 +229,6 @@ export function Sidebar({
       );
     }
     // Intentionally depend only on activeRemoteRef identity so user collapse clicks are preserved.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeRemoteRef?.nodeId, activeRemoteRef?.sessionId]);
 
   const q = query.trim().toLowerCase();

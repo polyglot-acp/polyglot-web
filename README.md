@@ -61,8 +61,9 @@ Open the local Vite URL printed in the terminal. You can either:
 ## Scripts
 
 ```bash
+npm run lint        # ESLint import DAG (no-cycle error) & complexity advisory (eslint.config.js)
 npm run typecheck   # Strict TypeScript check
-npm test            # Vitest + React Testing Library suite
+npm test            # Vitest + React Testing Library suite (shuffled order)
 npm run build       # Production static bundle in dist/
 npm run preview     # Preview built dist/ bundle locally
 ```
