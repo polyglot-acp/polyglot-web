@@ -1,6 +1,7 @@
 import { ApiError, type PolyglotClient } from "./client";
 import {
   HUB_PAGE_PER_PAGE_DEADLINE_MS,
+  HubPageCancelledError,
   HubPagePriority,
   HubPageScheduler,
   HubPageTimeoutError,
@@ -679,10 +680,15 @@ export class HubSocket {
   async fetchEntryDetail(
     input: SessionEntryDetailGetRequest & {
       priority?: HubPagePriorityLevel;
+      signal?: AbortSignal;
     },
   ): Promise<SessionEntryDetailResult> {
     this.msgCounter += 1;
     const requestId = generateId("detail", this.msgCounter);
+    if (input.signal?.aborted) {
+      throw new HubPageCancelledError(requestId, "detail_collapsed");
+    }
+
     const payload: Record<string, unknown> = {
       nodeId: input.nodeId,
       sessionId: input.sessionId,
@@ -701,37 +707,56 @@ export class HubSocket {
         ? HubPagePriority.ActiveSubscribeOrApproval
         : HubPagePriority.UserDetailOrHistory;
 
-    return this.pageScheduler.enqueue<SessionEntryDetailResult>({
-      requestId,
-      kind: "entry_detail",
-      priority: input.priority ?? defaultPriority,
-      nodeId: input.nodeId,
-      sessionId: input.sessionId,
-      execute: ({ signal, reject }) => {
-        if (!this.ws || this.ws.readyState !== 1) {
-          reject(new Error("WebSocket is not connected"));
-          return;
-        }
-        this.pendingPageRequests.set(requestId, {
-          kind: "entry_detail",
-          nodeId: input.nodeId,
-          sessionId: input.sessionId,
-        });
-        signal.addEventListener(
-          "abort",
-          () => {
-            this.pendingPageRequests.delete(requestId);
-          },
-          { once: true },
-        );
-        this.sendEnvelope(
-          "session.entry.detail.get",
-          payload,
-          input.nodeId,
-          requestId,
-        );
-      },
-    });
+    const callerSignal = input.signal;
+    const onCallerAbort = () => {
+      this.pendingPageRequests.delete(requestId);
+      this.pageScheduler.cancelRequest(requestId, "detail_collapsed");
+    };
+    if (callerSignal) {
+      callerSignal.addEventListener("abort", onCallerAbort, { once: true });
+    }
+
+    try {
+      return await this.pageScheduler.enqueue<SessionEntryDetailResult>({
+        requestId,
+        kind: "entry_detail",
+        priority: input.priority ?? defaultPriority,
+        nodeId: input.nodeId,
+        sessionId: input.sessionId,
+        execute: ({ signal, reject }) => {
+          if (callerSignal?.aborted) {
+            reject(new HubPageCancelledError(requestId, "detail_collapsed"));
+            return;
+          }
+          if (!this.ws || this.ws.readyState !== 1) {
+            reject(new Error("WebSocket is not connected"));
+            return;
+          }
+          this.pendingPageRequests.set(requestId, {
+            kind: "entry_detail",
+            nodeId: input.nodeId,
+            sessionId: input.sessionId,
+          });
+          signal.addEventListener(
+            "abort",
+            () => {
+              this.pendingPageRequests.delete(requestId);
+            },
+            { once: true },
+          );
+          this.sendEnvelope(
+            "session.entry.detail.get",
+            payload,
+            input.nodeId,
+            requestId,
+          );
+        },
+      });
+    } finally {
+      if (callerSignal) {
+        callerSignal.removeEventListener("abort", onCallerAbort);
+      }
+    }
   }
 
   async listNodeSessions(input: {

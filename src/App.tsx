@@ -694,6 +694,7 @@ export function App() {
   ]);
 
   function handleConnected(cfg: ConnectionConfig) {
+    c2c.resetRemote();
     setErrorBanner(null);
     setConnection(cfg);
     try {

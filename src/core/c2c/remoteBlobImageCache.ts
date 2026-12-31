@@ -191,16 +191,35 @@ export class RemoteBlobImageCache {
   }
 }
 
+/**
+ * Build a credential/origin isolation scope key for cached remote image URLs.
+ * Uses normalized Hub URL + monotonic credential epoch; never embeds raw
+ * bearer tokens into cache keys.
+ */
+export function buildImageCacheScopeKey(
+  hubUrl: string | null | undefined,
+  credentialEpoch: number,
+  demoMode = false,
+): string {
+  if (demoMode) {
+    return `demo#${credentialEpoch}`;
+  }
+  const normalizedHub = (hubUrl ?? "").trim().toLowerCase().replace(/\/+$/, "");
+  return `${normalizedHub || "unknown"}#${credentialEpoch}`;
+}
+
 export function buildPathImageCacheKey(
+  scopeKey: string,
   nodeId: string,
   path: string,
   workspacePath?: string,
   maxWidth?: number,
 ): string {
-  return `path::${nodeId}::${workspacePath ?? ""}::${path}::${maxWidth ?? ""}`;
+  return `path::${scopeKey}::${nodeId}::${workspacePath ?? ""}::${path}::${maxWidth ?? ""}`;
 }
 
 export function buildEntryAssetCacheKey(
+  scopeKey: string,
   nodeId: string,
   sessionId: string,
   entryId: string,
@@ -208,5 +227,5 @@ export function buildEntryAssetCacheKey(
   traceEntryId?: string | null,
   maxWidth?: number,
 ): string {
-  return `asset::${nodeId}::${sessionId}::${entryId}::${traceEntryId ?? ""}::${assetId}::${maxWidth ?? ""}`;
+  return `asset::${scopeKey}::${nodeId}::${sessionId}::${entryId}::${traceEntryId ?? ""}::${assetId}::${maxWidth ?? ""}`;
 }

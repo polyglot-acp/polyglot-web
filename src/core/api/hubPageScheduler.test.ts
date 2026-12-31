@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { RunningDetailPullController } from "../c2c/detailReassembler";
 import {
   HUB_PAGE_PER_PAGE_DEADLINE_MS,
   HubPageCancelledError,
@@ -372,6 +373,211 @@ describe("HubPageScheduler (Behavior 3: connection-wide single-flight & ADR §4.
       },
     });
     await expect(historyPage).resolves.toMatchObject({ hasMoreBefore: false });
+    expect(sock.pageSchedulerStats.maxObservedConcurrent).toBe(1);
+    sock.close();
+  });
+
+  it("releases the single-flight slot immediately when collapsing an in-flight or queued card, dispatches card B without 15s wait, and drops late card A responses", async () => {
+    vi.useFakeTimers();
+
+    // Part 1: Direct HubPageScheduler.cancelRequest idempotency & exact single slot release.
+    const sched = new HubPageScheduler({ defaultDeadlineMs: 15_000 });
+    const dispatched: string[] = [];
+    let abortCountA = 0;
+
+    const pA = sched
+      .enqueue<string>({
+        requestId: "req_a",
+        kind: "entry_detail",
+        priority: HubPagePriority.UserDetailOrHistory,
+        nodeId: "node-1",
+        sessionId: "sess-1",
+        execute: ({ signal }) => {
+          dispatched.push("req_a");
+          signal.addEventListener("abort", () => {
+            abortCountA += 1;
+          });
+        },
+      })
+      .catch((err) => err as unknown);
+
+    const pB = sched.enqueue<string>({
+      requestId: "req_b",
+      kind: "entry_detail",
+      priority: HubPagePriority.UserDetailOrHistory,
+      nodeId: "node-1",
+      sessionId: "sess-1",
+      execute: () => {
+        dispatched.push("req_b");
+      },
+    });
+
+    const pC = sched
+      .enqueue<string>({
+        requestId: "req_c",
+        kind: "entry_detail",
+        priority: HubPagePriority.UserDetailOrHistory,
+        nodeId: "node-1",
+        sessionId: "sess-1",
+        execute: () => {
+          dispatched.push("req_c");
+        },
+      })
+      .catch((err) => err as unknown);
+
+    expect(dispatched).toEqual(["req_a"]);
+    expect(sched.activeRequestId).toBe("req_a");
+
+    // Cancel queued req_c first -> never dispatched, strictly idempotent on second call.
+    expect(sched.cancelRequest("req_c", "detail_collapsed")).toBe(true);
+    expect(sched.cancelRequest("req_c", "detail_collapsed")).toBe(false);
+    expect(await pC).toBeInstanceOf(HubPageCancelledError);
+    expect(dispatched).toEqual(["req_a"]);
+
+    // Cancel active req_a -> slot releases immediately (0ms), req_b acquires slot synchronously!
+    expect(sched.cancelRequest("req_a", "detail_collapsed")).toBe(true);
+    expect(sched.cancelRequest("req_a", "detail_collapsed")).toBe(false);
+    expect(abortCountA).toBe(1);
+    expect(await pA).toBeInstanceOf(HubPageCancelledError);
+    expect(dispatched).toEqual(["req_a", "req_b"]);
+    expect(sched.activeRequestId).toBe("req_b");
+
+    // Late resolution for req_a is dropped and NEVER releases req_b's slot!
+    expect(sched.resolveById("req_a", "late_a")).toBe(false);
+    expect(sched.activeRequestId).toBe("req_b");
+    expect(sched.stats.totalLateDropped).toBe(1);
+    expect(sched.stats.totalCancelled).toBe(2);
+
+    expect(sched.resolveById("req_b", "ok_b")).toBe(true);
+    await expect(pB).resolves.toBe("ok_b");
+    expect(sched.stats.maxObservedConcurrent).toBe(1);
+    expect(sched.stats.activeCount).toBe(0);
+
+    // Part 2: End-to-end RunningDetailPullController.collapse() -> AbortSignal -> HubSocket.fetchEntryDetail -> HubPageScheduler.
+    const sock = new HubSocket(
+      {
+        baseUrl: "https://hub.example.com",
+        issueWSTicket: vi.fn(async () => ({
+          ok: true,
+          ticket: "pgtkt_collapse",
+          expiresAt: new Date(Date.now() + 30_000).toISOString(),
+          ttlSeconds: 30,
+        })),
+      },
+      {},
+      { WebSocketImpl: FakeWebSocket as unknown as typeof WebSocket },
+    );
+
+    sock.connect();
+    await vi.advanceTimersByTimeAsync(0);
+    const ws = FakeWebSocket.instances[0];
+    ws.simulateOpen();
+
+    const makeCtrl = (entryId: string) =>
+      new RunningDetailPullController({
+        target: { kind: "entry", entryId, traceEntryId: null },
+        fetcher: ({ target, cursor, ifNoneMatchTag, signal }) =>
+          sock.fetchEntryDetail({
+            nodeId: "node-1",
+            sessionId: "sess-1",
+            target,
+            cursor,
+            ifNoneMatchTag,
+            signal,
+          }),
+      });
+
+    const ctrlA = makeCtrl("card_a");
+    const ctrlB = makeCtrl("card_b");
+    const ctrlC = makeCtrl("card_c");
+
+    // Expand A (in-flight), B (queued), C (queued).
+    ctrlA.expand("tag_a");
+    ctrlB.expand("tag_b");
+    ctrlC.expand("tag_c");
+
+    expect(ws.parsedSent()).toHaveLength(1);
+    const frameA = ws.parsedSent()[0];
+    expect(sock.pageSchedulerStats.activeRequestId).toBe(frameA.id);
+    expect(sock.pageSchedulerStats.queuedCount).toBe(2);
+
+    // Collapse queued card C -> cancelled before ever touching the wire.
+    ctrlC.collapse();
+    expect(sock.pageSchedulerStats.queuedCount).toBe(1);
+    expect(sock.pageSchedulerStats.totalCancelled).toBe(1);
+
+    // Collapse active card A -> slot releases IMMEDIATELY (no 15s wait) and card B sends frame #2!
+    ctrlA.collapse();
+    expect(ws.parsedSent()).toHaveLength(2);
+    const frameB = ws.parsedSent()[1];
+    expect(
+      (frameB.payload as { target: { entryId: string } }).target.entryId,
+    ).toBe("card_b");
+    expect(sock.pageSchedulerStats.activeRequestId).toBe(frameB.id);
+    expect(sock.pageSchedulerStats.totalCancelled).toBe(2);
+
+    // Late wire response for collapsed card A is dropped and MUST NOT release card B's slot.
+    ws.simulateMessage({
+      type: "session.entry.detail.result",
+      nodeId: "node-1",
+      correlationId: frameA.id,
+      payload: {
+        sessionId: "sess-1",
+        target: { kind: "entry", entryId: "card_a", traceEntryId: null },
+        detailTag: "tag_a",
+        notModified: false,
+        resetToStart: false,
+        items: [
+          {
+            kind: "shell_stdout",
+            partIndex: 0,
+            partGeneration: "g1",
+            replaced: false,
+            data: "late-card-a",
+            slice: { offsetBytes: 0, lengthBytes: 11, totalBytes: 11, isComplete: true },
+          },
+        ],
+        hasMore: false,
+        nextCursor: null,
+      },
+    });
+    expect(sock.pageSchedulerStats.totalLateDropped).toBe(1);
+    expect(sock.pageSchedulerStats.activeRequestId).toBe(frameB.id);
+    expect(ctrlA.snapshot.parts).toEqual([]);
+
+    // Card B receives its real response and completes cleanly (card C never sent).
+    ws.simulateMessage({
+      type: "session.entry.detail.result",
+      nodeId: "node-1",
+      correlationId: frameB.id,
+      payload: {
+        sessionId: "sess-1",
+        target: { kind: "entry", entryId: "card_b", traceEntryId: null },
+        detailTag: "tag_b",
+        notModified: false,
+        resetToStart: false,
+        items: [
+          {
+            kind: "shell_stdout",
+            partIndex: 0,
+            partGeneration: "g1",
+            replaced: false,
+            data: "card-b-ready",
+            slice: { offsetBytes: 0, lengthBytes: 12, totalBytes: 12, isComplete: true },
+          },
+        ],
+        hasMore: false,
+        nextCursor: null,
+      },
+    });
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(ctrlB.snapshot.isIncomplete).toBe(false);
+    expect(ctrlB.snapshot.parts[0]?.text).toBe("card-b-ready");
+    expect(ws.parsedSent()).toHaveLength(2);
+    expect(sock.pageSchedulerStats.activeCount).toBe(0);
+    expect(sock.pageSchedulerStats.totalCompleted).toBe(1);
+    expect(sock.pageSchedulerStats.totalCancelled).toBe(2);
     expect(sock.pageSchedulerStats.maxObservedConcurrent).toBe(1);
     sock.close();
   });

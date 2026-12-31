@@ -716,6 +716,7 @@ export type DetailPageFetcher = (params: {
   cursor: DetailPageCursor | null;
   ifNoneMatchTag: string | null;
   reason: DetailPullReason;
+  signal: AbortSignal;
 }) => Promise<SessionEntryDetailResult>;
 
 export class RunningDetailPullController {
@@ -734,6 +735,7 @@ export class RunningDetailPullController {
   private staleAfterResync = false;
   private epoch = 0;
   private mismatchReloadRemaining = 0;
+  private activeAbortController: AbortController | null = null;
 
   constructor(options: {
     target: DetailTarget;
@@ -831,6 +833,7 @@ export class RunningDetailPullController {
     this.mismatchReloadRemaining = 0;
     this.epoch += 1;
     this.inFlight = false;
+    this.abortActivePull("detail_collapsed");
     if (changed) {
       this.onUpdated?.();
     }
@@ -863,6 +866,7 @@ export class RunningDetailPullController {
     this.mismatchReloadRemaining = 0;
     this.epoch += 1;
     this.inFlight = false;
+    this.abortActivePull("disconnected");
     if (interruptedInitialLoad) {
       this.staleAfterResync = true;
     }
@@ -888,6 +892,7 @@ export class RunningDetailPullController {
     this.mismatchReloadRemaining = 0;
     this.epoch += 1;
     this.inFlight = false;
+    this.abortActivePull("resync_snapshot");
 
     if (
       this.expanded &&
@@ -1009,6 +1014,14 @@ export class RunningDetailPullController {
     return null;
   }
 
+  private abortActivePull(reason: string): void {
+    const ctrl = this.activeAbortController;
+    this.activeAbortController = null;
+    if (ctrl && !ctrl.signal.aborted) {
+      ctrl.abort(reason);
+    }
+  }
+
   private async startPull(
     reason: DetailPullReason,
     isContinuationPage: boolean,
@@ -1019,6 +1032,8 @@ export class RunningDetailPullController {
     if (!isContinuationPage) {
       this.pendingFollowUp = false;
     }
+    const abortController = new AbortController();
+    this.activeAbortController = abortController;
     this.onUpdated?.();
 
     try {
@@ -1028,6 +1043,7 @@ export class RunningDetailPullController {
         cursor,
         ifNoneMatchTag,
         reason,
+        signal: abortController.signal,
       });
 
       if (runEpoch !== this.epoch || !this.expanded) return;
@@ -1053,6 +1069,9 @@ export class RunningDetailPullController {
       this.livePullArmed = false;
       this.pendingFollowUp = false;
     } finally {
+      if (this.activeAbortController === abortController) {
+        this.activeAbortController = null;
+      }
       if (runEpoch === this.epoch) {
         const continuation = this.resolveContinuation(reason);
         this.inFlight = false;

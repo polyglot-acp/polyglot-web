@@ -192,6 +192,35 @@ export class HubPageScheduler {
   }
 
   /**
+   * Idempotently cancel a single queued or active page request by `requestId`.
+   * Guarantees the connection-wide single-flight slot is released at most once
+   * and immediately pumps the next queued request if the active request was
+   * cancelled.
+   */
+  cancelRequest(requestId: string, reason = "request_cancelled"): boolean {
+    if (this.active && this.active.task.requestId === requestId) {
+      if (this.active.settled) {
+        return false;
+      }
+      this.settleActive(
+        this.active,
+        "cancelled",
+        new HubPageCancelledError(requestId, reason),
+      );
+      return true;
+    }
+    const idx = this.queue.findIndex(
+      (item) => item.task.requestId === requestId,
+    );
+    if (idx >= 0) {
+      const [item] = this.queue.splice(idx, 1);
+      this.cancelQueued(item, reason);
+      return true;
+    }
+    return false;
+  }
+
+  /**
    * Cancel all queued and active requests targeting a given `(nodeId, sessionId)`.
    * Used on session unsubscribe or session leave.
    */

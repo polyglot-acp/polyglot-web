@@ -1155,3 +1155,295 @@ describe("Behavior 2: Running-card detailTag coalescing & immediate stop", () =>
     expect(ctrl.snapshot.isIncomplete).toBe(true);
   });
 });
+
+function createMulberry32(seed: number): () => number {
+  let state = seed >>> 0;
+  return () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(state ^ (state >>> 15), 1 | state);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+/**
+ * Deterministic event-driven barrier driven by `RunningDetailPullController.onUpdated`:
+ * resolves the exact moment `ctrl.isLoading` transitions to `false` (zero sleeps,
+ * zero fixed-count microtask spin loops).
+ */
+function createIdleWaiter(): {
+  readonly onUpdated: () => void;
+  waitForIdle: (ctrl: RunningDetailPullController) => Promise<void>;
+} {
+  let waiters: Array<() => void> = [];
+  return {
+    onUpdated: () => {
+      const pending = waiters;
+      waiters = [];
+      for (const resolve of pending) resolve();
+    },
+    waitForIdle: async (ctrl: RunningDetailPullController) => {
+      while (ctrl.isLoading) {
+        await new Promise<void>((resolve) => {
+          waiters.push(resolve);
+        });
+      }
+    },
+  };
+}
+
+describe("Adversarial large-buffer & randomized multi-part stress tests", () => {
+  it("converges byte-for-byte on large local_shell (100k stdout + 600k stderr) when stdout appends LATE between page 1 and page 2", async () => {
+    const initialStdout = "o".repeat(100_000);
+    const fullStderr = "e".repeat(600_000);
+    let mutated = false;
+    const idle = createIdleWaiter();
+
+    const host = new DynamicDetailHost({
+      detailTag: "shell:v1",
+      pageByteBudget: 200_000,
+      parts: [
+        { kind: "shell_stdout", generation: "g_out", text: initialStdout },
+        { kind: "shell_stderr", generation: "g_err", text: fullStderr },
+      ],
+      onBeforeServe: (callIndex, h) => {
+        // After page 1 has been served and before page 2 is built, append "LATE" to stdout.
+        if (callIndex === 1 && !mutated) {
+          mutated = true;
+          h.parts[0].text += "LATE";
+          h.detailTag = "shell:v2";
+        }
+      },
+    });
+
+    const ctrl = new RunningDetailPullController({
+      target: { kind: "entry", entryId: "shell_big", traceEntryId: null },
+      onUpdated: idle.onUpdated,
+      fetcher: async ({ cursor, ifNoneMatchTag }) =>
+        host.serve({ entryId: "shell_big", cursor, ifNoneMatchTag }),
+    });
+
+    ctrl.expand("shell:v1");
+    await idle.waitForIdle(ctrl);
+
+    expect(mutated).toBe(true);
+    expect(ctrl.snapshot.isIncomplete).toBe(false);
+    expect(ctrl.snapshot.hasCrossPageTagMismatch).toBe(false);
+    expect(ctrl.snapshot.detailTag).toBe("shell:v2");
+    expect(ctrl.snapshot.parts).toHaveLength(2);
+    expect(ctrl.snapshot.parts[0].text).toBe(initialStdout + "LATE");
+    expect(ctrl.snapshot.parts[1].text).toBe(fullStderr);
+  });
+
+  for (const emitSignal of [false, true]) {
+    it(`bounds auto-reload to at most 1 round under per-page stdout growth (signal=${String(emitSignal)}) and converges via all 3 recovery paths`, async () => {
+      const makeGrowingScenario = () => {
+        let growing = true;
+        let version = 1;
+        const idle = createIdleWaiter();
+        const host = new DynamicDetailHost({
+          detailTag: "live:1",
+          pageByteBudget: 200_000,
+          parts: [
+            { kind: "shell_stdout", generation: "g_out", text: "o".repeat(100_000) },
+            { kind: "shell_stderr", generation: "g_err", text: "e".repeat(600_000) },
+          ],
+          onBeforeServe: (callIndex, h) => {
+            if (!growing || callIndex === 0) return;
+            version += 1;
+            h.parts[0].text += `[tick${version}]`;
+            h.detailTag = `live:${version}`;
+            if (emitSignal) {
+              ctrl.onCatalogDetailTagChanged(h.detailTag);
+            }
+          },
+        });
+
+        const ctrl = new RunningDetailPullController({
+          target: { kind: "entry", entryId: "shell_grow", traceEntryId: null },
+          onUpdated: idle.onUpdated,
+          fetcher: async ({ cursor, ifNoneMatchTag }) =>
+            host.serve({ entryId: "shell_grow", cursor, ifNoneMatchTag }),
+        });
+
+        return {
+          host,
+          ctrl,
+          waitForIdle: () => idle.waitForIdle(ctrl),
+          stopGrowth: () => {
+            growing = false;
+          },
+          bumpFinalTag: () => {
+            version += 1;
+            host.parts[0].text += "[FINAL]";
+            host.detailTag = `live:${version}`;
+            return host.detailTag;
+          },
+        };
+      };
+
+      // Verify bounded stop + Recovery Path 1: growth stops and a new detailTag arrives.
+      {
+        const sc = makeGrowingScenario();
+        sc.ctrl.expand("live:1");
+        await sc.waitForIdle();
+
+        // Initial round (4 pages) + at most 1 auto-reload round (4 pages) = <= 8 requests.
+        expect(sc.host.requests.length).toBeLessThanOrEqual(8);
+        expect(sc.ctrl.snapshot.isIncomplete).toBe(true);
+        expect(sc.ctrl.snapshot.hasCrossPageTagMismatch).toBe(true);
+        expect(sc.ctrl.snapshot.parts.length).toBeGreaterThan(0);
+
+        sc.stopGrowth();
+        const finalTag = sc.bumpFinalTag();
+        sc.ctrl.onCatalogDetailTagChanged(finalTag);
+        await sc.waitForIdle();
+
+        expect(sc.ctrl.snapshot.isIncomplete).toBe(false);
+        expect(sc.ctrl.snapshot.detailTag).toBe(sc.host.detailTag);
+        expect(sc.ctrl.snapshot.parts.map((p) => p.text)).toEqual(
+          sc.host.parts.map((p) => p.text),
+        );
+      }
+
+      // Verify bounded stop + Recovery Path 2: growth stops with NO new tag -> manual retry().
+      {
+        const sc = makeGrowingScenario();
+        sc.ctrl.expand("live:1");
+        await sc.waitForIdle();
+        expect(sc.ctrl.snapshot.isIncomplete).toBe(true);
+
+        sc.stopGrowth();
+        sc.ctrl.retry(sc.host.detailTag);
+        await sc.waitForIdle();
+
+        expect(sc.ctrl.snapshot.isIncomplete).toBe(false);
+        expect(sc.ctrl.snapshot.detailTag).toBe(sc.host.detailTag);
+        expect(sc.ctrl.snapshot.parts.map((p) => p.text)).toEqual(
+          sc.host.parts.map((p) => p.text),
+        );
+      }
+
+      // Verify bounded stop + Recovery Path 3: growth stops -> collapse() then expand().
+      {
+        const sc = makeGrowingScenario();
+        sc.ctrl.expand("live:1");
+        await sc.waitForIdle();
+        expect(sc.ctrl.snapshot.isIncomplete).toBe(true);
+
+        sc.stopGrowth();
+        sc.ctrl.collapse();
+        sc.ctrl.expand(sc.host.detailTag);
+        await sc.waitForIdle();
+
+        expect(sc.ctrl.snapshot.isIncomplete).toBe(false);
+        expect(sc.ctrl.snapshot.detailTag).toBe(sc.host.detailTag);
+        expect(sc.ctrl.snapshot.parts.map((p) => p.text)).toEqual(
+          sc.host.parts.map((p) => p.text),
+        );
+      }
+    });
+  }
+
+  it("holds the byte-for-byte completeness invariant across 20 deterministic random seeds of multi-part mutations and pagination budgets", async () => {
+    const alphabet = ["a", "Z", "中", "猫", "🚀", "✨", "\n", "0"];
+    const partKinds: HostPart["kind"][] = [
+      "shell_stdout",
+      "shell_stderr",
+      "tool_input",
+      "tool_output",
+    ];
+
+    for (let seed = 1; seed <= 20; seed += 1) {
+      const rand = createMulberry32(seed * 9973 + 17);
+      const randText = (len: number) => {
+        let out = "";
+        for (let i = 0; i < len; i += 1) {
+          out += alphabet[Math.floor(rand() * alphabet.length)];
+        }
+        return out;
+      };
+
+      const numParts = 2 + Math.floor(rand() * 3); // 2..4 parts
+      const parts: HostPart[] = [];
+      for (let i = 0; i < numParts; i += 1) {
+        parts.push({
+          kind: partKinds[i % partKinds.length],
+          generation: `g_${seed}_${i}_0`,
+          text: randText(40 + Math.floor(rand() * 180)),
+        });
+      }
+
+      const pageByteBudget = 32 + Math.floor(rand() * 160);
+      const emitSignal = rand() < 0.5;
+      let allowMutations = true;
+      let mutationBudget = 1 + Math.floor(rand() * 5);
+      let tagSeq = 1;
+      const idle = createIdleWaiter();
+
+      const host = new DynamicDetailHost({
+        detailTag: `s${seed}:v1`,
+        pageByteBudget,
+        parts,
+        onBeforeServe: (callIndex, h) => {
+          if (!allowMutations || callIndex === 0 || mutationBudget <= 0) return;
+          if (rand() < 0.65) {
+            mutationBudget -= 1;
+            tagSeq += 1;
+            const targetIdx = Math.floor(rand() * h.parts.length);
+            if (rand() < 0.25) {
+              // Generation replacement on a random part
+              h.parts[targetIdx].generation = `g_${seed}_${targetIdx}_${tagSeq}`;
+              h.parts[targetIdx].text = randText(30 + Math.floor(rand() * 120));
+            } else {
+              // Append bytes to a random (often earlier) part
+              h.parts[targetIdx].text += randText(10 + Math.floor(rand() * 80));
+            }
+            h.detailTag = `s${seed}:v${tagSeq}`;
+            if (emitSignal) {
+              ctrl.onCatalogDetailTagChanged(h.detailTag);
+            }
+          }
+        },
+      });
+
+      const ctrl = new RunningDetailPullController({
+        target: { kind: "entry", entryId: `rand_${seed}`, traceEntryId: null },
+        onUpdated: idle.onUpdated,
+        fetcher: async ({ cursor, ifNoneMatchTag }) =>
+          host.serve({ entryId: `rand_${seed}`, cursor, ifNoneMatchTag }),
+      });
+
+      ctrl.expand(host.detailTag);
+      await idle.waitForIdle(ctrl);
+
+      // Core invariant check after turbulent pull:
+      // whenever detailTag matches host AND isIncomplete === false, every part MUST match host byte-for-byte.
+      if (
+        ctrl.snapshot.detailTag === host.detailTag &&
+        !ctrl.snapshot.isIncomplete
+      ) {
+        expect(ctrl.snapshot.parts.map((p) => p.text)).toEqual(
+          host.parts.map((p) => p.text),
+        );
+      }
+
+      // Freeze mutations and converge via retry if incomplete or stale -> MUST match host byte-for-byte.
+      allowMutations = false;
+      if (
+        ctrl.snapshot.isIncomplete ||
+        ctrl.snapshot.detailTag !== host.detailTag
+      ) {
+        ctrl.retry(host.detailTag);
+        await idle.waitForIdle(ctrl);
+      }
+
+      expect(ctrl.snapshot.isIncomplete).toBe(false);
+      expect(ctrl.snapshot.detailTag).toBe(host.detailTag);
+      expect(ctrl.snapshot.parts.map((p) => p.text)).toEqual(
+        host.parts.map((p) => p.text),
+      );
+      expect(host.requests.length).toBeLessThan(200);
+    }
+  });
+});

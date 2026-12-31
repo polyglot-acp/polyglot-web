@@ -412,6 +412,7 @@ describe("Catalog/Detail UI behaviors (Behaviors 1, 5d, 6, 7, 8)", () => {
       retryEntryDetail: vi.fn(),
       loadEntryAssetImage: async (source) => {
         const key = buildEntryAssetCacheKey(
+          "https://hub.example.invalid#1",
           "node_synth",
           source.sessionId,
           source.entryId,

@@ -105,6 +105,7 @@ import {
 import {
   RemoteBlobImageCache,
   buildEntryAssetCacheKey,
+  buildImageCacheScopeKey,
   buildPathImageCacheKey,
 } from "./remoteBlobImageCache";
 
@@ -142,8 +143,46 @@ export function isPermissionOutcomeApproved(
   return isPermissionOptionAllow(selectedOption?.kind);
 }
 
-function remoteAssetCacheKey(nodeId: string, path: string, workspacePath?: string): string {
-  return buildPathImageCacheKey(nodeId, path, workspacePath);
+function remoteAssetCacheKey(
+  scopeKey: string,
+  nodeId: string,
+  path: string,
+  workspacePath?: string,
+): string {
+  return buildPathImageCacheKey(scopeKey, nodeId, path, workspacePath);
+}
+
+interface CredentialScopeState {
+  hubUrl: string;
+  token: string;
+  demoMode: boolean;
+  epoch: number;
+  scopeKey: string;
+}
+
+function nextCredentialScope(
+  prev: CredentialScopeState | null,
+  connection: ConnectionConfig | null,
+): CredentialScopeState {
+  const hubUrl = connection?.hubUrl ?? "";
+  const token = connection?.token ?? "";
+  const demoMode = Boolean(connection?.demoMode);
+  if (
+    prev &&
+    prev.hubUrl === hubUrl &&
+    prev.token === token &&
+    prev.demoMode === demoMode
+  ) {
+    return prev;
+  }
+  const epoch = prev ? prev.epoch + 1 : 1;
+  return {
+    hubUrl,
+    token,
+    demoMode,
+    epoch,
+    scopeKey: buildImageCacheScopeKey(hubUrl, epoch, demoMode),
+  };
 }
 
 function detailControllerKey(
@@ -329,6 +368,16 @@ export function useC2CRemote({
   const remoteSessionsRef = useRef<Record<string, RemoteSessionState>>({});
   const nodesRef = useRef<HubNodeInfo[]>([]);
   const onErrorRef = useRef(onError);
+  const credentialScopeRef = useRef<CredentialScopeState>(
+    nextCredentialScope(null, connection),
+  );
+  credentialScopeRef.current = nextCredentialScope(
+    credentialScopeRef.current,
+    connection,
+  );
+  const lastConnectionScopeEpochRef = useRef<number>(
+    credentialScopeRef.current.epoch,
+  );
 
   activeRemoteRefCurrent.current = activeRemoteRef;
   remoteSessionsRef.current = remoteSessionsByKey;
@@ -338,6 +387,23 @@ export function useC2CRemote({
   const bumpDetailRevision = useCallback(() => {
     setDetailRevision((v) => v + 1);
   }, []);
+
+  const clearConnectionScopedCaches = useCallback(() => {
+    for (const ctrl of detailControllersRef.current.values()) {
+      ctrl.onLeaveSession();
+    }
+    detailControllersRef.current.clear();
+    detailControllerMetaRef.current.clear();
+    demoDynamicDetailsRef.current.clear();
+    approvalDetailsRef.current.clear();
+    setApprovalDetailsById(new Map());
+    blobImageCacheRef.current.revokeAll(false);
+    assetCacheRef.current.clear();
+    assetInflightRef.current.clear();
+    pendingSentImagesRef.current.clear();
+    skillsCacheRef.current.clear();
+    bumpDetailRevision();
+  }, [bumpDetailRevision]);
 
   const syncApprovalDetailsState = useCallback(() => {
     const next = new Map<string, ApprovalDetailViewSnapshot>();
@@ -418,6 +484,11 @@ export function useC2CRemote({
 
   // Realtime Hub WebSocket lifecycle (presence, inventory, snapshots, deltas, approvals)
   useEffect(() => {
+    if (lastConnectionScopeEpochRef.current !== credentialScopeRef.current.epoch) {
+      lastConnectionScopeEpochRef.current = credentialScopeRef.current.epoch;
+      clearConnectionScopedCaches();
+    }
+
     if (!client || !connection || connection.demoMode) {
       hubSocketRef.current?.close();
       hubSocketRef.current = null;
@@ -669,7 +740,12 @@ export function useC2CRemote({
               const matchIdx = remaining.findIndex((p) => p.displayName === att.displayName);
               if (matchIdx < 0) continue;
               const [matched] = remaining.splice(matchIdx, 1);
-              const cacheKey = remoteAssetCacheKey(nodeId, attPath, ws);
+              const cacheKey = remoteAssetCacheKey(
+                credentialScopeRef.current.scopeKey,
+                nodeId,
+                attPath,
+                ws,
+              );
               if (assetCacheRef.current.size >= MAX_REMOTE_ASSET_CACHE) {
                 const oldestKey = assetCacheRef.current.keys().next().value;
                 if (oldestKey !== undefined) assetCacheRef.current.delete(oldestKey);
@@ -959,7 +1035,7 @@ export function useC2CRemote({
       }
       setWsStatus("disconnected");
     };
-  }, [client, connection, setNodes]);
+  }, [clearConnectionScopedCaches, client, connection, setNodes]);
 
   const detachRemote = useCallback(() => {
     const prevRef = activeRemoteRefCurrent.current;
@@ -984,15 +1060,7 @@ export function useC2CRemote({
   const resetRemote = useCallback(() => {
     demoRemoteAbortRef.current?.abort();
     demoRemoteAbortRef.current = null;
-    for (const ctrl of detailControllersRef.current.values()) {
-      ctrl.onLeaveSession();
-    }
-    detailControllersRef.current.clear();
-    detailControllerMetaRef.current.clear();
-    demoDynamicDetailsRef.current.clear();
-    approvalDetailsRef.current.clear();
-    setApprovalDetailsById(new Map());
-    bumpDetailRevision();
+    clearConnectionScopedCaches();
     hubSocketRef.current?.close();
     hubSocketRef.current = null;
     setHubSocket(null);
@@ -1007,11 +1075,7 @@ export function useC2CRemote({
     setPreviewError(null);
     setRemoteShellInfo(null);
     setRemoteSkillsCatalog({ skills: [], commands: [] });
-    blobImageCacheRef.current.revokeAll(false);
-    assetCacheRef.current.clear();
-    assetInflightRef.current.clear();
-    skillsCacheRef.current.clear();
-  }, [bumpDetailRevision]);
+  }, [clearConnectionScopedCaches]);
 
   const selectRemoteSession = useCallback(
     (nodeId: string, sessionId: string) => {
@@ -1434,7 +1498,13 @@ export function useC2CRemote({
           createdAt: now,
         });
         if (img.path) {
-          const cacheKey = remoteAssetCacheKey(nodeId, img.path, img.workspacePath);
+          const scopeKey = credentialScopeRef.current.scopeKey;
+          const cacheKey = remoteAssetCacheKey(
+            scopeKey,
+            nodeId,
+            img.path,
+            img.workspacePath,
+          );
           assetCacheRef.current.set(cacheKey, {
             exists: true,
             src,
@@ -1444,7 +1514,7 @@ export function useC2CRemote({
             error: null,
           });
           // Also seed without workspacePath so staged absolute paths hit cache regardless of workspacePath argument.
-          const absCacheKey = remoteAssetCacheKey(nodeId, img.path, undefined);
+          const absCacheKey = remoteAssetCacheKey(scopeKey, nodeId, img.path, undefined);
           if (absCacheKey !== cacheKey) {
             assetCacheRef.current.set(absCacheKey, {
               exists: true,
@@ -2523,7 +2593,12 @@ export function useC2CRemote({
           workspacePath: req.workspacePath,
         });
         if (isPreviewableImageFile(file) || !file.exists) {
-          const cacheKey = remoteAssetCacheKey(req.nodeId, req.path, req.workspacePath);
+          const cacheKey = remoteAssetCacheKey(
+            credentialScopeRef.current.scopeKey,
+            req.nodeId,
+            req.path,
+            req.workspacePath,
+          );
           assetCacheRef.current.set(cacheKey, toInlineImageResult(file));
         }
         if (previewReqSeqRef.current === reqId) {
@@ -2563,7 +2638,12 @@ export function useC2CRemote({
       if (!target || !trimmed) return undefined;
       const key = remoteSessionKey(target.nodeId, target.sessionId);
       const ws = workspacePathOverride ?? remoteSessionsRef.current[key]?.header.workspacePath;
-      const cacheKey = remoteAssetCacheKey(target.nodeId, trimmed, ws);
+      const cacheKey = remoteAssetCacheKey(
+        credentialScopeRef.current.scopeKey,
+        target.nodeId,
+        trimmed,
+        ws,
+      );
       const blobHit = blobImageCacheRef.current.peek(cacheKey);
       if (blobHit) {
         return {
@@ -2587,7 +2667,12 @@ export function useC2CRemote({
       if (!target || !trimmed || !connection) return null;
       const sessKey = remoteSessionKey(target.nodeId, target.sessionId);
       const ws = workspacePathOverride ?? remoteSessionsRef.current[sessKey]?.header.workspacePath;
-      const cacheKey = remoteAssetCacheKey(target.nodeId, trimmed, ws);
+      const cacheKey = remoteAssetCacheKey(
+        credentialScopeRef.current.scopeKey,
+        target.nodeId,
+        trimmed,
+        ws,
+      );
 
       const blobCached = blobImageCacheRef.current.peek(cacheKey);
       if (blobCached) {
@@ -2611,7 +2696,8 @@ export function useC2CRemote({
         return inflight;
       }
 
-      const promise = (async (): Promise<InlineImageResult | null> => {
+      let promise: Promise<InlineImageResult | null> | null = null;
+      promise = (async (): Promise<InlineImageResult | null> => {
         try {
           if (connection.demoMode) {
             const demoFile = buildDemoRemoteFileReadResult(trimmed, ws);
@@ -2656,7 +2742,9 @@ export function useC2CRemote({
             error: err instanceof Error ? err.message : "Failed to load remote image",
           };
         } finally {
-          assetInflightRef.current.delete(cacheKey);
+          if (assetInflightRef.current.get(cacheKey) === promise) {
+            assetInflightRef.current.delete(cacheKey);
+          }
         }
       })();
 
@@ -2686,6 +2774,7 @@ export function useC2CRemote({
         return { ok: false, error: "Hub HTTP client is not configured." };
       }
       const cacheKey = buildEntryAssetCacheKey(
+        credentialScopeRef.current.scopeKey,
         target.nodeId,
         source.sessionId,
         source.entryId,
@@ -2747,7 +2836,7 @@ export function useC2CRemote({
       const ctrl = new RunningDetailPullController({
         target,
         onUpdated: bumpDetailRevision,
-        fetcher: async ({ target: reqTarget, cursor, ifNoneMatchTag, reason }) => {
+        fetcher: async ({ target: reqTarget, cursor, ifNoneMatchTag, reason, signal }) => {
           if (connection?.demoMode) {
             const lookupId =
               reqTarget.kind === "entry"
@@ -2773,6 +2862,7 @@ export function useC2CRemote({
             cursor,
             ifNoneMatchTag,
             priority,
+            signal,
           });
         },
       });
@@ -3029,6 +3119,7 @@ export function useC2CRemote({
   const refreshRemoteFile = useCallback(async () => {
     if (!previewRequest) return;
     const key = remoteAssetCacheKey(
+      credentialScopeRef.current.scopeKey,
       previewRequest.nodeId,
       previewRequest.path,
       previewRequest.workspacePath,
