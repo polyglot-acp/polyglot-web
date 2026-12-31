@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { groupTranscriptBlocks } from "../ui/transcriptBlocks";
 
 import type {
   HubNodeInfo,
@@ -614,5 +615,50 @@ describe("Hub Protocol v1 golden contract fixtures", () => {
         pendingApprovalIds: [],
       }),
     ).toThrow(CatalogProtocolError);
+  });
+
+  it("projects golden session_delta_subagents_replace and isolates subagent entries from mainline", () => {
+    const base = applySessionSnapshot(undefined, "node-example-1", {
+      header: { id: "sess-example-1", nodeId: "node-example-1", status: "running" },
+      seq: 13,
+      entries: [
+        {
+          type: "assistant_message",
+          id: "main-1",
+          seq: 1,
+          timestamp: "2026-12-31T00:00:00Z",
+          text: "Mainline intact",
+          textSlice: { offsetBytes: 0, lengthBytes: 15, totalBytes: 15, isComplete: true },
+          isStreaming: false,
+        },
+      ],
+      totalEntryCount: 1,
+      hasMoreBefore: false,
+      nextBeforeCursor: null,
+      pendingApprovalIds: [],
+    });
+
+    const subagentDelta = cases.session_delta_subagents_replace
+      ?.payload as unknown as SessionDeltaPayload;
+    expect(subagentDelta).toBeTruthy();
+
+    const projected = applySessionDelta(base, subagentDelta);
+    expect(projected.seq).toBe(14);
+    expect(projected.subagents).toHaveLength(1);
+    expect(projected.subagents?.[0]?.id).toBe("sub-example-0001");
+    expect(projected.subagents?.[0]?.status).toBe("running");
+
+    const mainlineBlocks = groupTranscriptBlocks(projected.entries);
+    expect(mainlineBlocks).toHaveLength(1);
+    expect(mainlineBlocks[0]?.kind).toBe("entry");
+    if (mainlineBlocks[0]?.kind === "entry") {
+      expect(mainlineBlocks[0].entry.id).toBe("main-1");
+    }
+
+    const subagentBlocks = groupTranscriptBlocks(projected.entries, {
+      subagentId: "sub-example-0001",
+    });
+    expect(subagentBlocks).toHaveLength(1);
+    expect(subagentBlocks[0]?.kind).toBe("trace");
   });
 });
