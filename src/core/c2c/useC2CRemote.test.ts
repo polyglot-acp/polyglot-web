@@ -543,7 +543,7 @@ afterEach(() => {
 });
 
 // ============================================================================
-// Suite 1 — WS 生命周期、订阅与 Resync 冷却 (6 用例)
+// Suite 1: WS lifecycle, subscription routing, and resync cooldown (6 cases)
 // ============================================================================
 
 describe("Suite 1: WS lifecycle, subscription routing, and resync cooldown", () => {
@@ -1086,7 +1086,7 @@ describe("Suite 1: WS lifecycle, subscription routing, and resync cooldown", () 
 });
 
 // ============================================================================
-// Suite 2 — ADR 0007 DetailController & ApprovalDetail 装配 (5 用例)
+// Suite 2: ADR 0007 DetailController and ApprovalDetail assembly (5 cases)
 // ============================================================================
 
 describe("Suite 2: ADR 0007 DetailController, ApprovalDetail, and event projections", () => {
@@ -1784,7 +1784,7 @@ describe("Suite 2: ADR 0007 DetailController, ApprovalDetail, and event projecti
 });
 
 // ============================================================================
-// Suite 3 — 缓存、文件预览竞态、分页与乐观回滚 (6 用例)
+// Suite 3: Caching, file preview races, pagination, and optimistic rollback (6 cases)
 // ============================================================================
 
 describe("Suite 3: Caching, file preview races, pagination, and optimistic rollback", () => {
@@ -2289,7 +2289,7 @@ describe("Suite 3: Caching, file preview races, pagination, and optimistic rollb
     expect(onError).toHaveBeenCalledWith("cannot list sessions");
   });
 
-  it("3.4 maps BYPASS_PERMISSIONS_MODE_ID to mode in setRemoteConfig, guards busy switchRemoteProvider, and rolls back only modified fields on failure", async () => {
+  it("3.4 maps BYPASS_PERMISSIONS_MODE_ID to mode in setRemoteConfig, guards busy switchRemoteProvider, and restores the optimistically changed field on failure", async () => {
     const { client } = makeMockClient();
     const { result, onError } = renderUseC2CRemoteHarness({
       client,
@@ -2322,7 +2322,7 @@ describe("Suite 3: Caching, file preview races, pagination, and optimistic rollb
       });
     });
 
-    // setRemoteConfig with BYPASS_PERMISSIONS_MODE_ID maps wire configId -> "mode" and rolls back currentModeId on failure
+    // setRemoteConfig with BYPASS_PERMISSIONS_MODE_ID maps wire configId -> "mode" and restores the optimistically changed field on failure
     let pBypass!: Promise<void>;
     act(() => {
       pBypass = result.current.setRemoteConfig("approval_policy", BYPASS_PERMISSIONS_MODE_ID);
@@ -2345,7 +2345,7 @@ describe("Suite 3: Caching, file preview races, pagination, and optimistic rollb
     await act(async () => {
       await pBypass;
     });
-    // Assert only the modified field restored (never deep-equal full session snapshot)
+    // Verify the optimistically changed field is restored without locking full-object snapshot equality
     expect(result.current.activeRemoteSession?.header.currentModeId).toBe("default");
     expect(result.current.updatingConfigId).toBeNull();
     expect(onError).toHaveBeenCalledWith("bypass denied");
@@ -2369,7 +2369,7 @@ describe("Suite 3: Caching, file preview races, pagination, and optimistic rollb
     });
     expect(ws.sentOfType("session.switch_provider")).toHaveLength(0);
 
-    // Return to idle -> switchRemoteProvider optimistically updates agentId, then rolls back agentId on RPC error
+    // Return to idle -> switchRemoteProvider optimistically updates agentId and restores the optimistically changed field on failure
     act(() => {
       ws.simulateMessage({
         type: "session.delta",
@@ -2399,7 +2399,7 @@ describe("Suite 3: Caching, file preview races, pagination, and optimistic rollb
     await act(async () => {
       await pSwitch;
     });
-    // Assert only the modified agentId field restored
+    // Verify the optimistically changed agentId field is restored without locking full-object snapshot equality
     expect(result.current.activeRemoteSession?.header.agentId).toBe("codex");
     expect(result.current.switchingProvider).toBe(false);
     expect(onError).toHaveBeenCalledWith("provider unavailable");
@@ -2653,7 +2653,7 @@ describe("Suite 3: Caching, file preview races, pagination, and optimistic rollb
 });
 
 // ============================================================================
-// Suite 4 — Demo Mode 关键闭环 (2 用例)
+// Suite 4: Demo Mode workflows (2 cases)
 // ============================================================================
 
 describe("Suite 4: Demo Mode workflows", () => {
