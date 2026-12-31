@@ -8,6 +8,14 @@ import type {
 } from "../api/types";
 import goldenBundle from "./__fixtures__/hub_protocol_v1_golden.json";
 import {
+  CatalogProtocolError,
+  validateApprovalRequested,
+  validateCatalogDelta,
+  validateCatalogEntriesPage,
+  validateCatalogSnapshot,
+  validateDetailResult,
+} from "./detailReassembler";
+import {
   applyChildCompletedEvent,
   applyNodeInventory,
   applySessionDelta,
@@ -304,13 +312,35 @@ describe("Hub Protocol v1 golden contract fixtures", () => {
     const seed = applySessionSnapshot(undefined, "node-desktop-1", {
       header: { id: "sess-golden-1", nodeId: "node-desktop-1", status: "idle", mainlineEpoch: 2 },
       seq: 21,
+      totalEntryCount: 3,
+      hasMoreBefore: false,
+      nextBeforeCursor: null,
+      pendingApprovalIds: [],
       entries: [
-        { type: "user_prompt", id: "entry-u1", text: "Turn 1" },
-        { type: "user_prompt", id: "entry-u2", text: "Turn 2" },
+        {
+          type: "user_prompt",
+          id: "entry-u1",
+          seq: 1,
+          timestamp: "2026-12-17T00:00:00Z",
+          text: "Turn 1",
+          textSlice: { offsetBytes: 0, lengthBytes: 6, totalBytes: 6, isComplete: true },
+        },
+        {
+          type: "user_prompt",
+          id: "entry-u2",
+          seq: 2,
+          timestamp: "2026-12-17T00:00:01Z",
+          text: "Turn 2",
+          textSlice: { offsetBytes: 0, lengthBytes: 6, totalBytes: 6, isComplete: true },
+        },
         {
           type: "assistant_message",
           id: "land_1",
+          seq: 3,
+          timestamp: "2026-12-17T00:00:02Z",
           text: "Initial summary",
+          textSlice: { offsetBytes: 0, lengthBytes: 15, totalBytes: 15, isComplete: true },
+          isStreaming: false,
           summaryOfBranchId: "br-agy-1",
         },
       ],
@@ -374,6 +404,10 @@ describe("Hub Protocol v1 golden contract fixtures", () => {
       header: { id: "sess-golden-1", nodeId: "node-desktop-1", status: "idle" },
       seq: 210,
       entries: [],
+      totalEntryCount: 0,
+      hasMoreBefore: false,
+      nextBeforeCursor: null,
+      pendingApprovalIds: [],
     });
 
     const childDelta = cases.session_delta_child_completion
@@ -431,5 +465,154 @@ describe("Hub Protocol v1 golden contract fixtures", () => {
     const afterDelta = applySessionDelta(transientFirst, childDelta);
     expect(afterDelta.transientChildCompletions).toHaveLength(0);
     expect(afterDelta.entries).toHaveLength(2);
+  });
+
+  it("validates all ADR 0007 catalog/detail golden fixtures strictly and rejects legacy wire shapes", () => {
+    // 1. Catalog snapshot, delta, entries page, detail responses, and paginated approvals
+    const snap = validateCatalogSnapshot(cases.session_snapshot_active.payload);
+    expect(snap.pendingApprovalIds).toBeDefined();
+    expect(snap.nextBeforeCursor).toBeDefined();
+
+    const pageRes = validateCatalogEntriesPage(
+      cases.session_entries_page_res_text_slice.payload,
+    );
+    expect(pageRes.hasMoreBefore).toBe(true);
+    expect(pageRes.nextBeforeCursor).toBeTruthy();
+
+    const runningPatches = validateCatalogDelta(
+      cases.session_delta_running_patches.payload,
+    );
+    expect(runningPatches.ops.length).toBeGreaterThan(0);
+
+    for (const key of [
+      "session_entry_detail_res_prefix",
+      "session_entry_detail_res_replaced",
+      "session_entry_detail_res_diff",
+      "session_entry_detail_res_asset_ref",
+      "session_entry_detail_res_approval",
+    ] as const) {
+      const res = validateDetailResult(cases[key].payload);
+      expect(res.sessionId).toBeTruthy();
+      expect(res.detailTag).toBeTruthy();
+    }
+
+    for (const key of [
+      "approval_requested_permission",
+      "approval_requested_permission_paginated",
+      "approval_requested_question",
+      "approval_requested_cross_session_paginated",
+    ] as const) {
+      const appr = validateApprovalRequested(cases[key].payload);
+      expect(appr.approvalId).toBeTruthy();
+    }
+
+    // Check file stream pull golden fixtures exist and are structurally valid
+    expect(cases.node_file_stream_pull_path?.type).toBe("node.file.stream.pull");
+    expect(cases.node_file_stream_pull_entry_asset?.type).toBe("node.file.stream.pull");
+
+    // 2. Zero legacy compatibility: reject missing required catalog fields & forbidden legacy fields
+    expect(() =>
+      validateCatalogSnapshot({
+        header: { id: "s1" },
+        seq: 1,
+        entries: [],
+        oldestSeq: 1,
+      }),
+    ).toThrow(CatalogProtocolError);
+
+    expect(() =>
+      validateCatalogSnapshot({
+        header: { id: "s1" },
+        seq: 1,
+        entries: [],
+        totalEntryCount: 0,
+        hasMoreBefore: false,
+        nextBeforeCursor: null,
+        pendingApprovalIds: [],
+        consolidatedDiffs: [],
+      }),
+    ).toThrow(CatalogProtocolError);
+
+    expect(() =>
+      validateCatalogSnapshot({
+        header: { id: "s1" },
+        seq: 1,
+        entries: [
+          {
+            type: "thought",
+            id: "th-legacy",
+            seq: 1,
+            timestamp: "2026-12-30T10:00:00Z",
+            text: "legacy inline thought forbidden",
+            startedAt: "2026-12-30T10:00:00Z",
+            completedAt: null,
+            durationMs: null,
+            details: [],
+            detailTag: "live:b:1",
+          },
+        ],
+        totalEntryCount: 1,
+        hasMoreBefore: false,
+        nextBeforeCursor: null,
+        pendingApprovalIds: [],
+      }),
+    ).toThrow(CatalogProtocolError);
+
+    expect(() =>
+      validateCatalogSnapshot({
+        header: { id: "s1" },
+        seq: 1,
+        entries: [
+          {
+            type: "tool_call",
+            id: "tc-legacy",
+            seq: 1,
+            timestamp: "2026-12-30T10:00:00Z",
+            toolCallId: "tc-1",
+            title: "Read",
+            kind: "read",
+            status: "completed",
+            durationMs: 10,
+            changedFiles: [],
+            details: [],
+            detailTag: "done:1",
+            rawOutput: "forbidden",
+          },
+        ],
+        totalEntryCount: 1,
+        hasMoreBefore: false,
+        nextBeforeCursor: null,
+        pendingApprovalIds: [],
+      }),
+    ).toThrow(CatalogProtocolError);
+
+    expect(() =>
+      validateCatalogSnapshot({
+        header: { id: "s1" },
+        seq: 1,
+        entries: [
+          {
+            type: "local_shell",
+            id: "sh-legacy",
+            seq: 1,
+            timestamp: "2026-12-30T10:00:00Z",
+            command: "ls",
+            workingDirectory: "/tmp",
+            exitCode: 0,
+            isRunning: false,
+            durationMs: 12,
+            sharedWithAgent: false,
+            contextDelivered: false,
+            details: [],
+            detailTag: "done:1",
+            stdout: "forbidden",
+          },
+        ],
+        totalEntryCount: 1,
+        hasMoreBefore: false,
+        nextBeforeCursor: null,
+        pendingApprovalIds: [],
+      }),
+    ).toThrow(CatalogProtocolError);
   });
 });

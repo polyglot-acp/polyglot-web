@@ -121,12 +121,11 @@ describe("HubSocket", () => {
 
     const firstSub = FakeWebSocket.instances[0].parsedSent()[0];
     expect(firstSub.type).toBe("session.subscribe");
+    expect(firstSub.nodeId).toBe("node-1");
     expect(firstSub.payload).toEqual({
-      nodeId: "node-1",
       sessionId: "sess-1",
       trigger: "manual",
       includeThoughts: true,
-      tailLimit: 60,
     });
 
     // Deliver snapshot seq 3 and delta seq 5
@@ -137,6 +136,10 @@ describe("HubSocket", () => {
         header: { id: "sess-1", title: "Demo" },
         seq: 3,
         entries: [],
+        totalEntryCount: 0,
+        hasMoreBefore: false,
+        nextBeforeCursor: null,
+        pendingApprovalIds: [],
       },
     });
     FakeWebSocket.instances[0].simulateMessage({
@@ -184,13 +187,12 @@ describe("HubSocket", () => {
 
     const resub = recoveredWs.parsedSent()[0];
     expect(resub.type).toBe("session.subscribe");
+    expect(resub.nodeId).toBe("node-1");
     expect(resub.payload).toEqual({
-      nodeId: "node-1",
       sessionId: "sess-1",
       trigger: "auto",
       fromSeq: 5,
       includeThoughts: true,
-      tailLimit: 60,
     });
 
     // Clean close stops all reconnect timers permanently
@@ -428,34 +430,47 @@ describe("HubSocket", () => {
     const pagePromise = sock.fetchSessionEntriesPage({
       nodeId: "node-a",
       sessionId: "sess-1",
-      beforeSeq: 41,
-      limit: 25,
+      beforeCursor: { entrySeq: 41, textEndByte: null },
+      maxEntries: 25,
     });
     const pageEnv = ws.parsedSent()[0];
     expect(pageEnv.type).toBe("session.entries.page");
     expect(pageEnv.payload).toEqual({
       nodeId: "node-a",
       sessionId: "sess-1",
-      beforeSeq: 41,
-      limit: 25,
+      beforeCursor: { entrySeq: 41, textEndByte: null },
+      maxEntries: 25,
     });
     ws.simulateMessage({
-      type: "ack",
+      type: "session.entries.page.result",
       nodeId: "node-a",
       correlationId: pageEnv.id,
       payload: {
-        ok: true,
         sessionId: "sess-1",
         totalEntryCount: 100,
         hasMoreBefore: true,
-        oldestSeq: 16,
-        entries: [{ type: "user_prompt", id: "e_16", text: "older turn" }],
+        nextBeforeCursor: { entrySeq: 16, textEndByte: null },
+        entries: [
+          {
+            type: "user_prompt",
+            id: "e_16",
+            seq: 16,
+            timestamp: "2026-12-30T10:00:00Z",
+            text: "older turn",
+            textSlice: {
+              offsetBytes: 0,
+              lengthBytes: 10,
+              totalBytes: 10,
+              isComplete: true,
+            },
+          },
+        ],
       },
     });
     const pageRes = await pagePromise;
     expect(pageRes.totalEntryCount).toBe(100);
     expect(pageRes.hasMoreBefore).toBe(true);
-    expect(pageRes.oldestSeq).toBe(16);
+    expect(pageRes.nextBeforeCursor).toEqual({ entrySeq: 16, textEndByte: null });
     expect(pageRes.entries).toHaveLength(1);
 
     // 2. node.sessions.list
@@ -873,6 +888,10 @@ describe("HubSocket", () => {
         header: { id: "sess-1", nodeId: "node-a", status: "running" },
         seq: 1,
         entries: [],
+        totalEntryCount: 0,
+        hasMoreBefore: false,
+        nextBeforeCursor: null,
+        pendingApprovalIds: [],
       },
     });
     expect(onSessionSnapshot).toHaveBeenCalledTimes(1);
@@ -1026,7 +1045,15 @@ describe("HubSocket", () => {
     FakeWebSocket.instances[0].simulateMessage({
       type: "session.snapshot",
       nodeId: "node-1",
-      payload: { header: { id: "sess-poison", title: "Poison" }, seq: 1, entries: [] },
+      payload: {
+        header: { id: "sess-poison", title: "Poison" },
+        seq: 1,
+        entries: [],
+        totalEntryCount: 0,
+        hasMoreBefore: false,
+        nextBeforeCursor: null,
+        pendingApprovalIds: [],
+      },
     });
     FakeWebSocket.instances[0].simulateDrop(1006, "proxy drop");
 
@@ -1099,7 +1126,15 @@ describe("HubSocket", () => {
     FakeWebSocket.instances[0].simulateMessage({
       type: "session.snapshot",
       nodeId: "node-1",
-      payload: { header: { id: "sess-big", title: "Big" }, seq: 1, entries: [] },
+      payload: {
+        header: { id: "sess-big", title: "Big" },
+        seq: 1,
+        entries: [],
+        totalEntryCount: 0,
+        hasMoreBefore: false,
+        nextBeforeCursor: null,
+        pendingApprovalIds: [],
+      },
     });
     FakeWebSocket.instances[0].simulateDrop(1009, "message too big");
 
@@ -1254,7 +1289,15 @@ describe("HubSocket", () => {
     ws0.simulateMessage({
       type: "session.snapshot",
       nodeId: "node-1",
-      payload: { header: { id: "sess-short", title: "Short" }, seq: 1, entries: [] },
+      payload: {
+        header: { id: "sess-short", title: "Short" },
+        seq: 1,
+        entries: [],
+        totalEntryCount: 0,
+        hasMoreBefore: false,
+        nextBeforeCursor: null,
+        pendingApprovalIds: [],
+      },
     });
     // Disconnect immediately (< 60s).
     ws0.simulateDrop(1006, "short drop");
@@ -1273,7 +1316,15 @@ describe("HubSocket", () => {
       ws.simulateMessage({
         type: "session.snapshot",
         nodeId: "node-1",
-        payload: { header: { id: "sess-short", title: "Short" }, seq: 2, entries: [] },
+        payload: {
+          header: { id: "sess-short", title: "Short" },
+          seq: 2,
+          entries: [],
+          totalEntryCount: 0,
+          hasMoreBefore: false,
+          nextBeforeCursor: null,
+          pendingApprovalIds: [],
+        },
       });
       await vi.advanceTimersByTimeAsync(5_000);
       ws.simulateDrop(1006, "short drop");
@@ -1287,7 +1338,15 @@ describe("HubSocket", () => {
     stableWs.simulateMessage({
       type: "session.snapshot",
       nodeId: "node-1",
-      payload: { header: { id: "sess-short", title: "Short" }, seq: 3, entries: [] },
+      payload: {
+        header: { id: "sess-short", title: "Short" },
+        seq: 3,
+        entries: [],
+        totalEntryCount: 0,
+        hasMoreBefore: false,
+        nextBeforeCursor: null,
+        pendingApprovalIds: [],
+      },
     });
     await vi.advanceTimersByTimeAsync(60_000);
     stableWs.simulateDrop(1006, "transient drop after stability");
@@ -1326,6 +1385,21 @@ describe("HubSocket", () => {
     sock.subscribeSession("node-1", "sess-trig", "manual");
     const sub0 = ws0.parsedSent().find((e) => e.type === "session.subscribe");
     expect(sub0?.payload?.trigger).toBe("manual");
+    // Complete the initial single-flight subscribe so the next subscribe can dispatch.
+    ws0.simulateMessage({
+      type: "session.snapshot",
+      nodeId: "node-1",
+      correlationId: sub0!.id,
+      payload: {
+        header: { id: "sess-trig", title: "Trig" },
+        seq: 1,
+        entries: [],
+        totalEntryCount: 0,
+        hasMoreBefore: false,
+        nextBeforeCursor: null,
+        pendingApprovalIds: [],
+      },
+    });
 
     // 2. Explicit auto resync spends the shared per-session budget (1 -> 0) with trigger="auto".
     sock.subscribeSession("node-1", "sess-trig", "auto", 0);
@@ -1358,6 +1432,193 @@ describe("HubSocket", () => {
     const autoOnWs2 = ws2.parsedSent().filter((e) => e.type === "session.subscribe");
     expect(autoOnWs2).toHaveLength(1);
     expect(autoOnWs2[0]?.payload?.trigger).toBe("auto");
+    sock.close();
+  });
+
+  it("releases single-flight subscribe slot immediately on ack detail='replayed' so queued detail dispatches", async () => {
+    vi.useFakeTimers();
+    const issueWSTicket = vi.fn(async () => ({
+      ok: true,
+      ticket: "pgtkt_replayed",
+      expiresAt: new Date(Date.now() + 30_000).toISOString(),
+      ttlSeconds: 30,
+    }));
+    const sock = new HubSocket(
+      { baseUrl: "https://hub.example.com", issueWSTicket },
+      {},
+      { WebSocketImpl: FakeWebSocket as unknown as typeof WebSocket },
+    );
+
+    sock.connect();
+    await vi.advanceTimersByTimeAsync(0);
+    const ws = FakeWebSocket.instances[0];
+    ws.simulateOpen();
+
+    sock.subscribeSession("node-1", "sess-rep", "manual", 5);
+    const detailPromise = sock.fetchEntryDetail({
+      nodeId: "node-1",
+      sessionId: "sess-rep",
+      target: { kind: "entry", entryId: "e_1", traceEntryId: null },
+      cursor: null,
+    });
+
+    // Only subscribe is in flight initially; entry detail waits behind single-flight slot.
+    expect(ws.parsedSent().map((e) => e.type)).toEqual(["session.subscribe"]);
+    const subId = ws.parsedSent()[0].id;
+
+    // Host responds with ack { ok: true, detail: "replayed" } (no snapshot follows).
+    ws.simulateMessage({
+      type: "ack",
+      nodeId: "node-1",
+      correlationId: subId,
+      payload: { ok: true, detail: "replayed" },
+    });
+
+    // Queued entry detail MUST dispatch immediately without waiting 15s timeout.
+    expect(ws.parsedSent().map((e) => e.type)).toEqual([
+      "session.subscribe",
+      "session.entry.detail.get",
+    ]);
+
+    const detailEnv = ws.parsedSent()[1];
+    ws.simulateMessage({
+      type: "session.entry.detail.result",
+      nodeId: "node-1",
+      correlationId: detailEnv.id,
+      payload: {
+        sessionId: "sess-rep",
+        target: { kind: "entry", entryId: "e_1", traceEntryId: null },
+        detailTag: "done:e_1",
+        notModified: false,
+        resetToStart: false,
+        items: [],
+        hasMore: false,
+        nextCursor: null,
+      },
+    });
+
+    const detailRes = await detailPromise;
+    expect(detailRes.detailTag).toBe("done:e_1");
+    sock.close();
+  });
+
+  it("drops late session.snapshot without mutating state and rejects mismatched response kind without releasing active slot", async () => {
+    vi.useFakeTimers();
+    const snapshots: number[] = [];
+    const errors: Array<{ code: string; message: string }> = [];
+    const issueWSTicket = vi.fn(async () => ({
+      ok: true,
+      ticket: "pgtkt_late_drop",
+      expiresAt: new Date(Date.now() + 30_000).toISOString(),
+      ttlSeconds: 30,
+    }));
+    const sock = new HubSocket(
+      { baseUrl: "https://hub.example.com", issueWSTicket },
+      {
+        onSessionSnapshot: (_nodeId, snap) => snapshots.push(snap.seq),
+        onError: (code, message) => errors.push({ code, message }),
+      },
+      { WebSocketImpl: FakeWebSocket as unknown as typeof WebSocket },
+    );
+
+    sock.connect();
+    await vi.advanceTimersByTimeAsync(0);
+    const ws = FakeWebSocket.instances[0];
+    ws.simulateOpen();
+
+    // 1. Trigger a subscribe that times out after 15s.
+    sock.subscribeSession("node-1", "sess-late", "manual");
+    const timedOutSubId = ws.parsedSent()[0].id;
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(errors.some((e) => e.code === "page_timeout")).toBe(true);
+
+    // 2. Now start an entry_detail request occupying the single-flight slot.
+    const detailPromise = sock.fetchEntryDetail({
+      nodeId: "node-1",
+      sessionId: "sess-late",
+      target: { kind: "entry", entryId: "e_9", traceEntryId: null },
+      cursor: null,
+    });
+    const detailEnv = ws.parsedSent()[1];
+    expect(detailEnv.type).toBe("session.entry.detail.get");
+
+    // 3. Late snapshot for the timed-out subscribe arrives -> MUST be completely dropped
+    // without calling onSessionSnapshot or mutating lastSeq/resubscribe state.
+    ws.simulateMessage({
+      type: "session.snapshot",
+      nodeId: "node-1",
+      correlationId: timedOutSubId,
+      payload: {
+        header: { id: "sess-late", title: "Late" },
+        seq: 99,
+        entries: [],
+        totalEntryCount: 0,
+        hasMoreBefore: false,
+        nextBeforeCursor: null,
+        pendingApprovalIds: [],
+      },
+    });
+    expect(snapshots).toEqual([]);
+
+    // 4. Mismatched frame kind (session.entries.page.result) carrying active detailEnv.id
+    // MUST NOT resolve or release the active entry_detail slot.
+    const queuedAfter = sock.fetchEntryDetail({
+      nodeId: "node-1",
+      sessionId: "sess-late",
+      target: { kind: "entry", entryId: "e_10", traceEntryId: null },
+      cursor: null,
+    });
+    ws.simulateMessage({
+      type: "session.entries.page.result",
+      nodeId: "node-1",
+      correlationId: detailEnv.id,
+      payload: {
+        sessionId: "sess-late",
+        entries: [],
+        totalEntryCount: 0,
+        hasMoreBefore: false,
+        nextBeforeCursor: null,
+      },
+    });
+    // Still only 2 messages sent (queuedAfter was NOT prematurely dispatched!).
+    expect(ws.parsedSent()).toHaveLength(2);
+
+    // 5. Real matching detail result resolves detailPromise and dispatches queuedAfter.
+    ws.simulateMessage({
+      type: "session.entry.detail.result",
+      nodeId: "node-1",
+      correlationId: detailEnv.id,
+      payload: {
+        sessionId: "sess-late",
+        target: { kind: "entry", entryId: "e_9", traceEntryId: null },
+        detailTag: "done:e_9",
+        notModified: false,
+        resetToStart: false,
+        items: [],
+        hasMore: false,
+        nextCursor: null,
+      },
+    });
+    expect((await detailPromise).detailTag).toBe("done:e_9");
+    expect(ws.parsedSent()).toHaveLength(3);
+
+    const detailEnv2 = ws.parsedSent()[2];
+    ws.simulateMessage({
+      type: "session.entry.detail.result",
+      nodeId: "node-1",
+      correlationId: detailEnv2.id,
+      payload: {
+        sessionId: "sess-late",
+        target: { kind: "entry", entryId: "e_10", traceEntryId: null },
+        detailTag: "done:e_10",
+        notModified: false,
+        resetToStart: false,
+        items: [],
+        hasMore: false,
+        nextCursor: null,
+      },
+    });
+    expect((await queuedAfter).detailTag).toBe("done:e_10");
     sock.close();
   });
 });

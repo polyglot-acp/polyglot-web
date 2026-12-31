@@ -3,6 +3,7 @@ import type {
   BackgroundTaskRecord,
   BackgroundTaskStatus,
   BranchDisposedPayload,
+  CatalogPageCursor,
   ChildCompletionEntry,
   DeltaOp,
   HubNodeAgent,
@@ -21,9 +22,20 @@ import type {
   SessionDeltaPayload,
   SideBranchRecord,
   SteerPhase,
-  ToolCallContent,
+  ToolCallKind,
   TranscriptEntry,
 } from "../api/types";
+import {
+  utf8ByteLength,
+  validateApprovalRequested,
+  validateCatalogDelta,
+  validateCatalogEntriesPage,
+  validateCatalogSnapshot,
+} from "../api/catalogProtocol";
+import {
+  mergeProseByteSlice,
+  type ProseSliceBuffer,
+} from "./detailReassembler";
 
 const STORAGE_NODE_AGENTS_CACHE = "polyglot_web_node_agents_cache_v1";
 const MAX_CACHED_NODES = 12;
@@ -1177,36 +1189,80 @@ function mergePendingApprovals(
   return Array.from(byId.values());
 }
 
+function applyProseSliceToEntry(
+  entry: TranscriptEntry,
+  buffers: Record<string, ProseSliceBuffer>,
+): TranscriptEntry {
+  if (
+    (entry.type === "user_prompt" || entry.type === "assistant_message") &&
+    entry.textSlice &&
+    !entry.textSlice.isComplete
+  ) {
+    const merged = mergeProseByteSlice(
+      buffers[entry.id],
+      entry.text,
+      entry.textSlice,
+    );
+    buffers[entry.id] = merged.buffer;
+    return {
+      ...entry,
+      text: merged.text,
+      textSlice: {
+        offsetBytes: merged.isComplete
+          ? 0
+          : (merged.buffer.spans[0]?.offset ?? entry.textSlice.offsetBytes),
+        lengthBytes: merged.buffer.spans.reduce((s, sp) => s + sp.bytes.length, 0),
+        totalBytes: merged.buffer.totalBytes,
+        isComplete: merged.isComplete,
+      },
+    };
+  }
+  if (
+    (entry.type === "compaction" || entry.type === "child_completion") &&
+    entry.summarySlice &&
+    typeof entry.summary === "string" &&
+    !entry.summarySlice.isComplete
+  ) {
+    const merged = mergeProseByteSlice(
+      buffers[entry.id],
+      entry.summary,
+      entry.summarySlice,
+    );
+    buffers[entry.id] = merged.buffer;
+    return {
+      ...entry,
+      summary: merged.text,
+      summarySlice: {
+        offsetBytes: merged.isComplete
+          ? 0
+          : (merged.buffer.spans[0]?.offset ?? entry.summarySlice.offsetBytes),
+        lengthBytes: merged.buffer.spans.reduce((s, sp) => s + sp.bytes.length, 0),
+        totalBytes: merged.buffer.totalBytes,
+        isComplete: merged.isComplete,
+      },
+    };
+  }
+  return entry;
+}
+
 export function applySessionSnapshot(
   current: RemoteSessionState | undefined,
   nodeId: string,
-  snapshot: RemoteSessionSnapshot,
+  rawSnapshot: RemoteSessionSnapshot,
+  options?: { preValidated?: boolean },
 ): RemoteSessionState {
+  const snapshot = options?.preValidated
+    ? rawSnapshot
+    : validateCatalogSnapshot(rawSnapshot);
   const sessionId = snapshot.header?.id || current?.sessionId || "";
-  const snapshotApprovals: RemoteApprovalRequest[] = [];
-  if (snapshot.pendingApproval) {
-    snapshotApprovals.push({
-      ...snapshot.pendingApproval,
-      nodeId: snapshot.pendingApproval.nodeId || nodeId,
-      sessionId: snapshot.pendingApproval.sessionId || sessionId,
-    });
-  }
-  if (Array.isArray(snapshot.pendingApprovals)) {
-    for (const appr of snapshot.pendingApprovals) {
-      snapshotApprovals.push({
-        ...appr,
-        nodeId: appr.nodeId || nodeId,
-        sessionId: appr.sessionId || sessionId,
-      });
-    }
-  }
 
-  // During initial subscribe (`loading === true`), preserve approvals replayed by
-  // the Hub milliseconds before `session.snapshot` arrives. On subsequent
-  // authoritative snapshots (e.g. reconnect), trust the snapshot's approval state.
-  const pendingApprovals = current?.loading
-    ? mergePendingApprovals(current.pendingApprovals, snapshotApprovals)
-    : snapshotApprovals;
+  // ADR 0007 §4.7: Pending approvals arrive as individual `approval.requested`
+  // frames. Retain any already-received pending approvals whose approvalId is
+  // listed in `snapshot.pendingApprovalIds`.
+  const activeApprovalIds = new Set(snapshot.pendingApprovalIds);
+  const pendingApprovals = (current?.pendingApprovals ?? []).filter((appr) =>
+    activeApprovalIds.has(appr.approvalId),
+  );
 
   const rawConfigOptions = Array.isArray(snapshot.configOptions)
     ? normalizeConfigOptions(snapshot.configOptions)
@@ -1215,7 +1271,10 @@ export function applySessionSnapshot(
   const configOptions = isBypassActive
     ? syncBypassModeInConfigOptions(rawConfigOptions, BYPASS_PERMISSIONS_MODE_ID)
     : rawConfigOptions;
-  const rawEntries = Array.isArray(snapshot.entries) ? snapshot.entries : [];
+  const proseSlicesByEntryId: Record<string, ProseSliceBuffer> = {};
+  const rawEntries = snapshot.entries.map((entry) =>
+    applyProseSliceToEntry(entry, proseSlicesByEntryId),
+  );
   const configSummary = extractHeaderConfigSummary(configOptions);
   const mergedHeader: RemoteSessionHeader = {
     ...(current?.header ?? { id: sessionId }),
@@ -1280,30 +1339,22 @@ export function applySessionSnapshot(
   }
 
   const activeMainlineCount = entries.filter(isActiveMainlineEntry).length;
-  const totalEntryCount =
-    typeof snapshot.totalEntryCount === "number"
-      ? Math.max(snapshot.totalEntryCount, activeMainlineCount)
-      : activeMainlineCount;
-  const hasMoreBefore =
-    typeof snapshot.hasMoreBefore === "boolean"
-      ? snapshot.hasMoreBefore
-      : totalEntryCount > activeMainlineCount;
-  const oldestSeq =
-    typeof snapshot.oldestSeq === "number"
-      ? snapshot.oldestSeq
-      : hasMoreBefore
-        ? Math.max(0, totalEntryCount - activeMainlineCount)
-        : 0;
+  const totalEntryCount = Math.max(snapshot.totalEntryCount, activeMainlineCount);
 
   return {
     nodeId,
     sessionId,
     header: mergedHeader,
-    seq: typeof snapshot.seq === "number" ? snapshot.seq : current?.seq ?? 0,
+    seq: snapshot.seq,
     entries,
     totalEntryCount,
-    hasMoreBefore,
-    oldestSeq,
+    hasMoreBefore: snapshot.hasMoreBefore,
+    nextBeforeCursor: snapshot.nextBeforeCursor,
+    pendingApprovalIds: snapshot.pendingApprovalIds,
+    touchedFiles: Array.isArray(snapshot.touchedFiles)
+      ? snapshot.touchedFiles
+      : current?.touchedFiles,
+    proseSlicesByEntryId,
     loadingMoreBefore: false,
     configOptions,
     pendingApprovals,
@@ -1318,9 +1369,11 @@ export function applySessionSnapshot(
       current?.transientChildCompletions,
     ),
     mainlineEpoch:
-      typeof mergedHeader.mainlineEpoch === "number"
-        ? mergedHeader.mainlineEpoch
-        : current?.mainlineEpoch ?? 0,
+      typeof snapshot.mainlineEpoch === "number"
+        ? snapshot.mainlineEpoch
+        : typeof mergedHeader.mainlineEpoch === "number"
+          ? mergedHeader.mainlineEpoch
+          : current?.mainlineEpoch ?? 0,
     sideBranches,
     branchHandles: Array.isArray(snapshot.branchHandles)
       ? snapshot.branchHandles
@@ -1335,61 +1388,172 @@ export function applySessionSnapshot(
 
 export function prependRemoteEntriesPage(
   state: RemoteSessionState,
-  page: {
+  rawPage: {
+    sessionId?: string;
     entries: TranscriptEntry[];
     totalEntryCount: number;
     hasMoreBefore: boolean;
-    oldestSeq: number | null;
+    nextBeforeCursor: CatalogPageCursor | null;
   },
+  options?: { preValidated?: boolean },
 ): RemoteSessionState {
-  const existingIds = new Set(state.entries.map((e) => e.id));
-  const freshOlder = page.entries.filter((e) => !existingIds.has(e.id));
-  const merged = [...freshOlder, ...state.entries];
+  const page = options?.preValidated
+    ? {
+        sessionId: rawPage.sessionId || state.sessionId,
+        entries: rawPage.entries,
+        totalEntryCount: rawPage.totalEntryCount,
+        hasMoreBefore: rawPage.hasMoreBefore,
+        nextBeforeCursor: rawPage.nextBeforeCursor,
+      }
+    : validateCatalogEntriesPage({
+        sessionId: rawPage.sessionId || state.sessionId,
+        entries: rawPage.entries,
+        totalEntryCount: rawPage.totalEntryCount,
+        hasMoreBefore: rawPage.hasMoreBefore,
+        nextBeforeCursor: rawPage.nextBeforeCursor,
+      });
+
+  const proseSlicesByEntryId: Record<string, ProseSliceBuffer> = {
+    ...(state.proseSlicesByEntryId ?? {}),
+  };
+
+  // Clone existing entries so sliced entries split across consecutive reverse
+  // pages merge their UTF-8 byte spans in-place without duplicates or loss.
+  const nextExisting = state.entries.slice();
+  const existingIndexById = new Map<string, number>();
+  nextExisting.forEach((entry, idx) => {
+    existingIndexById.set(entry.id, idx);
+  });
+
+  const freshOlder: TranscriptEntry[] = [];
+  const freshIndexById = new Map<string, number>();
+
+  for (const incoming of page.entries) {
+    const existingIdx = existingIndexById.get(incoming.id);
+    if (existingIdx !== undefined) {
+      const currentEntry = nextExisting[existingIdx];
+      nextExisting[existingIdx] = mergeSplitProseEntry(
+        currentEntry,
+        incoming,
+        proseSlicesByEntryId,
+      );
+      continue;
+    }
+
+    const freshIdx = freshIndexById.get(incoming.id);
+    if (freshIdx !== undefined) {
+      freshOlder[freshIdx] = mergeSplitProseEntry(
+        freshOlder[freshIdx],
+        incoming,
+        proseSlicesByEntryId,
+      );
+      continue;
+    }
+
+    const processed = applyProseSliceToEntry(incoming, proseSlicesByEntryId);
+    freshIndexById.set(processed.id, freshOlder.length);
+    freshOlder.push(processed);
+  }
+
+  const merged = [...freshOlder, ...nextExisting];
   return {
     ...state,
     entries: merged,
+    proseSlicesByEntryId,
     transientChildCompletions: filterUncoveredTransientCompletions(
       merged,
       state.transientChildCompletions,
     ),
     totalEntryCount: Math.max(page.totalEntryCount, merged.length),
     hasMoreBefore: page.hasMoreBefore,
-    oldestSeq: page.oldestSeq,
+    nextBeforeCursor: page.nextBeforeCursor,
     loadingMoreBefore: false,
     loadMoreError: null,
   };
 }
 
-function applyTerminalDelta(
-  content: ToolCallContent[],
-  terminalId: string,
-  delta?: string,
-  exitCode?: number,
-): ToolCallContent[] {
-  const idx = content.findIndex(
-    (item) => item.type === "terminal" && item.terminalId === terminalId,
-  );
-  if (idx >= 0) {
-    const existing = content[idx];
-    if (existing.type === "terminal") {
-      const next = content.slice();
-      next[idx] = {
-        ...existing,
-        output: delta !== undefined ? `${existing.output ?? ""}${delta}` : existing.output,
-        exitCode: exitCode !== undefined ? exitCode : existing.exitCode,
-      };
-      return next;
+function mergeSplitProseEntry(
+  existing: TranscriptEntry,
+  incoming: TranscriptEntry,
+  buffers: Record<string, ProseSliceBuffer>,
+): TranscriptEntry {
+  if (
+    (existing.type === "user_prompt" && incoming.type === "user_prompt") ||
+    (existing.type === "assistant_message" &&
+      incoming.type === "assistant_message")
+  ) {
+    const incomingSlice = incoming.textSlice;
+    if (!incomingSlice) return existing;
+
+    // Seed buffer with existing text slice if not already buffered.
+    if (!buffers[existing.id] && existing.textSlice) {
+      const seeded = mergeProseByteSlice(
+        undefined,
+        existing.text,
+        existing.textSlice,
+      );
+      buffers[existing.id] = seeded.buffer;
     }
+    const merged = mergeProseByteSlice(
+      buffers[existing.id],
+      incoming.text,
+      incomingSlice,
+    );
+    buffers[existing.id] = merged.buffer;
+    return {
+      ...existing,
+      text: merged.text,
+      textSlice: {
+        offsetBytes: merged.isComplete
+          ? 0
+          : (merged.buffer.spans[0]?.offset ?? incomingSlice.offsetBytes),
+        lengthBytes: merged.buffer.spans.reduce((s, sp) => s + sp.bytes.length, 0),
+        totalBytes: merged.buffer.totalBytes,
+        isComplete: merged.isComplete,
+      },
+    };
   }
-  return [
-    ...content,
-    {
-      type: "terminal",
-      terminalId,
-      output: delta ?? "",
-      exitCode: exitCode ?? null,
-    },
-  ];
+
+  if (
+    ((existing.type === "compaction" && incoming.type === "compaction") ||
+      (existing.type === "child_completion" &&
+        incoming.type === "child_completion")) &&
+    incoming.summarySlice &&
+    typeof incoming.summary === "string"
+  ) {
+    if (
+      !buffers[existing.id] &&
+      existing.summarySlice &&
+      typeof existing.summary === "string"
+    ) {
+      const seeded = mergeProseByteSlice(
+        undefined,
+        existing.summary,
+        existing.summarySlice,
+      );
+      buffers[existing.id] = seeded.buffer;
+    }
+    const merged = mergeProseByteSlice(
+      buffers[existing.id],
+      incoming.summary,
+      incoming.summarySlice,
+    );
+    buffers[existing.id] = merged.buffer;
+    return {
+      ...existing,
+      summary: merged.text,
+      summarySlice: {
+        offsetBytes: merged.isComplete
+          ? 0
+          : (merged.buffer.spans[0]?.offset ?? incoming.summarySlice.offsetBytes),
+        lengthBytes: merged.buffer.spans.reduce((s, sp) => s + sp.bytes.length, 0),
+        totalBytes: merged.buffer.totalBytes,
+        isComplete: merged.isComplete,
+      },
+    };
+  }
+
+  return existing;
 }
 
 function applySingleDeltaOp(state: RemoteSessionState, op: DeltaOp): RemoteSessionState {
@@ -1458,44 +1622,70 @@ function applySingleDeltaOp(state: RemoteSessionState, op: DeltaOp): RemoteSessi
       };
     }
 
-    case "text_append":
-    case "text_delta":
-    case "entry_text_append": {
+    case "text_append": {
       if (!op.entryId) return state;
-      const chunk = op.delta ?? op.text ?? "";
+      const chunk = op.delta ?? "";
       const idx = state.entries.findIndex((e) => e.id === op.entryId);
       if (idx < 0) return state;
 
       const existing = state.entries[idx];
-      let updated: TranscriptEntry = existing;
-      if (existing.type === "assistant_message") {
-        updated = {
-          ...existing,
-          text: `${existing.text}${chunk}`,
-          isStreaming: op.isStreaming ?? existing.isStreaming,
-        };
-      } else if (existing.type === "thought") {
-        updated = {
-          ...existing,
-          text: `${existing.text}${chunk}`,
-          completedAt:
-            op.isStreaming === false
-              ? existing.completedAt ?? new Date().toISOString()
-              : existing.completedAt,
-        };
-      } else if (existing.type === "local_shell") {
-        const field = op.field === "stderr" ? "stderr" : "stdout";
-        updated = {
-          ...existing,
-          [field]: `${existing[field] ?? ""}${chunk}`,
-        };
-      } else {
+      if (existing.type !== "assistant_message") {
         return state;
       }
 
+      const nextText = `${existing.text}${chunk}`;
       const nextEntries = state.entries.slice();
-      nextEntries[idx] = updated;
-      return { ...state, entries: nextEntries };
+      let nextBuffers = state.proseSlicesByEntryId;
+      let nextTextSlice = existing.textSlice;
+
+      // R6: If this streaming assistant_message arrived as a tail prose slice
+      // (`textSlice.isComplete === false`), append live UTF-8 bytes into its
+      // slice buffer so subsequent reverse pagination never overwrites streamed chunks.
+      const existingBuf = state.proseSlicesByEntryId?.[existing.id];
+      if (
+        chunk.length > 0 &&
+        (existingBuf || (existing.textSlice && !existing.textSlice.isComplete))
+      ) {
+        const chunkBytes = utf8ByteLength(chunk);
+        const seedBuf =
+          existingBuf ??
+          (existing.textSlice
+            ? mergeProseByteSlice(undefined, existing.text, existing.textSlice).buffer
+            : undefined);
+        const tailOffset = seedBuf?.totalBytes ?? existing.textSlice?.totalBytes ?? 0;
+        const merged = mergeProseByteSlice(seedBuf, chunk, {
+          offsetBytes: tailOffset,
+          lengthBytes: chunkBytes,
+          totalBytes: tailOffset + chunkBytes,
+          isComplete: false,
+        });
+        nextBuffers = {
+          ...(state.proseSlicesByEntryId ?? {}),
+          [existing.id]: merged.buffer,
+        };
+        nextTextSlice = {
+          offsetBytes: merged.isComplete
+            ? 0
+            : (merged.buffer.spans[0]?.offset ?? existing.textSlice?.offsetBytes ?? 0),
+          lengthBytes: merged.buffer.spans.reduce((s, sp) => s + sp.bytes.length, 0),
+          totalBytes: merged.buffer.totalBytes,
+          isComplete: merged.isComplete,
+        };
+      }
+
+      nextEntries[idx] = {
+        ...existing,
+        text: nextText,
+        ...(nextTextSlice ? { textSlice: nextTextSlice } : {}),
+        isStreaming: op.isStreaming ?? existing.isStreaming,
+      };
+      return {
+        ...state,
+        entries: nextEntries,
+        ...(nextBuffers !== state.proseSlicesByEntryId
+          ? { proseSlicesByEntryId: nextBuffers }
+          : {}),
+      };
     }
 
     case "entry_finalize": {
@@ -1517,6 +1707,8 @@ function applySingleDeltaOp(state: RemoteSessionState, op: DeltaOp): RemoteSessi
         updated = {
           ...existing,
           completedAt: op.completedAt ?? new Date().toISOString(),
+          durationMs:
+            op.durationMs !== undefined ? op.durationMs : existing.durationMs,
         };
       } else if (existing.type === "local_shell") {
         updated = {
@@ -1544,29 +1736,62 @@ function applySingleDeltaOp(state: RemoteSessionState, op: DeltaOp): RemoteSessi
       const existing = state.entries[idx];
       if (existing.type !== "tool_call") return state;
 
-      let content: ToolCallContent[] = Array.isArray(op.content)
-        ? op.content
-        : existing.content ?? [];
-      if (op.terminalOutputDelta !== undefined || op.terminalExitCode !== undefined) {
-        const termId = op.terminalMetaId || existing.toolCallId;
-        content = applyTerminalDelta(
-          content,
-          termId,
-          op.terminalOutputDelta,
-          op.terminalExitCode,
-        );
-      }
-
       const nextEntries = state.entries.slice();
       nextEntries[idx] = {
         ...existing,
         title: op.title ?? existing.title,
-        kind: op.kind !== undefined ? op.kind : existing.kind,
-        status: op.status ?? existing.status,
-        locations: Array.isArray(op.locations) ? op.locations : existing.locations,
-        content,
-        rawInput: op.rawInput !== undefined ? op.rawInput : existing.rawInput,
-        rawOutput: op.rawOutput !== undefined ? op.rawOutput : existing.rawOutput,
+        kind: (op.kind !== undefined ? op.kind : existing.kind) as ToolCallKind,
+        status: (op.status ?? existing.status) as typeof existing.status,
+        durationMs:
+          op.durationMs !== undefined ? op.durationMs : existing.durationMs,
+        changedFiles: Array.isArray(op.changedFiles)
+          ? op.changedFiles
+          : existing.changedFiles,
+        details: Array.isArray(op.details) ? op.details : existing.details,
+        detailTag: op.detailTag ?? existing.detailTag,
+        toolName: op.toolName !== undefined ? op.toolName : existing.toolName,
+        portal: op.portal !== undefined ? op.portal : existing.portal,
+      };
+      return { ...state, entries: nextEntries };
+    }
+
+    case "thought_patch": {
+      if (!op.entryId) return state;
+      const idx = state.entries.findIndex((e) => e.id === op.entryId);
+      if (idx < 0) return state;
+      const existing = state.entries[idx];
+      if (existing.type !== "thought") return state;
+
+      const nextEntries = state.entries.slice();
+      nextEntries[idx] = {
+        ...existing,
+        completedAt:
+          op.completedAt !== undefined ? op.completedAt : existing.completedAt,
+        durationMs:
+          op.durationMs !== undefined ? op.durationMs : existing.durationMs,
+        details: Array.isArray(op.details) ? op.details : existing.details,
+        detailTag: op.detailTag ?? existing.detailTag,
+      };
+      return { ...state, entries: nextEntries };
+    }
+
+    case "local_shell_patch": {
+      if (!op.entryId) return state;
+      const idx = state.entries.findIndex((e) => e.id === op.entryId);
+      if (idx < 0) return state;
+      const existing = state.entries[idx];
+      if (existing.type !== "local_shell") return state;
+
+      const nextEntries = state.entries.slice();
+      nextEntries[idx] = {
+        ...existing,
+        exitCode: op.exitCode !== undefined ? op.exitCode : existing.exitCode,
+        isRunning:
+          typeof op.isRunning === "boolean" ? op.isRunning : existing.isRunning,
+        durationMs:
+          op.durationMs !== undefined ? op.durationMs : existing.durationMs,
+        details: Array.isArray(op.details) ? op.details : existing.details,
+        detailTag: op.detailTag ?? existing.detailTag,
       };
       return { ...state, entries: nextEntries };
     }
@@ -1853,18 +2078,21 @@ function applySingleDeltaOp(state: RemoteSessionState, op: DeltaOp): RemoteSessi
 
 export function applySessionDelta(
   current: RemoteSessionState,
-  delta: SessionDeltaPayload,
+  rawDelta: SessionDeltaPayload,
+  options?: { preValidated?: boolean },
 ): RemoteSessionState {
-  if (typeof delta.seq === "number" && delta.seq > 0 && delta.seq <= current.seq) {
+  const delta = options?.preValidated
+    ? rawDelta
+    : validateCatalogDelta(rawDelta);
+  if (delta.seq > 0 && delta.seq <= current.seq) {
     return current;
   }
 
   let next: RemoteSessionState = { ...current, loading: false };
-  const ops = Array.isArray(delta.ops) ? delta.ops : [];
-  for (const op of ops) {
+  for (const op of delta.ops) {
     next = applySingleDeltaOp(next, op);
   }
-  if (typeof delta.seq === "number" && delta.seq > next.seq) {
+  if (delta.seq > next.seq) {
     next = { ...next, seq: delta.seq };
   }
   return next;
@@ -1872,12 +2100,20 @@ export function applySessionDelta(
 
 export function applyApprovalRequested(
   current: RemoteSessionState,
-  approval: RemoteApprovalRequest,
+  rawApproval: RemoteApprovalRequest,
+  options?: { preValidated?: boolean },
 ): RemoteSessionState {
+  const approval = options?.preValidated
+    ? rawApproval
+    : validateApprovalRequested(rawApproval);
   const pendingApprovals = mergePendingApprovals(current.pendingApprovals, [approval]);
+  const pendingApprovalIds = Array.from(
+    new Set([...(current.pendingApprovalIds ?? []), approval.approvalId]),
+  );
   return {
     ...current,
     pendingApprovals,
+    pendingApprovalIds,
     header: {
       ...current.header,
       status: "needs_permission",

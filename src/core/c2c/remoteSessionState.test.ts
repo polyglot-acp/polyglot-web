@@ -1,7 +1,15 @@
 import { beforeEach, describe, expect, it } from "vitest";
 
 import { HubRpcError } from "../api/hubSocket";
-import type { HubNodeAgent, HubNodeInfo, RemoteApprovalRequest } from "../api/types";
+import type {
+  HubNodeAgent,
+  HubNodeInfo,
+  RemoteApprovalRequest,
+  RemoteSessionSnapshot,
+  ThoughtEntry,
+  ToolCallEntry,
+} from "../api/types";
+import { utf8ByteLength } from "./detailReassembler";
 import {
   BYPASS_PERMISSIONS_MODE_ID,
   applyBranchDisposed,
@@ -24,6 +32,7 @@ import {
   isSettledSessionStatus,
   mergeNodeInventoryIntoSessionState,
   normalizeSessionStatus,
+  prependRemoteEntriesPage,
   projectAgentConfigOptions,
   resolveRemoteConfigSlots,
   saveCachedNodeAgents,
@@ -34,6 +43,63 @@ import {
   isPermissionOutcomeApproved,
   isUnsupportedBatchLandError,
 } from "./useC2CRemote";
+
+function makeSlice(text: string) {
+  const bytes = utf8ByteLength(text);
+  return { offsetBytes: 0, lengthBytes: bytes, totalBytes: bytes, isComplete: true };
+}
+
+function makeSnapshot(
+  partial: Partial<RemoteSessionSnapshot> &
+    Pick<RemoteSessionSnapshot, "header" | "seq" | "entries">,
+): RemoteSessionSnapshot {
+  return {
+    totalEntryCount: partial.entries.length,
+    hasMoreBefore: false,
+    nextBeforeCursor: null,
+    pendingApprovalIds: [],
+    ...partial,
+  };
+}
+
+function makeThought(
+  id: string,
+  overrides: Partial<ThoughtEntry> = {},
+): ThoughtEntry {
+  return {
+    type: "thought",
+    id,
+    seq: 1,
+    timestamp: "2026-12-14T16:45:00Z",
+    startedAt: "2026-12-14T16:45:00Z",
+    completedAt: null,
+    durationMs: null,
+    details: [{ kind: "thought", byteSize: 32, count: 1 }],
+    detailTag: `live:test:${id}`,
+    ...overrides,
+  };
+}
+
+function makeToolCall(
+  id: string,
+  overrides: Partial<ToolCallEntry> = {},
+): ToolCallEntry {
+  return {
+    type: "tool_call",
+    id,
+    seq: 2,
+    timestamp: "2026-12-15T05:38:11Z",
+    toolCallId: id,
+    title: "Read file",
+    kind: "read",
+    status: "completed",
+    durationMs: 12,
+    changedFiles: [],
+    details: [],
+    detailTag: `done:${id}`,
+    ...overrides,
+  };
+}
 
 describe("remoteSessionState capability caching and pagination preservation", () => {
   beforeEach(() => {
@@ -195,19 +261,20 @@ describe("remoteSessionState capability caching and pagination preservation", ()
         { op: "status_update", status: "running", activityState: "talking" },
         {
           op: "entry_append",
-          entry: {
-            type: "thought",
-            id: "th-1",
-            text: "Thinking...",
+          entry: makeThought("th-1", {
             startedAt: "2026-12-14T16:45:00Z",
-          },
+            completedAt: null,
+          }),
         },
         {
           op: "entry_append",
           entry: {
             type: "assistant_message",
             id: "msg-1",
+            seq: 2,
+            timestamp: "2026-12-14T16:45:01Z",
             text: "All done :3",
+            textSlice: makeSlice("All done :3"),
             isStreaming: true,
           },
         },
@@ -245,21 +312,28 @@ describe("remoteSessionState capability caching and pagination preservation", ()
     ).toBe(false);
 
     // 3. applySessionSnapshot with idle header normalizes stale isStreaming: true & hydrates queue
-    const snapped = applySessionSnapshot(undefined, "node-1", {
-      header: { id: "sess-1", nodeId: "node-1", status: "idle" },
-      seq: 10,
-      entries: [
-        {
-          type: "assistant_message",
-          id: "msg-1",
-          text: "Recovered reply",
-          isStreaming: true,
-        },
-      ],
-      queuedPrompts: [{ id: "q1", text: "Follow up next" }],
-      isQueuePaused: true,
-      queuePauseReason: "manual",
-    });
+    const snapped = applySessionSnapshot(
+      undefined,
+      "node-1",
+      makeSnapshot({
+        header: { id: "sess-1", nodeId: "node-1", status: "idle" },
+        seq: 10,
+        entries: [
+          {
+            type: "assistant_message",
+            id: "msg-1",
+            seq: 1,
+            timestamp: "2026-12-14T16:45:02Z",
+            text: "Recovered reply",
+            textSlice: makeSlice("Recovered reply"),
+            isStreaming: true,
+          },
+        ],
+        queuedPrompts: [{ id: "q1", text: "Follow up next" }],
+        isQueuePaused: true,
+        queuePauseReason: "manual",
+      }),
+    );
     expect(snapped.entries[0].type === "assistant_message" && snapped.entries[0].isStreaming).toBe(
       false,
     );
@@ -290,19 +364,22 @@ describe("remoteSessionState capability caching and pagination preservation", ()
   });
 
   it("detects stale inventory entry counts, settled-while-streaming turns, and delta seq gaps", () => {
-    const snapped = applySessionSnapshot(undefined, "node-1", {
-      header: { id: "sess-1", nodeId: "node-1", status: "running" },
-      seq: 10,
-      totalEntryCount: 140,
-      entries: [
-        {
-          type: "thought",
-          id: "th-140",
-          text: "Checking...",
-          startedAt: "2026-12-15T05:38:10Z",
-        },
-      ],
-    });
+    const snapped = applySessionSnapshot(
+      undefined,
+      "node-1",
+      makeSnapshot({
+        header: { id: "sess-1", nodeId: "node-1", status: "running" },
+        seq: 10,
+        totalEntryCount: 140,
+        entries: [
+          makeThought("th-140", {
+            seq: 140,
+            startedAt: "2026-12-15T05:38:10Z",
+            completedAt: null,
+          }),
+        ],
+      }),
+    );
 
     // Appending a new entry advances totalEntryCount alongside entries.
     const appended = applySessionDelta(snapped, {
@@ -312,13 +389,12 @@ describe("remoteSessionState capability caching and pagination preservation", ()
       ops: [
         {
           op: "entry_append",
-          entry: {
-            type: "tool_call",
-            id: "tc-141",
+          entry: makeToolCall("tc-141", {
+            seq: 141,
             toolCallId: "tc-141",
             title: "Read file",
             status: "completed",
-          },
+          }),
         },
       ],
     });
@@ -363,30 +439,34 @@ describe("remoteSessionState capability caching and pagination preservation", ()
 
   it("projects steer_state_update, background_tasks_replace, and queued configOverrides (ADR-0002)", () => {
     const initial = createInitialRemoteSessionState("node-1", "sess-adr2");
-    const snapped = applySessionSnapshot(initial, "node-1", {
-      header: { id: "sess-adr2", title: "Steer & BG", status: "running" },
-      seq: 5,
-      entries: [],
-      queuedPrompts: [
-        {
-          id: "q-1",
-          text: "Next FIFO",
-          configOverrides: { model: "gpt-5.4" },
-          restoreConfigAfterTurn: { mode: "default" },
-        },
-      ],
-      steerPhase: "awaiting_tool_boundary",
-      steerBuffer: [{ id: "st-1", text: "Pivot now" }],
-      backgroundTasks: [
-        {
-          id: "bg-1",
-          kind: "cron",
-          title: "CronCreate",
-          status: "running",
-          toolCallId: "tc-bg-1",
-        },
-      ],
-    });
+    const snapped = applySessionSnapshot(
+      initial,
+      "node-1",
+      makeSnapshot({
+        header: { id: "sess-adr2", title: "Steer & BG", status: "running" },
+        seq: 5,
+        entries: [],
+        queuedPrompts: [
+          {
+            id: "q-1",
+            text: "Next FIFO",
+            configOverrides: { model: "gpt-5.4" },
+            restoreConfigAfterTurn: { mode: "default" },
+          },
+        ],
+        steerPhase: "awaiting_tool_boundary",
+        steerBuffer: [{ id: "st-1", text: "Pivot now" }],
+        backgroundTasks: [
+          {
+            id: "bg-1",
+            kind: "cron",
+            title: "CronCreate",
+            status: "running",
+            toolCallId: "tc-bg-1",
+          },
+        ],
+      }),
+    );
 
     expect(snapped.queuedPrompts[0]?.configOverrides).toEqual({ model: "gpt-5.4" });
     expect(snapped.queuedPrompts[0]?.restoreConfigAfterTurn).toEqual({ mode: "default" });
@@ -443,7 +523,10 @@ describe("remoteSessionState capability caching and pagination preservation", ()
           entry: {
             type: "user_prompt",
             id: "u-1",
+            seq: 1,
+            timestamp: "2026-12-16T00:00:00Z",
             text: "Fix remote session title sync",
+            textSlice: makeSlice("Fix remote session title sync"),
           },
         },
       ],
@@ -484,65 +567,78 @@ describe("remoteSessionState capability caching and pagination preservation", ()
   });
 
   it("isolates streaming side branches from mainline resync storms, premature settlement, fallback titles, and restores landed status on undo_reset", () => {
-    const initial = applySessionSnapshot(undefined, "node-1", {
-      header: {
-        id: "sess-br",
-        nodeId: "node-1",
-        title: "Untitled session",
-        status: "idle",
-        mainlineEpoch: 0,
-      },
-      seq: 5,
-      totalEntryCount: 1,
-      entries: [
-        { type: "user_prompt", id: "u1", text: "Mainline task" },
-        {
-          type: "thought",
-          id: "br-th-1",
-          branchId: "br-1",
-          text: "Side branch thinking...",
-          startedAt: "2026-12-16T12:00:00Z",
-        },
-        {
-          type: "assistant_message",
-          id: "br-a-1",
-          branchId: "br-1",
-          agentId: "agy",
-          text: "Streaming branch chunk",
-          isStreaming: true,
-        },
-      ],
-      sideBranches: [
-        {
-          branchId: "br-1",
-          anchorEntryId: "u1",
-          agentProfileId: "agy",
-          status: "active",
+    const initial = applySessionSnapshot(
+      undefined,
+      "node-1",
+      makeSnapshot({
+        header: {
+          id: "sess-br",
+          nodeId: "node-1",
+          title: "Untitled session",
+          status: "idle",
           mainlineEpoch: 0,
-          turnStatus: "running",
-          createdAt: "2026-12-16T12:00:00Z",
         },
-        {
-          branchId: "br-2",
-          anchorEntryId: "u1",
-          agentProfileId: "codex",
-          status: "landed",
-          mainlineEpoch: 0,
-          summaryEntryId: "land-2",
-          createdAt: "2026-12-16T12:00:01Z",
-        },
-      ],
-      branchHandles: [
-        {
-          branchId: "br-1",
-          agentProfileId: "agy",
-          mainlineEpoch: 0,
-          acpSessionId: "acp-1",
-          syncedEntryCount: 1,
-          status: "active",
-        },
-      ],
-    });
+        seq: 5,
+        totalEntryCount: 1,
+        entries: [
+          {
+            type: "user_prompt",
+            id: "u1",
+            seq: 1,
+            timestamp: "2026-12-16T12:00:00Z",
+            text: "Mainline task",
+            textSlice: makeSlice("Mainline task"),
+          },
+          makeThought("br-th-1", {
+            seq: 2,
+            branchId: "br-1",
+            startedAt: "2026-12-16T12:00:00Z",
+            completedAt: null,
+          }),
+          {
+            type: "assistant_message",
+            id: "br-a-1",
+            seq: 3,
+            timestamp: "2026-12-16T12:00:01Z",
+            branchId: "br-1",
+            agentId: "agy",
+            text: "Streaming branch chunk",
+            textSlice: makeSlice("Streaming branch chunk"),
+            isStreaming: true,
+          },
+        ],
+        sideBranches: [
+          {
+            branchId: "br-1",
+            anchorEntryId: "u1",
+            agentProfileId: "agy",
+            status: "active",
+            mainlineEpoch: 0,
+            turnStatus: "running",
+            createdAt: "2026-12-16T12:00:00Z",
+          },
+          {
+            branchId: "br-2",
+            anchorEntryId: "u1",
+            agentProfileId: "codex",
+            status: "landed",
+            mainlineEpoch: 0,
+            summaryEntryId: "land-2",
+            createdAt: "2026-12-16T12:00:01Z",
+          },
+        ],
+        branchHandles: [
+          {
+            branchId: "br-1",
+            agentProfileId: "agy",
+            mainlineEpoch: 0,
+            acpSessionId: "acp-1",
+            syncedEntryCount: 1,
+            status: "active",
+          },
+        ],
+      }),
+    );
 
     // Mainline idle snapshot must NOT prematurely settle active side-branch entries!
     const brMsg = initial.entries.find((e) => e.id === "br-a-1");
@@ -581,8 +677,11 @@ describe("remoteSessionState capability caching and pagination preservation", ()
           entry: {
             type: "user_prompt",
             id: "br-u-2",
+            seq: 4,
+            timestamp: "2026-12-16T12:00:02Z",
             branchId: "br-1",
             text: "Branch follow-up prompt",
+            textSlice: makeSlice("Branch follow-up prompt"),
           },
         },
       ],
@@ -635,42 +734,72 @@ describe("remoteSessionState capability caching and pagination preservation", ()
   });
 
   it("reverts surviving landed branches whose summary entry was detached on mainline_reset and restores them on undo (#14, #15)", () => {
-    const initial = applySessionSnapshot(undefined, "node-1", {
-      header: {
-        id: "sess-v2",
-        nodeId: "node-1",
-        title: "Reset unland test",
-        status: "idle",
-        mainlineEpoch: 1,
-      },
-      seq: 10,
-      entries: [
-        { type: "user_prompt", id: "u1", text: "Turn 1" },
-        { type: "assistant_message", id: "a1", text: "Reply 1" },
-        { type: "user_prompt", id: "u2", text: "Turn 2" },
-        {
-          type: "assistant_message",
-          id: "land-early",
-          text: "Early branch landed later",
-          summaryOfBranchId: "br-early",
-          mergeGroupId: "mg-1",
-          landedBy: "user",
-        },
-      ],
-      sideBranches: [
-        {
-          branchId: "br-early",
-          anchorEntryId: "u1",
-          agentProfileId: "codex",
-          status: "landed",
+    const initial = applySessionSnapshot(
+      undefined,
+      "node-1",
+      makeSnapshot({
+        header: {
+          id: "sess-v2",
+          nodeId: "node-1",
+          title: "Reset unland test",
+          status: "idle",
           mainlineEpoch: 1,
-          summaryEntryId: "land-early",
-          mergeGroupId: "mg-1",
-          landedBy: "user",
-          createdAt: "2026-12-16T12:00:00Z",
         },
-      ],
-    });
+        seq: 10,
+        entries: [
+          {
+            type: "user_prompt",
+            id: "u1",
+            seq: 1,
+            timestamp: "2026-12-16T12:00:00Z",
+            text: "Turn 1",
+            textSlice: makeSlice("Turn 1"),
+          },
+          {
+            type: "assistant_message",
+            id: "a1",
+            seq: 2,
+            timestamp: "2026-12-16T12:00:01Z",
+            text: "Reply 1",
+            textSlice: makeSlice("Reply 1"),
+            isStreaming: false,
+          },
+          {
+            type: "user_prompt",
+            id: "u2",
+            seq: 3,
+            timestamp: "2026-12-16T12:00:02Z",
+            text: "Turn 2",
+            textSlice: makeSlice("Turn 2"),
+          },
+          {
+            type: "assistant_message",
+            id: "land-early",
+            seq: 4,
+            timestamp: "2026-12-16T12:00:03Z",
+            text: "Early branch landed later",
+            textSlice: makeSlice("Early branch landed later"),
+            isStreaming: false,
+            summaryOfBranchId: "br-early",
+            mergeGroupId: "mg-1",
+            landedBy: "user",
+          },
+        ],
+        sideBranches: [
+          {
+            branchId: "br-early",
+            anchorEntryId: "u1",
+            agentProfileId: "codex",
+            status: "landed",
+            mainlineEpoch: 1,
+            summaryEntryId: "land-early",
+            mergeGroupId: "mg-1",
+            landedBy: "user",
+            createdAt: "2026-12-16T12:00:00Z",
+          },
+        ],
+      }),
+    );
 
     // #15: No-op reset (empty detached arrays and same epoch) leaves state unchanged
     const afterNoOp = applySessionDelta(initial, {
@@ -747,19 +876,25 @@ describe("remoteSessionState capability caching and pagination preservation", ()
     expect(normalizeSessionStatus("mystery_state")).toBeNull();
     expect(isSettledSessionStatus(undefined)).toBe(false);
 
-    const streaming = applySessionSnapshot(undefined, "node-1", {
-      header: { id: "s-term", status: "running" },
-      seq: 1,
-      entries: [
-        {
-          id: "a1",
-          type: "assistant_message",
-          timestamp: "2026-12-28T00:00:00Z",
-          text: "working...",
-          isStreaming: true,
-        },
-      ],
-    });
+    const streaming = applySessionSnapshot(
+      undefined,
+      "node-1",
+      makeSnapshot({
+        header: { id: "s-term", status: "running" },
+        seq: 1,
+        entries: [
+          {
+            id: "a1",
+            type: "assistant_message",
+            seq: 1,
+            timestamp: "2026-12-28T00:00:00Z",
+            text: "working...",
+            textSlice: makeSlice("working..."),
+            isStreaming: true,
+          },
+        ],
+      }),
+    );
     expect(streaming.entries[0]?.type === "assistant_message" && streaming.entries[0].isStreaming).toBe(true);
 
     const afterCompleted = applySessionDelta(streaming, {
@@ -806,12 +941,20 @@ describe("remoteSessionState capability caching and pagination preservation", ()
       approvalId: "appr-1",
       sessionId: "sess-1",
       kind: "permission",
+      receivedAt: "2026-12-30T10:00:00Z",
       permission: {
+        toolCallId: "tc-shell-1",
         toolName: "shell",
         options: [
           { optionId: "opt_opaque_1", name: "Deny", kind: "reject_once" },
           { optionId: "reject_looking_id", name: "Allow", kind: "allow_once" },
         ],
+        changedFiles: [],
+        details: [],
+        inlineDetail: [],
+        hasMoreDetail: false,
+        nextDetailCursor: null,
+        totalDetailBytes: 0,
       },
     };
     // Opaque optionId with kind "reject_once" -> false (never fooled by missing "reject" prefix)
@@ -838,11 +981,15 @@ describe("remoteSessionState capability caching and pagination preservation", ()
   });
 
   it("dedupes transient orchestration.child_completed against persisted child_completion entries without suppressing later turns", () => {
-    const initial = applySessionSnapshot(undefined, "node-parent", {
-      header: { id: "sess-parent", nodeId: "node-parent", status: "running" },
-      seq: 10,
-      entries: [],
-    });
+    const initial = applySessionSnapshot(
+      undefined,
+      "node-parent",
+      makeSnapshot({
+        header: { id: "sess-parent", nodeId: "node-parent", status: "running" },
+        seq: 10,
+        entries: [],
+      }),
+    );
 
     const firstEvent = {
       parentNodeId: "node-parent",
@@ -872,6 +1019,7 @@ describe("remoteSessionState capability caching and pagination preservation", ()
           entry: {
             type: "child_completion",
             id: "cc-1",
+            seq: 11,
             timestamp: "2026-12-28T10:00:00Z",
             childSessionId: "sess-child-1",
             childTitle: "Worker A",
@@ -947,21 +1095,26 @@ describe("remoteSessionState capability caching and pagination preservation", ()
     expect(afterUndoPruned.transientChildCompletions).toHaveLength(0);
 
     // Side-branch child_completion entries must NEVER cover mainline transient notifications
-    const withSideBranchEntry = applySessionSnapshot(undefined, "node-parent", {
-      header: { id: "sess-parent", nodeId: "node-parent", status: "running" },
-      seq: 20,
-      entries: [
-        {
-          type: "child_completion",
-          id: "cc-branch",
-          branchId: "br-1",
-          timestamp: "2026-12-28T10:00:00Z",
-          childSessionId: "sess-child-1",
-          sourceNodeId: "node-worker-2",
-          status: "completed",
-        },
-      ],
-    });
+    const withSideBranchEntry = applySessionSnapshot(
+      undefined,
+      "node-parent",
+      makeSnapshot({
+        header: { id: "sess-parent", nodeId: "node-parent", status: "running" },
+        seq: 20,
+        entries: [
+          {
+            type: "child_completion",
+            id: "cc-branch",
+            seq: 20,
+            branchId: "br-1",
+            timestamp: "2026-12-28T10:00:00Z",
+            childSessionId: "sess-child-1",
+            sourceNodeId: "node-worker-2",
+            status: "completed",
+          },
+        ],
+      }),
+    );
     const mainlineAfterBranch = applyChildCompletedEvent(withSideBranchEntry, firstEvent);
     expect(mainlineAfterBranch.transientChildCompletions).toHaveLength(1);
 
@@ -996,15 +1149,19 @@ describe("remoteSessionState capability caching and pagination preservation", ()
     expect(new Set([idA, idB, idC, idD]).size).toBe(4);
 
     // queuedPromptCount excludes internal isChildCompletionNotification items on snapshot and queue_replace
-    const snapWithHiddenQueue = applySessionSnapshot(undefined, "node-parent", {
-      header: { id: "sess-parent", nodeId: "node-parent", status: "running" },
-      seq: 30,
-      entries: [],
-      queuedPrompts: [
-        { id: "q-user", text: "Visible follow-up" },
-        { id: "q-child", text: "Hidden completion", isChildCompletionNotification: true },
-      ],
-    });
+    const snapWithHiddenQueue = applySessionSnapshot(
+      undefined,
+      "node-parent",
+      makeSnapshot({
+        header: { id: "sess-parent", nodeId: "node-parent", status: "running" },
+        seq: 30,
+        entries: [],
+        queuedPrompts: [
+          { id: "q-user", text: "Visible follow-up" },
+          { id: "q-child", text: "Hidden completion", isChildCompletionNotification: true },
+        ],
+      }),
+    );
     expect(snapWithHiddenQueue.queuedPrompts).toHaveLength(2);
     expect(snapWithHiddenQueue.header.queuedPromptCount).toBe(1);
 
@@ -1037,6 +1194,7 @@ describe("remoteSessionState capability caching and pagination preservation", ()
           entry: {
             type: "child_completion",
             id: "cc-delayed",
+            seq: 12,
             timestamp: "2026-12-28T10:01:00Z",
             childSessionId: "sess-child-1",
             childTitle: "Worker A",
@@ -1050,24 +1208,123 @@ describe("remoteSessionState capability caching and pagination preservation", ()
     expect(delayedPersisted.transientChildCompletions).toHaveLength(0);
 
     // Persisted entry without timestamp must NOT suppress a later turn with a different summary
-    const timelessSnap = applySessionSnapshot(undefined, "node-parent", {
-      header: { id: "sess-parent", nodeId: "node-parent", status: "running" },
-      seq: 40,
-      entries: [
-        {
-          type: "child_completion",
-          id: "cc-no-ts",
-          childSessionId: "sess-child-1",
-          sourceNodeId: "node-worker-2",
-          status: "completed",
-          summary: "Round 1 done",
-        },
-      ],
-    });
+    const timelessSnap = applySessionSnapshot(
+      undefined,
+      "node-parent",
+      makeSnapshot({
+        header: { id: "sess-parent", nodeId: "node-parent", status: "running" },
+        seq: 40,
+        entries: [
+          {
+            type: "child_completion",
+            id: "cc-no-ts",
+            seq: 40,
+            timestamp: "",
+            childSessionId: "sess-child-1",
+            sourceNodeId: "node-worker-2",
+            status: "completed",
+            summary: "Round 1 done",
+          },
+        ],
+      }),
+    );
     const afterTimelessDiffSummary = applyChildCompletedEvent(timelessSnap, {
       ...firstEvent,
       summary: "Round 2 different output",
     });
     expect(afterTimelessDiffSummary.transientChildCompletions).toHaveLength(1);
+  });
+
+  it("preserves streamed text_append chunks on an incomplete tail slice when reverse pagination merges the head slice (R6)", () => {
+    const head = "前段正文🚀：";
+    const tail = "中段输出✨";
+    const appended = "，尾段流式续写！";
+    const headBytes = utf8ByteLength(head);
+    const tailBytes = utf8ByteLength(tail);
+    const initialTotal = headBytes + tailBytes;
+    const finalTotal = initialTotal + utf8ByteLength(appended);
+
+    // 1. Snapshot starts with only the incomplete tail slice of a streaming assistant_message.
+    const snapped = applySessionSnapshot(
+      undefined,
+      "node-1",
+      makeSnapshot({
+        header: { id: "sess-stream-slice", nodeId: "node-1", status: "running" },
+        seq: 10,
+        totalEntryCount: 1,
+        hasMoreBefore: true,
+        nextBeforeCursor: { entrySeq: 1, textEndByte: headBytes },
+        entries: [
+          {
+            type: "assistant_message",
+            id: "msg-split",
+            seq: 1,
+            timestamp: "2026-12-30T10:00:00Z",
+            text: tail,
+            textSlice: {
+              offsetBytes: headBytes,
+              lengthBytes: tailBytes,
+              totalBytes: initialTotal,
+              isComplete: false,
+            },
+            isStreaming: true,
+          },
+        ],
+      }),
+    );
+
+    // 2. Live text_append delta streams additional UTF-8 bytes onto msg-split.
+    const afterStream = applySessionDelta(snapped, {
+      sessionId: "sess-stream-slice",
+      seq: 11,
+      ops: [{ op: "text_append", entryId: "msg-split", field: "text", delta: appended }],
+    });
+    const streamedEntry = afterStream.entries[0];
+    expect(streamedEntry.type).toBe("assistant_message");
+    if (streamedEntry.type === "assistant_message") {
+      expect(streamedEntry.text).toBe(tail + appended);
+      expect(streamedEntry.textSlice).toEqual({
+        offsetBytes: headBytes,
+        lengthBytes: finalTotal - headBytes,
+        totalBytes: finalTotal,
+        isComplete: false,
+      });
+    }
+
+    // 3. Reverse pagination fetches the head slice; MUST preserve streamed appended bytes!
+    const afterPrepend = prependRemoteEntriesPage(afterStream, {
+      sessionId: "sess-stream-slice",
+      entries: [
+        {
+          type: "assistant_message",
+          id: "msg-split",
+          seq: 1,
+          timestamp: "2026-12-30T10:00:00Z",
+          text: head,
+          textSlice: {
+            offsetBytes: 0,
+            lengthBytes: headBytes,
+            totalBytes: finalTotal,
+            isComplete: false,
+          },
+          isStreaming: true,
+        },
+      ],
+      totalEntryCount: 1,
+      hasMoreBefore: false,
+      nextBeforeCursor: null,
+    });
+
+    const merged = afterPrepend.entries[0];
+    expect(merged.type).toBe("assistant_message");
+    if (merged.type === "assistant_message") {
+      expect(merged.text).toBe(head + tail + appended);
+      expect(merged.textSlice).toEqual({
+        offsetBytes: 0,
+        lengthBytes: finalTotal,
+        totalBytes: finalTotal,
+        isComplete: true,
+      });
+    }
   });
 });

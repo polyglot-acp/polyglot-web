@@ -560,4 +560,112 @@ export class PolyglotClient {
       method: "POST",
     });
   }
+
+  // ---- Node HTTP Binary Byte Channel (ADR 0007 §4.6) ----
+
+  /**
+   * Streams raw binary bytes from a remote node via
+   * `GET /v1/nodes/{nodeId}/files/raw` using the `Authorization: Bearer ...`
+   * header (never embedding bearer tokens into the URL).
+   *
+   * Supports mutually-exclusive workspace `path` queries and catalog
+   * `entry_asset` queries (`sessionId`, `entryId`, `assetId`, optional
+   * `traceEntryId`).
+   */
+  async fetchNodeRawFile(
+    input:
+      | {
+          kind: "path";
+          nodeId: string;
+          path: string;
+          workspacePath?: string | null;
+          maxWidth?: number;
+          ifNoneMatch?: string | null;
+          signal?: AbortSignal;
+        }
+      | {
+          kind: "entry_asset";
+          nodeId: string;
+          sessionId: string;
+          entryId: string;
+          assetId: string;
+          traceEntryId?: string | null;
+          maxWidth?: number;
+          ifNoneMatch?: string | null;
+          signal?: AbortSignal;
+        },
+  ): Promise<{
+    notModified: boolean;
+    blob: Blob | null;
+    contentType: string;
+    etag: string | null;
+    byteSize: number;
+  }> {
+    const params = new URLSearchParams();
+    if (input.kind === "path") {
+      params.set("path", input.path);
+      if (input.workspacePath?.trim()) {
+        params.set("workspacePath", input.workspacePath.trim());
+      }
+    } else {
+      params.set("sessionId", input.sessionId);
+      params.set("entryId", input.entryId);
+      params.set("assetId", input.assetId);
+      if (input.traceEntryId?.trim()) {
+        params.set("traceEntryId", input.traceEntryId.trim());
+      }
+    }
+    if (typeof input.maxWidth === "number" && input.maxWidth > 0) {
+      params.set("maxWidth", String(Math.floor(input.maxWidth)));
+    }
+
+    const headers: Record<string, string> = {};
+    if (this.token) {
+      headers.Authorization = `Bearer ${this.token}`;
+    }
+    if (input.ifNoneMatch?.trim()) {
+      headers["If-None-Match"] = input.ifNoneMatch.trim();
+    }
+
+    const url = `${this.baseUrl}/v1/nodes/${encodeURIComponent(input.nodeId)}/files/raw?${params.toString()}`;
+    const resp = await fetch(url, {
+      method: "GET",
+      headers,
+      signal: input.signal,
+    });
+
+    if (resp.status === 304) {
+      return {
+        notModified: true,
+        blob: null,
+        contentType: resp.headers.get("Content-Type") ?? "",
+        etag: resp.headers.get("ETag") ?? input.ifNoneMatch ?? null,
+        byteSize: 0,
+      };
+    }
+
+    if (!resp.ok) {
+      let detail = `HTTP ${resp.status}`;
+      try {
+        const text = await resp.text();
+        if (text.trim()) {
+          const parsed = JSON.parse(text) as { error?: string; message?: string };
+          detail = parsed.error || parsed.message || text.trim().slice(0, 240);
+        }
+      } catch {
+        // Use HTTP status fallback.
+      }
+      throw new ApiError(resp.status, detail);
+    }
+
+    const blob = await resp.blob();
+    return {
+      notModified: false,
+      blob,
+      contentType:
+        resp.headers.get("Content-Type") || blob.type || "application/octet-stream",
+      etag: resp.headers.get("ETag"),
+      byteSize: blob.size,
+    };
+  }
 }

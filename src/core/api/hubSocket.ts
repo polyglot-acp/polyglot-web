@@ -1,4 +1,20 @@
 import { ApiError, type PolyglotClient } from "./client";
+import {
+  HUB_PAGE_PER_PAGE_DEADLINE_MS,
+  HubPagePriority,
+  HubPageScheduler,
+  HubPageTimeoutError,
+  type HubPagePriorityLevel,
+  type HubPageRequestKind,
+  type HubPageSchedulerStats,
+} from "./hubPageScheduler";
+import {
+  validateApprovalRequested,
+  validateCatalogDelta,
+  validateCatalogEntriesPage,
+  validateCatalogSnapshot,
+  validateDetailResult,
+} from "./catalogProtocol";
 import { remoteSessionKey } from "../c2c/remoteSessionState";
 import type {
   ApprovalOutcome,
@@ -19,6 +35,7 @@ import type {
   BranchRestoreRequest,
   BranchSendRequest,
   BranchUpdateRequest,
+  CatalogPageCursor,
   ComposerAttachment,
   HubEnvelope,
   HubNodeInfo,
@@ -44,6 +61,8 @@ import type {
   RemoteSessionSnapshot,
   RemoteSkillSummary,
   SessionDeltaPayload,
+  SessionEntryDetailGetRequest,
+  SessionEntryDetailResult,
   ShellCompletionItem,
   ShellCompletionResult,
   ShellHighlightResult,
@@ -169,6 +188,7 @@ export interface HubSocketOptions {
   WebSocketImpl?: typeof WebSocket;
   backoffMs?: readonly number[];
   rpcTimeoutMs?: number;
+  pageDeadlineMs?: number;
   maxOutboundFrameBytes?: number;
   autoResubscribeBudget?: number;
   reconnectBackoffResetMs?: number;
@@ -288,7 +308,6 @@ interface ActiveSubscription {
   nodeId: string;
   sessionId: string;
   lastSeq: number;
-  tailLimit?: number;
   pendingInitialSend: boolean;
   pendingTrigger: SubscribeTrigger;
   autoResubscribeRemaining: number;
@@ -357,6 +376,11 @@ export class HubSocket {
   private readonly activeSubscriptions = new Map<string, ActiveSubscription>();
   private readonly pendingSubscribeKeys = new Map<string, string>();
   private readonly pendingRpcs = new Map<string, PendingRpc>();
+  private readonly pageScheduler: HubPageScheduler;
+  private readonly pendingPageRequests = new Map<
+    string,
+    { kind: HubPageRequestKind; nodeId: string; sessionId: string }
+  >();
   private readonly envelopeListeners = new Set<
     (envelope: HubEnvelope<Record<string, unknown>>) => void
   >();
@@ -376,6 +400,9 @@ export class HubSocket {
         ? options.backoffMs
         : DEFAULT_RECONNECT_BACKOFF_MS;
     this.rpcTimeoutMs = options.rpcTimeoutMs ?? DEFAULT_RPC_TIMEOUT_MS;
+    this.pageScheduler = new HubPageScheduler({
+      defaultDeadlineMs: options.pageDeadlineMs ?? HUB_PAGE_PER_PAGE_DEADLINE_MS,
+    });
     this.maxOutboundFrameBytes =
       typeof options.maxOutboundFrameBytes === "number" &&
       options.maxOutboundFrameBytes > 0
@@ -392,6 +419,10 @@ export class HubSocket {
         ? options.reconnectBackoffResetMs
         : DEFAULT_RECONNECT_BACKOFF_RESET_MS;
     this.now = options.now ?? (() => Date.now());
+  }
+
+  get pageSchedulerStats(): HubPageSchedulerStats {
+    return this.pageScheduler.stats;
   }
 
   getStatus(): HubSocketStatus {
@@ -422,6 +453,8 @@ export class HubSocket {
     this.clearReconnectTimer();
     this.activeSubscriptions.clear();
     this.pendingSubscribeKeys.clear();
+    this.pendingPageRequests.clear();
+    this.pageScheduler.cancelAll("connection_closed");
     this.connectionOpenedAt = null;
     this.rejectAllRpcs(new Error("WebSocket closed"));
 
@@ -445,13 +478,14 @@ export class HubSocket {
     type: string,
     payload: Record<string, unknown>,
     nodeId?: string,
+    explicitId?: string,
   ): string {
     const socket = this.ws;
     if (!socket || socket.readyState !== 1) {
       throw new Error("WebSocket is not connected");
     }
     this.msgCounter += 1;
-    const id = generateId("msg", this.msgCounter);
+    const id = explicitId ?? generateId("msg", this.msgCounter);
     const envelope: HubEnvelope<Record<string, unknown>> = {
       version: 1,
       id,
@@ -545,7 +579,6 @@ export class HubSocket {
     sessionId: string,
     trigger: SubscribeTrigger,
     fromSeq?: number,
-    tailLimit = 60,
   ): void {
     const key = remoteSessionKey(nodeId, sessionId);
     const existing = this.activeSubscriptions.get(key);
@@ -570,14 +603,13 @@ export class HubSocket {
         nodeId,
         sessionId,
         lastSeq: seq,
-        tailLimit,
         pendingInitialSend: !isConnected,
         pendingTrigger: "auto",
         autoResubscribeRemaining: remaining - 1,
         resubscribeExhausted: false,
       });
       if (isConnected) {
-        this.sendSubscribeFrame(nodeId, sessionId, "auto", seq, tailLimit);
+        this.sendSubscribeFrame(nodeId, sessionId, "auto", seq);
       }
       return;
     }
@@ -587,7 +619,6 @@ export class HubSocket {
       nodeId,
       sessionId,
       lastSeq: seq,
-      tailLimit,
       pendingInitialSend: !isConnected,
       pendingTrigger: "manual",
       autoResubscribeRemaining: this.autoResubscribeBudget,
@@ -595,44 +626,112 @@ export class HubSocket {
     });
 
     if (isConnected) {
-      this.sendSubscribeFrame(nodeId, sessionId, "manual", seq, tailLimit);
+      this.sendSubscribeFrame(nodeId, sessionId, "manual", seq);
     }
   }
 
   async fetchSessionEntriesPage(input: {
     nodeId: string;
     sessionId: string;
-    beforeSeq?: number;
-    limit?: number;
+    beforeCursor: CatalogPageCursor | null;
+    maxEntries?: number;
+    priority?: HubPagePriorityLevel;
   }): Promise<RemoteEntriesPageResult> {
+    this.msgCounter += 1;
+    const requestId = generateId("page", this.msgCounter);
     const payload: Record<string, unknown> = {
       nodeId: input.nodeId,
       sessionId: input.sessionId,
-      limit: input.limit ?? 50,
+      beforeCursor: input.beforeCursor,
     };
-    if (typeof input.beforeSeq === "number") {
-      payload.beforeSeq = input.beforeSeq;
+    if (typeof input.maxEntries === "number" && input.maxEntries > 0) {
+      payload.maxEntries = input.maxEntries;
     }
-    const ack = await this.sendRpc<{
-      ok?: boolean;
-      sessionId?: string;
-      entries?: unknown[];
-      totalEntryCount?: number;
-      hasMoreBefore?: boolean;
-      oldestSeq?: number | null;
-    }>("session.entries.page", payload, input.nodeId);
 
-    const entries = Array.isArray(ack.entries)
-      ? (ack.entries as RemoteEntriesPageResult["entries"])
-      : [];
-    return {
-      sessionId: ack.sessionId || input.sessionId,
-      entries,
-      totalEntryCount:
-        typeof ack.totalEntryCount === "number" ? ack.totalEntryCount : entries.length,
-      hasMoreBefore: Boolean(ack.hasMoreBefore),
-      oldestSeq: typeof ack.oldestSeq === "number" ? ack.oldestSeq : null,
+    return this.pageScheduler.enqueue<RemoteEntriesPageResult>({
+      requestId,
+      kind: "entries_page",
+      priority: input.priority ?? HubPagePriority.UserDetailOrHistory,
+      nodeId: input.nodeId,
+      sessionId: input.sessionId,
+      execute: ({ signal, reject }) => {
+        if (!this.ws || this.ws.readyState !== 1) {
+          reject(new Error("WebSocket is not connected"));
+          return;
+        }
+        this.pendingPageRequests.set(requestId, {
+          kind: "entries_page",
+          nodeId: input.nodeId,
+          sessionId: input.sessionId,
+        });
+        signal.addEventListener(
+          "abort",
+          () => {
+            this.pendingPageRequests.delete(requestId);
+          },
+          { once: true },
+        );
+        this.sendEnvelope("session.entries.page", payload, input.nodeId, requestId);
+      },
+    });
+  }
+
+  async fetchEntryDetail(
+    input: SessionEntryDetailGetRequest & {
+      priority?: HubPagePriorityLevel;
+    },
+  ): Promise<SessionEntryDetailResult> {
+    this.msgCounter += 1;
+    const requestId = generateId("detail", this.msgCounter);
+    const payload: Record<string, unknown> = {
+      nodeId: input.nodeId,
+      sessionId: input.sessionId,
+      target: input.target,
+      cursor: input.cursor,
     };
+    if (input.kinds !== undefined) {
+      payload.kinds = input.kinds;
+    }
+    if (input.ifNoneMatchTag !== undefined) {
+      payload.ifNoneMatchTag = input.ifNoneMatchTag;
+    }
+
+    const defaultPriority =
+      input.target.kind === "approval"
+        ? HubPagePriority.ActiveSubscribeOrApproval
+        : HubPagePriority.UserDetailOrHistory;
+
+    return this.pageScheduler.enqueue<SessionEntryDetailResult>({
+      requestId,
+      kind: "entry_detail",
+      priority: input.priority ?? defaultPriority,
+      nodeId: input.nodeId,
+      sessionId: input.sessionId,
+      execute: ({ signal, reject }) => {
+        if (!this.ws || this.ws.readyState !== 1) {
+          reject(new Error("WebSocket is not connected"));
+          return;
+        }
+        this.pendingPageRequests.set(requestId, {
+          kind: "entry_detail",
+          nodeId: input.nodeId,
+          sessionId: input.sessionId,
+        });
+        signal.addEventListener(
+          "abort",
+          () => {
+            this.pendingPageRequests.delete(requestId);
+          },
+          { once: true },
+        );
+        this.sendEnvelope(
+          "session.entry.detail.get",
+          payload,
+          input.nodeId,
+          requestId,
+        );
+      },
+    });
   }
 
   async listNodeSessions(input: {
@@ -680,9 +779,14 @@ export class HubSocket {
   unsubscribeSession(nodeId: string, sessionId: string): void {
     const key = remoteSessionKey(nodeId, sessionId);
     this.activeSubscriptions.delete(key);
+    this.pageScheduler.cancelForSession(
+      nodeId,
+      sessionId,
+      "session_unsubscribed",
+    );
 
     if (this.ws && this.ws.readyState === 1) {
-      this.sendEnvelope("session.unsubscribe", { nodeId, sessionId }, nodeId);
+      this.sendEnvelope("session.unsubscribe", { sessionId }, nodeId);
     }
   }
 
@@ -1316,10 +1420,10 @@ export class HubSocket {
     sessionId: string,
     trigger: SubscribeTrigger,
     fromSeq: number,
-    tailLimit?: number,
   ): void {
+    this.msgCounter += 1;
+    const requestId = generateId("sub", this.msgCounter);
     const payload: Record<string, unknown> = {
-      nodeId,
       sessionId,
       trigger,
       includeThoughts: true,
@@ -1327,11 +1431,49 @@ export class HubSocket {
     if (fromSeq > 0) {
       payload.fromSeq = fromSeq;
     }
-    if (tailLimit && tailLimit > 0) {
-      payload.tailLimit = tailLimit;
-    }
-    const msgId = this.sendEnvelope("session.subscribe", payload, nodeId);
-    this.pendingSubscribeKeys.set(msgId, remoteSessionKey(nodeId, sessionId));
+
+    const priority =
+      trigger === "manual"
+        ? HubPagePriority.ActiveSubscribeOrApproval
+        : HubPagePriority.BackgroundReconnect;
+
+    void this.pageScheduler
+      .enqueue<void>({
+        requestId,
+        kind: "subscribe",
+        priority,
+        nodeId,
+        sessionId,
+        execute: ({ signal, reject }) => {
+          if (!this.ws || this.ws.readyState !== 1) {
+            reject(new Error("WebSocket is not connected"));
+            return;
+          }
+          this.pendingPageRequests.set(requestId, {
+            kind: "subscribe",
+            nodeId,
+            sessionId,
+          });
+          this.pendingSubscribeKeys.set(
+            requestId,
+            remoteSessionKey(nodeId, sessionId),
+          );
+          signal.addEventListener(
+            "abort",
+            () => {
+              this.pendingPageRequests.delete(requestId);
+              this.pendingSubscribeKeys.delete(requestId);
+            },
+            { once: true },
+          );
+          this.sendEnvelope("session.subscribe", payload, nodeId, requestId);
+        },
+      })
+      .catch((err) => {
+        if (err instanceof HubPageTimeoutError) {
+          this.callbacks.onError?.("page_timeout", err.message);
+        }
+      });
   }
 
   private async openConnection(): Promise<void> {
@@ -1415,7 +1557,6 @@ export class HubSocket {
             sub.sessionId,
             sub.pendingTrigger,
             sub.lastSeq,
-            sub.tailLimit,
           );
           continue;
         }
@@ -1436,7 +1577,6 @@ export class HubSocket {
           sub.sessionId,
           "auto",
           sub.lastSeq,
-          sub.tailLimit,
         );
       }
     };
@@ -1462,6 +1602,8 @@ export class HubSocket {
       this.connectionHadBusinessProgress = false;
       this.connectionOpenedAt = null;
       this.pendingSubscribeKeys.clear();
+      this.pendingPageRequests.clear();
+      this.pageScheduler.cancelAll("connection_closed");
       this.rejectAllRpcs(new Error("WebSocket connection closed"));
 
       if (this.closed) {
@@ -1520,6 +1662,54 @@ export class HubSocket {
       }
     }
 
+    if (env.type === "session.entries.page.result") {
+      const corrId = env.correlationId;
+      if (!corrId) return;
+      const pendingPage = this.pendingPageRequests.get(corrId);
+      if (!pendingPage) {
+        // Late response for an expired/cancelled request: record late drop only.
+        this.pageScheduler.resolveById(corrId, payload);
+        return;
+      }
+      if (pendingPage.kind !== "entries_page") {
+        // Mismatched response kind for an active request: discard without touching its slot.
+        return;
+      }
+      this.pendingPageRequests.delete(corrId);
+      try {
+        const validated = validateCatalogEntriesPage(payload);
+        this.connectionHadBusinessProgress = true;
+        this.pageScheduler.resolveById(corrId, validated);
+      } catch (err) {
+        this.pageScheduler.rejectById(corrId, err);
+      }
+      return;
+    }
+
+    if (env.type === "session.entry.detail.result") {
+      const corrId = env.correlationId;
+      if (!corrId) return;
+      const pendingPage = this.pendingPageRequests.get(corrId);
+      if (!pendingPage) {
+        // Late response for an expired/cancelled request: record late drop only.
+        this.pageScheduler.resolveById(corrId, payload);
+        return;
+      }
+      if (pendingPage.kind !== "entry_detail") {
+        // Mismatched response kind for an active request: discard without touching its slot.
+        return;
+      }
+      this.pendingPageRequests.delete(corrId);
+      try {
+        const validated = validateDetailResult(payload);
+        this.connectionHadBusinessProgress = true;
+        this.pageScheduler.resolveById(corrId, validated);
+      } catch (err) {
+        this.pageScheduler.rejectById(corrId, err);
+      }
+      return;
+    }
+
     if (env.type === "ack" && env.correlationId) {
       const subKey = this.pendingSubscribeKeys.get(env.correlationId);
       if (subKey) {
@@ -1533,6 +1723,43 @@ export class HubSocket {
             sub.autoResubscribeRemaining = this.autoResubscribeBudget;
             sub.resubscribeExhausted = false;
           }
+        }
+      }
+      const pendingPage = this.pendingPageRequests.get(env.correlationId);
+      if (pendingPage) {
+        if (payload.ok === false) {
+          this.pendingPageRequests.delete(env.correlationId);
+          const code =
+            typeof payload.code === "string" && payload.code.trim()
+              ? payload.code.trim()
+              : "ack_rejected";
+          const detail =
+            typeof payload.detail === "string" && payload.detail
+              ? payload.detail
+              : typeof payload.message === "string" && payload.message
+                ? payload.message
+                : "Request rejected by node";
+          const retryable =
+            typeof payload.retryable === "boolean" ? payload.retryable : undefined;
+          const details =
+            payload.details &&
+            typeof payload.details === "object" &&
+            !Array.isArray(payload.details)
+              ? (payload.details as Record<string, unknown>)
+              : undefined;
+          this.pageScheduler.rejectById(
+            env.correlationId,
+            new HubRpcError(code, detail, { retryable, details }),
+          );
+          return;
+        }
+        if (
+          pendingPage.kind === "subscribe" &&
+          (payload.detail === "up_to_date" || payload.detail === "replayed")
+        ) {
+          this.pendingPageRequests.delete(env.correlationId);
+          this.pageScheduler.resolveById(env.correlationId, undefined);
+          return;
         }
       }
       const pending = this.pendingRpcs.get(env.correlationId);
@@ -1585,6 +1812,19 @@ export class HubSocket {
           ? (payload.details as Record<string, unknown>)
           : undefined;
       if (env.correlationId) {
+        const pendingPage = this.pendingPageRequests.get(env.correlationId);
+        if (pendingPage) {
+          this.pendingPageRequests.delete(env.correlationId);
+          this.pendingSubscribeKeys.delete(env.correlationId);
+          this.pageScheduler.rejectById(
+            env.correlationId,
+            new HubRpcError(code, message, { retryable, details }),
+          );
+          if (pendingPage.kind === "subscribe") {
+            this.callbacks.onError?.(code, message);
+          }
+          return;
+        }
         const pending = this.pendingRpcs.get(env.correlationId);
         if (pending) {
           clearTimeout(pending.timer);
@@ -1644,17 +1884,55 @@ export class HubSocket {
               nodeId,
             },
           };
+
+          // Release the active subscribe slot ONLY if correlationId matches
+          // (or when correlationId is omitted and the active slot is a
+          // subscribe for the same session). Never release another request's slot.
+          const matchingSubId = this.findMatchingActiveSubscribeId(
+            env.correlationId,
+            nodeId,
+            sessionId,
+          );
+
+          let validatedSnap: RemoteSessionSnapshot;
+          try {
+            validatedSnap = validateCatalogSnapshot(normalizedSnap);
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            if (matchingSubId) {
+              this.pendingPageRequests.delete(matchingSubId);
+              this.pendingSubscribeKeys.delete(matchingSubId);
+              this.pageScheduler.rejectById(matchingSubId, err);
+            }
+            this.callbacks.onError?.("invalid_payload", msg);
+            break;
+          }
+
+          if (matchingSubId) {
+            this.pendingPageRequests.delete(matchingSubId);
+            this.pendingSubscribeKeys.delete(matchingSubId);
+            this.pageScheduler.resolveById(matchingSubId, undefined);
+          } else if (
+            env.correlationId &&
+            !this.pendingRpcs.has(env.correlationId)
+          ) {
+            // Late snapshot with an expired/cancelled or mismatched
+            // correlationId: drop completely without mutating state, refilling
+            // budgets, or releasing any other request's slot.
+            break;
+          }
+
           const key = remoteSessionKey(nodeId, sessionId);
           const sub = this.activeSubscriptions.get(key);
           if (sub) {
-            if (typeof snap.seq === "number") {
-              sub.lastSeq = Math.max(sub.lastSeq, snap.seq);
+            if (typeof validatedSnap.seq === "number") {
+              sub.lastSeq = Math.max(sub.lastSeq, validatedSnap.seq);
             }
             sub.autoResubscribeRemaining = this.autoResubscribeBudget;
             sub.resubscribeExhausted = false;
             this.connectionHadBusinessProgress = true;
           }
-          this.callbacks.onSessionSnapshot?.(nodeId, normalizedSnap);
+          this.callbacks.onSessionSnapshot?.(nodeId, validatedSnap);
         }
         break;
       }
@@ -1664,17 +1942,25 @@ export class HubSocket {
         const nodeId = delta.nodeId || env.nodeId || "";
         const sessionId = delta.sessionId || "";
         if (nodeId && sessionId) {
+          let validatedDelta: SessionDeltaPayload;
+          try {
+            validatedDelta = validateCatalogDelta(delta);
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            this.callbacks.onError?.("invalid_payload", msg);
+            break;
+          }
           const key = remoteSessionKey(nodeId, sessionId);
           const sub = this.activeSubscriptions.get(key);
           if (sub) {
-            if (typeof delta.seq === "number") {
-              sub.lastSeq = Math.max(sub.lastSeq, delta.seq);
+            if (typeof validatedDelta.seq === "number") {
+              sub.lastSeq = Math.max(sub.lastSeq, validatedDelta.seq);
             }
             sub.autoResubscribeRemaining = this.autoResubscribeBudget;
             sub.resubscribeExhausted = false;
             this.connectionHadBusinessProgress = true;
           }
-          this.callbacks.onSessionDelta?.(nodeId, { ...delta, nodeId });
+          this.callbacks.onSessionDelta?.(nodeId, { ...validatedDelta, nodeId });
         }
         break;
       }
@@ -1683,10 +1969,16 @@ export class HubSocket {
       case "approval.request": {
         const appr = payload as unknown as RemoteApprovalRequest;
         if (appr.approvalId && appr.sessionId) {
-          this.callbacks.onApprovalRequested?.({
-            ...appr,
-            nodeId: appr.nodeId || env.nodeId,
-          });
+          try {
+            const validatedApproval = validateApprovalRequested({
+              ...appr,
+              nodeId: appr.nodeId || env.nodeId,
+            });
+            this.callbacks.onApprovalRequested?.(validatedApproval);
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            this.callbacks.onError?.("invalid_payload", msg);
+          }
         }
         break;
       }
@@ -1785,6 +2077,30 @@ export class HubSocket {
       pending.reject(err);
     }
     this.pendingRpcs.clear();
+  }
+
+  private findMatchingActiveSubscribeId(
+    correlationId: string | undefined,
+    nodeId: string,
+    sessionId: string,
+  ): string | null {
+    const activeId = this.pageScheduler.activeRequestId;
+    if (!activeId) return null;
+    if (correlationId) {
+      if (correlationId !== activeId) return null;
+      const pending = this.pendingPageRequests.get(correlationId);
+      return pending && pending.kind === "subscribe" ? correlationId : null;
+    }
+    const activePending = this.pendingPageRequests.get(activeId);
+    if (
+      activePending &&
+      activePending.kind === "subscribe" &&
+      activePending.nodeId === nodeId &&
+      activePending.sessionId === sessionId
+    ) {
+      return activeId;
+    }
+    return null;
   }
 
   private setStatus(next: HubSocketStatus): void {

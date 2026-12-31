@@ -221,30 +221,6 @@ export interface PromptAttachmentSummary {
   comment?: string | null;
 }
 
-export interface ToolCallLocation {
-  path: string;
-  line?: number | null;
-}
-
-export type ToolCallContent =
-  | {
-      type: "content";
-      content: Record<string, unknown>;
-    }
-  | {
-      type: "diff";
-      path: string;
-      oldText?: string | null;
-      newText: string;
-    }
-  | {
-      type: "terminal";
-      terminalId: string;
-      command?: string | null;
-      output?: string | null;
-      exitCode?: number | null;
-    };
-
 export type BranchReturnPolicy = "direct" | "manual" | "agent_decided";
 export type UiBranchReturnPolicy = "direct" | "manual";
 export type BranchLandedBy = "user" | "agent" | "auto";
@@ -502,11 +478,312 @@ export interface MainlineUndoResetRequest {
   sessionId: string;
 }
 
+export interface TextByteSlice {
+  offsetBytes: number;
+  lengthBytes: number;
+  totalBytes: number;
+  isComplete: boolean;
+}
+
+export type DiffTextSection = "old" | "new";
+
+export interface DiffTextSlice {
+  section: DiffTextSection;
+  offsetBytes: number;
+  lengthBytes: number;
+  totalOldBytes: number;
+  totalNewBytes: number;
+  isComplete: boolean;
+}
+
+export interface CatalogPageCursor {
+  entrySeq: number;
+  textEndByte: number | null;
+}
+
+export interface DetailPageCursor {
+  partIndex: number;
+  partGeneration: string;
+  byteOffset: number;
+}
+
+export type DetailKind =
+  | "tool_input"
+  | "tool_output"
+  | "diff"
+  | "terminal"
+  | "thought"
+  | "shell_stdout"
+  | "shell_stderr"
+  | "image";
+
+export interface DetailPartSummary {
+  kind: DetailKind;
+  byteSize: number;
+  count: number;
+}
+
+export interface ToolFileChangeSummary {
+  path: string;
+  addedLines: number;
+  removedLines: number;
+  isDeleted: boolean;
+}
+
+export type ToolCallKind =
+  | "read"
+  | "edit"
+  | "delete"
+  | "move"
+  | "search"
+  | "execute"
+  | "think"
+  | "fetch"
+  | "switch_mode"
+  | "other";
+
+export type SessionPortalAction =
+  | "create_session"
+  | "send_to_session"
+  | "read_session"
+  | "read_session_diffs"
+  | "branch_fanout"
+  | "branch_peek"
+  | "branch_return";
+
+export type SessionPortalOutcome =
+  | "pending"
+  | "ok"
+  | "dispatched"
+  | "queued"
+  | "denied"
+  | "failed";
+
+export interface SessionPortalBranchRef {
+  branchId: string;
+  agentProfileId?: string | null;
+  title?: string | null;
+}
+
+export interface SessionPortalMeta {
+  action: SessionPortalAction;
+  outcome: SessionPortalOutcome;
+  targetSessionId?: string | null;
+  targetNodeId?: string | null;
+  targetNodeName?: string | null;
+  targetTitle?: string | null;
+  branchId?: string | null;
+  branches?: SessionPortalBranchRef[];
+  diffCount?: number | null;
+}
+
+export interface EntryAssetSource {
+  kind: "entry_asset";
+  sessionId: string;
+  entryId: string;
+  traceEntryId: string | null;
+  assetId: string;
+}
+
+export type DetailTarget =
+  | {
+      kind: "entry";
+      entryId: string;
+      traceEntryId: string | null;
+    }
+  | {
+      kind: "approval";
+      approvalId: string;
+    };
+
+export interface ToolInputDetailItem {
+  kind: "tool_input";
+  partIndex: number;
+  partGeneration: string;
+  replaced: boolean;
+  encoding: "json" | "text";
+  data: string;
+  slice: TextByteSlice;
+}
+
+export interface ToolOutputDetailItem {
+  kind: "tool_output";
+  partIndex: number;
+  partGeneration: string;
+  replaced: boolean;
+  origin: "raw_output" | "content_text";
+  encoding: "json" | "text";
+  data: string;
+  slice: TextByteSlice;
+}
+
+export interface DiffDetailItem {
+  kind: "diff";
+  partIndex: number;
+  partGeneration: string;
+  replaced: boolean;
+  path: string;
+  isDeleted: boolean;
+  addedLines: number;
+  removedLines: number;
+  oldText: string | null;
+  newText: string;
+  slice: DiffTextSlice;
+}
+
+export interface TerminalDetailItem {
+  kind: "terminal";
+  partIndex: number;
+  partGeneration: string;
+  replaced: boolean;
+  terminalId: string;
+  command: string | null;
+  exitCode: number | null;
+  output: string;
+  slice: TextByteSlice;
+}
+
+export interface ThoughtDetailItem {
+  kind: "thought";
+  partIndex: number;
+  partGeneration: string;
+  replaced: boolean;
+  text: string;
+  slice: TextByteSlice;
+}
+
+export interface ShellStreamDetailItem {
+  kind: "shell_stdout" | "shell_stderr";
+  partIndex: number;
+  partGeneration: string;
+  replaced: boolean;
+  data: string;
+  slice: TextByteSlice;
+}
+
+export interface ImageAssetRef {
+  kind: "image";
+  partIndex: number;
+  partGeneration: string;
+  replaced: boolean;
+  assetId: string;
+  mimeType: string;
+  byteSize: number;
+  width?: number | null;
+  height?: number | null;
+  sha256?: string | null;
+  source: EntryAssetSource;
+}
+
+export type DetailPageItem =
+  | ToolInputDetailItem
+  | ToolOutputDetailItem
+  | DiffDetailItem
+  | TerminalDetailItem
+  | ThoughtDetailItem
+  | ShellStreamDetailItem
+  | ImageAssetRef;
+
+export interface SessionEntryDetailGetRequest {
+  nodeId: string;
+  sessionId: string;
+  target: DetailTarget;
+  kinds?: DetailKind[] | null;
+  cursor: DetailPageCursor | null;
+  ifNoneMatchTag?: string | null;
+}
+
+export interface SessionEntryDetailResult {
+  sessionId: string;
+  target: DetailTarget;
+  detailTag: string;
+  notModified: boolean;
+  resetToStart: boolean;
+  items: DetailPageItem[];
+  hasMore: boolean;
+  nextCursor: DetailPageCursor | null;
+}
+
+export interface ReassembledDetailPart {
+  readonly partIndex: number;
+  readonly kind: DetailKind;
+  readonly partGeneration: string;
+  readonly encoding?: "json" | "text";
+  readonly toolOutputOrigin?: "raw_output" | "content_text";
+  readonly text: string;
+  readonly terminalId?: string;
+  readonly terminalCommand?: string | null;
+  readonly terminalExitCode?: number | null;
+  readonly diffPath?: string;
+  readonly diffIsDeleted?: boolean;
+  readonly diffAddedLines?: number;
+  readonly diffRemovedLines?: number;
+  readonly diffOldText?: string | null;
+  readonly diffNewText?: string;
+  readonly image?: ImageAssetRef;
+  readonly assembledBytes: number;
+  readonly totalBytes: number;
+  readonly isComplete: boolean;
+  readonly fault: string | null;
+}
+
+export interface EntryDetailViewSnapshot {
+  readonly isExpanded: boolean;
+  readonly isLoading: boolean;
+  readonly parts: ReassembledDetailPart[];
+  readonly detailTag: string | null;
+  readonly hasMore: boolean;
+  readonly isIncomplete: boolean;
+  readonly isStale: boolean;
+  readonly hasCrossPageTagMismatch: boolean;
+  readonly error: string | null;
+  readonly isTimedOut: boolean;
+}
+
+export interface EntryDetailController {
+  readonly getEntryDetailState: (
+    entryId: string,
+    traceEntryId?: string | null,
+  ) => EntryDetailViewSnapshot | null;
+  readonly expandEntryDetail: (
+    entryId: string,
+    detailTag?: string | null,
+    traceEntryId?: string | null,
+  ) => void;
+  readonly collapseEntryDetail: (
+    entryId: string,
+    traceEntryId?: string | null,
+  ) => void;
+  readonly retryEntryDetail: (
+    entryId: string,
+    detailTag?: string | null,
+    traceEntryId?: string | null,
+  ) => void;
+  readonly loadEntryAssetImage?: (
+    source: EntryAssetSource,
+    maxWidth?: number,
+  ) => Promise<{ ok: boolean; src?: string; error?: string }>;
+}
+
+export interface ApprovalDetailViewSnapshot {
+  readonly approvalId: string;
+  readonly isLoading: boolean;
+  readonly parts: ReassembledDetailPart[];
+  readonly promptText?: string;
+  readonly hasMore: boolean;
+  readonly nextCursor: DetailPageCursor | null;
+  readonly isIncomplete: boolean;
+  readonly error: string | null;
+  readonly isTimedOut: boolean;
+}
+
 export interface UserPromptEntry {
   type: "user_prompt";
   id: string;
+  seq?: number;
   timestamp?: string;
   text: string;
+  textSlice?: TextByteSlice;
   attachments?: PromptAttachmentSummary[];
   invokedSkillLabel?: string | null;
   compatNotice?: string | null;
@@ -522,8 +799,10 @@ export interface UserPromptEntry {
 export interface AssistantMessageEntry {
   type: "assistant_message";
   id: string;
+  seq?: number;
   timestamp?: string;
   text: string;
+  textSlice?: TextByteSlice;
   isStreaming?: boolean;
   messageId?: string | null;
   agentId?: string | null;
@@ -538,8 +817,8 @@ export interface AssistantMessageEntry {
   mergeGroupId?: string | null;
   landedBy?: BranchLandedBy;
   /**
-   * Self-contained immutable snapshot of executed `thought` and `tool_call`
-   * entries carried from the originating side branch at land time (ADR 0003 §2.3).
+   * Self-contained catalog snapshot of executed `thought` and `tool_call`
+   * entries carried from the originating side branch at land time (ADR 0007).
    */
   landedTrace?: Array<ThoughtEntry | ToolCallEntry>;
 }
@@ -547,10 +826,13 @@ export interface AssistantMessageEntry {
 export interface ThoughtEntry {
   type: "thought";
   id: string;
+  seq?: number;
   timestamp?: string;
-  text: string;
-  startedAt?: string;
-  completedAt?: string | null;
+  startedAt: string;
+  completedAt: string | null;
+  durationMs: number | null;
+  details: DetailPartSummary[];
+  detailTag: string;
   agentId?: string | null;
   modelId?: string | null;
   modelLabel?: string | null;
@@ -562,18 +844,19 @@ export interface ThoughtEntry {
 export interface ToolCallEntry {
   type: "tool_call";
   id: string;
+  seq?: number;
   timestamp?: string;
   toolCallId: string;
   title: string;
-  kind?: string | null;
-  status: "pending" | "in_progress" | "completed" | "failed" | string;
-  locations?: ToolCallLocation[];
-  content?: ToolCallContent[];
-  rawInput?: unknown;
-  rawOutput?: unknown;
-  output?: string;
-  diffFiles?: string[];
+  kind: ToolCallKind;
+  status: "pending" | "in_progress" | "completed" | "failed";
+  durationMs: number | null;
+  changedFiles: ToolFileChangeSummary[];
+  details: DetailPartSummary[];
+  detailTag: string;
   agentId?: string | null;
+  toolName?: string | null;
+  portal?: SessionPortalMeta | null;
   branchId?: string | null;
   detached?: boolean;
   detachedAtEpoch?: number | null;
@@ -582,15 +865,17 @@ export interface ToolCallEntry {
 export interface LocalShellEntry {
   type: "local_shell";
   id: string;
+  seq?: number;
   timestamp?: string;
   command: string;
-  workingDirectory?: string;
-  stdout?: string;
-  stderr?: string;
-  exitCode?: number | null;
-  isRunning?: boolean;
-  sharedWithAgent?: boolean;
-  durationMs?: number | null;
+  workingDirectory: string;
+  exitCode: number | null;
+  isRunning: boolean;
+  durationMs: number | null;
+  sharedWithAgent: boolean;
+  contextDelivered?: boolean;
+  details: DetailPartSummary[];
+  detailTag: string;
   branchId?: string | null;
   detached?: boolean;
   detachedAtEpoch?: number | null;
@@ -599,6 +884,7 @@ export interface LocalShellEntry {
 export interface ProviderHandoffEntry {
   type: "provider_handoff";
   id: string;
+  seq?: number;
   timestamp?: string;
   fromAgentId: string;
   toAgentId: string;
@@ -610,17 +896,44 @@ export interface ProviderHandoffEntry {
   detachedAtEpoch?: number | null;
 }
 
+export type CompactionStatus =
+  | "in_progress"
+  | "completed"
+  | "failed"
+  | "cancelled";
+
+export type CompactionTrigger = "manual" | "auto" | "idle" | "unknown";
+
+export interface CompactionEntry {
+  type: "compaction";
+  id: string;
+  seq?: number;
+  timestamp?: string;
+  status: CompactionStatus;
+  trigger?: CompactionTrigger;
+  summary?: string | null;
+  summarySlice?: TextByteSlice | null;
+  tokensBefore?: number | null;
+  tokensAfter?: number | null;
+  error?: string | null;
+  branchId?: string | null;
+  detached?: boolean;
+  detachedAtEpoch?: number | null;
+}
+
 export type ChildCompletionStatus = "completed" | "failed" | "cancelled";
 
 export interface ChildCompletionEntry {
   type: "child_completion";
   id: string;
+  seq?: number;
   timestamp?: string;
   childSessionId: string;
   childTitle?: string | null;
   sourceNodeId: string;
   status: ChildCompletionStatus;
   summary?: string | null;
+  summarySlice?: TextByteSlice | null;
   error?: string | null;
   branchId?: string | null;
   detached?: boolean;
@@ -647,6 +960,7 @@ export type TranscriptEntry =
   | ToolCallEntry
   | LocalShellEntry
   | ProviderHandoffEntry
+  | CompactionEntry
   | ChildCompletionEntry;
 
 export interface PermissionOption {
@@ -671,6 +985,46 @@ export interface RemoteQuestionItem {
   options?: RemoteQuestionOption[];
   isMultiSelect?: boolean;
   allowOther?: boolean;
+  noteFieldId?: string | null;
+  otherSentinelValue?: string | null;
+  isSecret?: boolean;
+  isBoolean?: boolean;
+  isNumeric?: boolean;
+}
+
+export interface PaginatedPendingPermissionPayload {
+  toolCallId?: string | null;
+  toolName?: string | null;
+  title?: string | null;
+  kind?: string | null;
+  commandPreview?: string | null;
+  options: PermissionOption[];
+  changedFiles: ToolFileChangeSummary[];
+  details: DetailPartSummary[];
+  inlineDetail: DetailPageItem[];
+  hasMoreDetail: boolean;
+  nextDetailCursor: DetailPageCursor | null;
+  totalDetailBytes: number;
+}
+
+export interface PaginatedPendingCrossSessionDispatch {
+  id: string;
+  callerSessionId?: string | null;
+  callerSessionTitle?: string | null;
+  targetSessionId?: string | null;
+  targetSessionTitle: string;
+  targetWorkspacePath?: string | null;
+  targetProjectName?: string | null;
+  prompt: string;
+  promptSlice: TextByteSlice;
+  delegationChain: string[];
+  delegationDepth: number;
+  maxDelegationDepth: number;
+  isSameProject: boolean;
+  willCreateSession: boolean;
+  hasMoreDetail: boolean;
+  nextDetailCursor: DetailPageCursor | null;
+  totalDetailBytes: number;
 }
 
 export interface RemoteApprovalRequest {
@@ -679,17 +1033,9 @@ export interface RemoteApprovalRequest {
   sessionId: string;
   branchId?: string | null;
   kind: "permission" | "question" | "cross_session_dispatch" | string;
-  receivedAt?: string;
+  receivedAt: string;
   expiresAt?: string | null;
-  permission?: {
-    toolCallId?: string | null;
-    toolName?: string | null;
-    title?: string | null;
-    kind?: string | null;
-    commandPreview?: string | null;
-    toolCall?: Record<string, unknown>;
-    options?: PermissionOption[];
-  };
+  permission?: PaginatedPendingPermissionPayload;
   question?: {
     id?: string;
     mode?: string;
@@ -700,14 +1046,7 @@ export interface RemoteApprovalRequest {
     options?: RemoteQuestionOption[];
     questions?: RemoteQuestionItem[];
   };
-  crossSessionDispatch?: {
-    id: string;
-    callerSessionTitle?: string | null;
-    targetSessionTitle: string;
-    prompt: string;
-    delegationDepth?: number;
-    maxDelegationDepth?: number;
-  };
+  crossSessionDispatch?: PaginatedPendingCrossSessionDispatch;
 }
 
 export type ApprovalOutcome =
@@ -834,12 +1173,12 @@ export interface RemoteSessionSnapshot {
   header: RemoteSessionHeader;
   seq: number;
   entries: TranscriptEntry[];
-  totalEntryCount?: number;
-  hasMoreBefore?: boolean;
-  oldestSeq?: number | null;
+  totalEntryCount: number;
+  hasMoreBefore: boolean;
+  nextBeforeCursor: CatalogPageCursor | null;
+  pendingApprovalIds: string[];
+  touchedFiles?: ToolFileChangeSummary[];
   configOptions?: unknown[];
-  pendingApproval?: RemoteApprovalRequest | null;
-  pendingApprovals?: RemoteApprovalRequest[];
   queuedPrompts?: QueuedPromptItem[];
   isQueuePaused?: boolean;
   queuePauseReason?: string | null;
@@ -848,9 +1187,12 @@ export interface RemoteSessionSnapshot {
   backgroundTasks?: BackgroundTaskRecord[];
   sideBranches?: SideBranchRecord[];
   branchHandles?: BranchHandleRecord[];
+  mainlineEpoch?: number;
   plan?: RemotePlanEntry[];
   usage?: RemoteSessionUsage;
   error?: RemoteSessionError | null;
+  recoveryNotice?: string | null;
+  deletedFilePaths?: string[];
 }
 
 export interface RemoteEntriesPageResult {
@@ -858,7 +1200,7 @@ export interface RemoteEntriesPageResult {
   entries: TranscriptEntry[];
   totalEntryCount: number;
   hasMoreBefore: boolean;
-  oldestSeq: number | null;
+  nextBeforeCursor: CatalogPageCursor | null;
 }
 
 export interface RemoteNodeSessionsPageResult {
@@ -874,28 +1216,27 @@ export interface DeltaOp {
   op: string;
   entry?: TranscriptEntry;
   entryId?: string;
-  field?: "text" | "stdout" | "stderr" | string;
+  field?: "text";
   delta?: string;
   text?: string;
   isStreaming?: boolean;
   completedAt?: string | null;
   exitCode?: number | null;
+  isRunning?: boolean;
   durationMs?: number | null;
   turnUsage?: TurnUsage | null;
   turnDurationMs?: number | null;
   toolCallId?: string;
   title?: string | null;
-  kind?: string;
+  kind?: ToolCallKind | string;
   status?: string;
   activityState?: string;
   detail?: string | null;
-  locations?: ToolCallLocation[];
-  content?: ToolCallContent[];
-  rawInput?: unknown;
-  rawOutput?: unknown;
-  terminalOutputDelta?: string;
-  terminalMetaId?: string;
-  terminalExitCode?: number;
+  changedFiles?: ToolFileChangeSummary[];
+  details?: DetailPartSummary[];
+  detailTag?: string;
+  toolName?: string | null;
+  portal?: SessionPortalMeta | null;
   entries?: RemotePlanEntry[];
   queuedPrompts?: QueuedPromptItem[];
   isPaused?: boolean;
@@ -908,6 +1249,7 @@ export interface DeltaOp {
   configOptions?: unknown[];
   usage?: RemoteSessionUsage;
   error?: RemoteSessionError | null;
+  recoveryNotice?: string | null;
   agentId?: string;
   customTitle?: string | null;
   updatedAt?: string;
@@ -960,7 +1302,21 @@ export interface RemoteSessionState {
   entries: TranscriptEntry[];
   totalEntryCount?: number;
   hasMoreBefore?: boolean;
-  oldestSeq?: number | null;
+  nextBeforeCursor?: CatalogPageCursor | null;
+  pendingApprovalIds?: string[];
+  touchedFiles?: ToolFileChangeSummary[];
+  /**
+   * Internal UTF-8 byte-span buffers for prose entries (`user_prompt`,
+   * `assistant_message`, `compaction`, `child_completion`) that arrive sliced
+   * across multiple reverse history pages (`ADR 0007 §4.2`).
+   */
+  proseSlicesByEntryId?: Record<
+    string,
+    {
+      totalBytes: number;
+      spans: Array<{ offset: number; bytes: Uint8Array }>;
+    }
+  >;
   loadingMoreBefore?: boolean;
   loadMoreError?: string | null;
   configOptions: RemoteConfigOption[];
