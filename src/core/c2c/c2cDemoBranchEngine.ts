@@ -1,7 +1,6 @@
 import { useCallback, useRef } from "react";
 import type { Dispatch, MutableRefObject, SetStateAction } from "react";
 
-import { utf8ByteLength } from "../api/catalogProtocol";
 import type {
   BranchBroadcastResult,
   BranchLandBatchResult,
@@ -21,7 +20,10 @@ import type {
   SideBranchRecord,
   SideBranchSummaryIndex,
 } from "../api/types";
-import { buildDemoConfigOptions } from "../demo/fixtures";
+import {
+  buildDemoConfigOptions,
+  buildDemoThoughtEntryDetail,
+} from "../demo/fixtures";
 import {
   countActiveBranches,
   createInitialRemoteSessionState,
@@ -31,7 +33,19 @@ import {
   remoteSessionKey,
   upsertNodeSessionHeader,
 } from "./remoteSessionState";
-import type { DemoResetUndoRecord } from "./c2cTypes";
+
+interface DemoResetUndoRecord {
+  previousEpoch: number;
+  nextEpoch: number;
+  detachedEntryIds: string[];
+  detachedBranchIds: string[];
+  unlandedBranches: Array<{
+    branchId: string;
+    summaryEntryId: string | null;
+    mergeGroupId: string | null;
+    landedBy?: BranchLandedBy;
+  }>;
+}
 
 type SessionEntry = RemoteSessionState["entries"][number];
 type AssistantEntry = Extract<SessionEntry, { type: "assistant_message" }>;
@@ -110,7 +124,7 @@ function stripDemoMarkdownForPreview(raw: string): string {
     .trim();
 }
 
-export interface DemoLandBranchOptions {
+interface DemoLandBranchOptions {
   switchAdopted?: boolean;
   summaryText?: string;
   landedBy?: BranchLandedBy;
@@ -118,7 +132,7 @@ export interface DemoLandBranchOptions {
   skipSummarization?: boolean;
 }
 
-export interface DemoLandBranchesBatchOptions {
+interface DemoLandBranchesBatchOptions {
   switchAdopted?: boolean;
   summaryTexts?: Record<string, string>;
   landedBy?: BranchLandedBy;
@@ -126,7 +140,7 @@ export interface DemoLandBranchesBatchOptions {
   skipSummarization?: boolean;
 }
 
-export interface DemoBroadcastInput {
+interface DemoBroadcastInput {
   prompt: string;
   targets: BranchTargetSpec[];
   anchorEntryId?: string | null;
@@ -135,7 +149,7 @@ export interface DemoBroadcastInput {
   attachments?: PromptAttachmentSummary[];
 }
 
-export interface DemoCreateBroadcastSessionInput {
+interface DemoCreateBroadcastSessionInput {
   nodeId: string;
   projectId?: string;
   workspacePath?: string;
@@ -144,7 +158,7 @@ export interface DemoCreateBroadcastSessionInput {
   modeId?: string;
 }
 
-export interface UseC2CDemoBranchEngineOptions {
+interface UseC2CDemoBranchEngineOptions {
   activeRemoteRefCurrent: MutableRefObject<RemoteSessionRef | null>;
   remoteSessionsRef: MutableRefObject<Record<string, RemoteSessionState>>;
   setRemoteSessionsByKey: Dispatch<SetStateAction<Record<string, RemoteSessionState>>>;
@@ -152,36 +166,6 @@ export interface UseC2CDemoBranchEngineOptions {
   setNodes: Dispatch<SetStateAction<HubNodeInfo[]>>;
   onErrorRef: MutableRefObject<(message: string | null) => void>;
   demoDynamicDetailsRef: MutableRefObject<Map<string, SessionEntryDetailResult>>;
-}
-
-function buildDemoThoughtEntryDetail(
-  sessionId: string,
-  thoughtId: string,
-  thoughtText: string,
-): { detail: SessionEntryDetailResult; byteSize: number } {
-  const byteSize = utf8ByteLength(thoughtText);
-  return {
-    byteSize,
-    detail: {
-      sessionId,
-      target: { kind: "entry", entryId: thoughtId, traceEntryId: null },
-      detailTag: `sha256:${thoughtId}`,
-      notModified: false,
-      resetToStart: false,
-      items: [
-        {
-          kind: "thought",
-          partIndex: 0,
-          partGeneration: `sha256:${thoughtId}`,
-          replaced: false,
-          text: thoughtText,
-          slice: { offsetBytes: 0, lengthBytes: byteSize, totalBytes: byteSize, isComplete: true },
-        },
-      ],
-      hasMore: false,
-      nextCursor: null,
-    },
-  };
 }
 
 function resolveTargetModelLabel(
@@ -891,7 +875,6 @@ export function useC2CDemoBranchEngine({
 
   return {
     clearDemoResetUndo,
-    updateActiveSessionDemo,
     broadcastBranchesDemo,
     createDemoSessionForBroadcast,
     sendBranchPromptDemo,

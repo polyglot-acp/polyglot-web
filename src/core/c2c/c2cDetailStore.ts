@@ -22,7 +22,41 @@ import {
   RunningDetailPullController,
   TextSliceReassembler,
 } from "./detailReassembler";
-import { detailControllerKey, extractEntryDetailTag } from "./c2cTypes";
+
+function detailControllerKey(
+  nodeId: string,
+  sessionId: string,
+  entryId: string,
+  traceEntryId?: string | null,
+): string {
+  return `${nodeId}::${sessionId}::${entryId}::${traceEntryId ?? ""}`;
+}
+
+function extractEntryDetailTag(
+  entries: readonly TranscriptEntry[],
+  entryId: string,
+  traceEntryId: string | null,
+): string | null {
+  for (const entry of entries) {
+    if (entry.id !== entryId) continue;
+    if (traceEntryId) {
+      if (entry.type === "assistant_message" && entry.landedTrace) {
+        const nested = entry.landedTrace.find((t) => t.id === traceEntryId);
+        return nested?.detailTag ?? null;
+      }
+      return null;
+    }
+    if (
+      entry.type === "thought" ||
+      entry.type === "tool_call" ||
+      entry.type === "local_shell"
+    ) {
+      return entry.detailTag ?? null;
+    }
+    return null;
+  }
+  return null;
+}
 
 interface ApprovalDetailTracker {
   kind: "permission" | "cross_session_dispatch";
@@ -169,7 +203,7 @@ function extractDeltaDetailTagTarget(
   return null;
 }
 
-export interface UseC2CDetailStoreOptions {
+interface UseC2CDetailStoreOptions {
   connection: ConnectionConfig | null;
   activeRemoteRef: RemoteSessionRef | null;
   activeRemoteRefCurrent: MutableRefObject<RemoteSessionRef | null>;
@@ -181,27 +215,6 @@ export interface UseC2CDetailStoreOptions {
   ) => Promise<{ ok: boolean; src?: string; error?: string }>;
 }
 
-export interface C2CDetailStore {
-  detailController: EntryDetailController | undefined;
-  approvalDetailsById: ReadonlyMap<string, ApprovalDetailViewSnapshot>;
-  loadMoreApprovalDetail: (approval: RemoteApprovalRequest) => Promise<void>;
-  stopSessionDetailControllers: (nodeId: string, sessionId: string) => void;
-  clearAllDetailState: () => void;
-  onSocketDisconnected: () => void;
-  onResyncSnapshot: (
-    nodeId: string,
-    sessionId: string,
-    entries: readonly TranscriptEntry[],
-    activeApprovalIds: ReadonlySet<string>,
-  ) => void;
-  onDeltaDetailTags: (
-    nodeId: string,
-    sessionId: string,
-    ops: readonly DeltaOp[],
-  ) => void;
-  onApprovalResolved: (approvalId: string) => void;
-}
-
 export function useC2CDetailStore({
   connection,
   activeRemoteRef,
@@ -209,7 +222,7 @@ export function useC2CDetailStore({
   hubSocketRef,
   demoDynamicDetailsRef,
   loadEntryAssetImage,
-}: UseC2CDetailStoreOptions): C2CDetailStore {
+}: UseC2CDetailStoreOptions) {
   const detailControllersRef = useRef<Map<string, RunningDetailPullController>>(
     new Map(),
   );

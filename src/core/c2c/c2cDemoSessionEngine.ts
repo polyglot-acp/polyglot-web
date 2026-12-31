@@ -29,6 +29,7 @@ import {
   buildDemoRemoteSessionState,
   buildDemoShellComplete,
   buildDemoShellHighlight,
+  buildDemoThoughtEntryDetail,
 } from "../demo/fixtures";
 import type { Locale } from "../i18n/messages";
 import { generateTransferId } from "./fileTransfer";
@@ -51,12 +52,12 @@ import {
   type InlineImageResult,
 } from "./c2cTypes";
 
-export interface DemoTurnOptions {
+interface DemoTurnOptions {
   attachments?: ComposerAttachment[];
   workflowModeName?: string;
 }
 
-export interface DemoCreateAndSendInput {
+interface DemoCreateAndSendInput {
   nodeId: string;
   projectId?: string;
   workspacePath?: string;
@@ -69,7 +70,7 @@ export interface DemoCreateAndSendInput {
   workflowModeName?: string;
 }
 
-export interface DemoCreateAndRunShellInput {
+interface DemoCreateAndRunShellInput {
   nodeId: string;
   projectId?: string;
   workspacePath?: string;
@@ -81,7 +82,7 @@ export interface DemoCreateAndRunShellInput {
   sharedWithAgent: boolean;
 }
 
-export interface UseC2CDemoSessionEngineOptions {
+interface UseC2CDemoSessionEngineOptions {
   locale: Locale;
   deviceName?: string;
   nodesRef: MutableRefObject<HubNodeInfo[]>;
@@ -91,107 +92,6 @@ export interface UseC2CDemoSessionEngineOptions {
     SetStateAction<Record<string, RemoteSessionState>>
   >;
   demoDynamicDetailsRef: MutableRefObject<Map<string, SessionEntryDetailResult>>;
-}
-
-export interface C2CDemoSessionEngine {
-  mediaDemoHandlers: C2CMediaDemoHandlers;
-  abortDemoTurn: () => void;
-  selectDemoSession: (
-    nodeId: string,
-    sessionId: string,
-    seedHeader?: RemoteSessionHeader,
-  ) => void;
-  runDemoRemoteTurn: (
-    nodeId: string,
-    sessionId: string,
-    prompt: string,
-    opts?: DemoTurnOptions,
-  ) => Promise<void>;
-  sendDemoPrompt: (
-    target: RemoteSessionRef,
-    prompt: string,
-    opts: {
-      targetRef?: RemoteSessionRef;
-      attachments?: ComposerAttachment[];
-      workflowModeName?: string;
-    } | undefined,
-    isRemoteBusy: boolean,
-    effectiveDispatchMode: PromptDispatchMode,
-    effectiveForceInterrupt: boolean,
-  ) => Promise<boolean>;
-  controlDemoQueue: (
-    target: RemoteSessionRef,
-    action: PromptQueueControlAction,
-    opts?: { itemId?: string; text?: string; pauseReason?: string },
-  ) => void;
-  runDemoShell: (
-    target: RemoteSessionRef,
-    command: string,
-    sharedWithAgent: boolean,
-    workspacePath?: string,
-  ) => void;
-  highlightDemoShell: (command: string) => ShellHighlightResult;
-  completeDemoShell: (
-    command: string,
-    cursorOffset: number,
-  ) => ShellCompletionResult;
-  cancelDemoTurn: (target: RemoteSessionRef) => void;
-  decideDemoApproval: (
-    nodeId: string,
-    approval: RemoteApprovalRequest,
-    outcome: ApprovalOutcome,
-  ) => void;
-  switchDemoProvider: (
-    target: RemoteSessionRef,
-    fromAgentId: string,
-    targetAgentId: string,
-    targetAgentName: string,
-  ) => void;
-  createAndSendDemoPrompt: (
-    input: DemoCreateAndSendInput,
-    title: string | undefined,
-    onSelectSession: (nodeId: string, sessionId: string) => void,
-  ) => Promise<boolean>;
-  createAndRunDemoShell: (
-    input: DemoCreateAndRunShellInput,
-    title: string,
-    onSelectSession: (nodeId: string, sessionId: string) => void,
-  ) => boolean;
-}
-
-function buildDemoThoughtDetail(
-  sessionId: string,
-  entryId: string,
-  text: string,
-): { detail: SessionEntryDetailResult; byteSize: number } {
-  const byteSize = utf8ByteLength(text);
-  return {
-    byteSize,
-    detail: {
-      sessionId,
-      target: { kind: "entry", entryId, traceEntryId: null },
-      detailTag: `sha256:${entryId}`,
-      notModified: false,
-      resetToStart: false,
-      items: [
-        {
-          kind: "thought",
-          partIndex: 0,
-          partGeneration: `sha256:${entryId}`,
-          replaced: false,
-          text,
-          slice: {
-            offsetBytes: 0,
-            lengthBytes: byteSize,
-            totalBytes: byteSize,
-            isComplete: true,
-          },
-        },
-      ],
-      hasMore: false,
-      nextCursor: null,
-    },
-  };
 }
 
 function buildDemoShellStdoutDetail(
@@ -344,7 +244,7 @@ export function useC2CDemoSessionEngine({
   remoteSessionsRef,
   setRemoteSessionsByKey,
   demoDynamicDetailsRef,
-}: UseC2CDemoSessionEngineOptions): C2CDemoSessionEngine {
+}: UseC2CDemoSessionEngineOptions) {
   const demoRemoteAbortRef = useRef<AbortController | null>(null);
 
   const abortDemoTurn = useCallback(() => {
@@ -438,7 +338,7 @@ export function useC2CDemoSessionEngine({
       const thoughtText =
         "Routing prompt to local Desktop ACP runtime over C2C relay…";
       const { detail: thoughtDetail, byteSize: thoughtBytes } =
-        buildDemoThoughtDetail(sessionId, thoughtId, thoughtText);
+        buildDemoThoughtEntryDetail(sessionId, thoughtId, thoughtText);
       demoDynamicDetailsRef.current.set(thoughtId, thoughtDetail);
 
       const promptBytes = utf8ByteLength(prompt);
@@ -984,7 +884,6 @@ export function useC2CDemoSessionEngine({
     mediaDemoHandlers,
     abortDemoTurn,
     selectDemoSession,
-    runDemoRemoteTurn,
     sendDemoPrompt,
     controlDemoQueue,
     runDemoShell,
@@ -997,3 +896,5 @@ export function useC2CDemoSessionEngine({
     createAndRunDemoShell,
   };
 }
+
+export type C2CDemoSessionEngine = ReturnType<typeof useC2CDemoSessionEngine>;

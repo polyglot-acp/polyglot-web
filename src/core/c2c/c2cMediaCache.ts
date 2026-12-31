@@ -18,21 +18,28 @@ import { uploadFileToRemoteNode } from "./fileTransfer";
 import {
   RemoteBlobImageCache,
   buildEntryAssetCacheKey,
+  buildPathImageCacheKey,
 } from "./remoteBlobImageCache";
 import {
   isPreviewableImageFile,
   remoteSessionKey,
 } from "./remoteSessionState";
 import {
-  MAX_REMOTE_ASSET_CACHE,
-  remoteAssetCacheKey,
   toInlineImageResult,
   type CredentialScopeState,
   type InlineImageResult,
-  type PendingSentImage,
   type RemoteFilePreviewRequest,
   type RemoteImageResolver,
 } from "./c2cTypes";
+
+const MAX_REMOTE_ASSET_CACHE = 64;
+
+interface PendingSentImage {
+  displayName: string;
+  src: string;
+  byteSize?: number;
+  createdAt: number;
+}
 
 export interface UploadFileToNodeOptions {
   sessionId?: string;
@@ -42,7 +49,7 @@ export interface UploadFileToNodeOptions {
   signal?: AbortSignal;
 }
 
-export interface UploadRemoteFileOptions {
+interface UploadRemoteFileOptions {
   transferId?: string;
   onProgress?: (percent: number) => void;
   signal?: AbortSignal;
@@ -61,7 +68,7 @@ export interface C2CMediaDemoHandlers {
   listDemoSkills: () => NodeSkillsListResult;
 }
 
-export interface UseC2CMediaCacheOptions {
+interface UseC2CMediaCacheOptions {
   client: PolyglotClient | null;
   connection: ConnectionConfig | null;
   wsStatus: HubSocketStatus;
@@ -73,68 +80,6 @@ export interface UseC2CMediaCacheOptions {
   hubSocketRef: MutableRefObject<HubSocket | null>;
   credentialScopeRef: MutableRefObject<CredentialScopeState>;
   demoHandlers: C2CMediaDemoHandlers;
-}
-
-export interface C2CMediaCache {
-  previewRequest: RemoteFilePreviewRequest | null;
-  previewLoading: boolean;
-  previewFile: RemoteFileReadResult | null;
-  previewError: string | null;
-  remoteSkillsCatalog: NodeSkillsListResult;
-  remoteImageResolver: RemoteImageResolver | undefined;
-  getCachedRemoteImage: (
-    path: string,
-    workspacePathOverride?: string,
-  ) => InlineImageResult | undefined;
-  loadRemoteImage: (
-    path: string,
-    workspacePathOverride?: string,
-  ) => Promise<InlineImageResult | null>;
-  loadEntryAssetImage: (
-    source: EntryAssetSource,
-    maxWidth?: number,
-  ) => Promise<{ ok: boolean; src?: string; error?: string }>;
-  openRemoteFile: (path: string, line?: number) => Promise<void>;
-  refreshRemoteFile: () => Promise<void>;
-  closeRemoteFile: () => void;
-  uploadFileToNode: (
-    nodeId: string,
-    file: File,
-    opts?: UploadFileToNodeOptions,
-  ) => Promise<NodeFileTransferResultFile>;
-  abortNodeFileTransfer: (
-    nodeId: string,
-    transferId: string,
-    reason?: string,
-  ) => Promise<void>;
-  uploadRemoteFile: (
-    file: File,
-    opts?: UploadRemoteFileOptions,
-  ) => Promise<NodeFileTransferResultFile>;
-  abortRemoteFileTransfer: (
-    transferId: string,
-    reason?: string,
-  ) => Promise<void>;
-  fetchNodeSkills: (
-    nodeId: string,
-    workspacePath?: string,
-    agentId?: string,
-  ) => Promise<NodeSkillsListResult>;
-  recordPendingSentImages: (
-    nodeId: string,
-    sessionId: string,
-    attachments?: ComposerAttachment[],
-  ) => void;
-  seedPendingImagesFromDelta: (
-    nodeId: string,
-    sessionId: string,
-    workspacePath: string | undefined,
-    ops: readonly DeltaOp[],
-  ) => void;
-  invalidateNodeSkillsCache: (nodeId: string) => void;
-  clearConnectionScopedMediaCaches: () => void;
-  resetPreviewAndCachesOnDetach: () => void;
-  resetPreviewOnReset: () => void;
 }
 
 function buildPendingImageSrc(img: ComposerAttachment): string {
@@ -179,7 +124,7 @@ export function useC2CMediaCache({
   hubSocketRef,
   credentialScopeRef,
   demoHandlers,
-}: UseC2CMediaCacheOptions): C2CMediaCache {
+}: UseC2CMediaCacheOptions) {
   const [previewRequest, setPreviewRequest] =
     useState<RemoteFilePreviewRequest | null>(null);
   const [previewLoading, setPreviewLoading] = useState(false);
@@ -347,7 +292,7 @@ export function useC2CMediaCache({
           mimeType: img.mimeType ?? null,
           error: null,
         };
-        const cacheKey = remoteAssetCacheKey(
+        const cacheKey = buildPathImageCacheKey(
           scopeKey,
           nodeId,
           img.path,
@@ -355,7 +300,7 @@ export function useC2CMediaCache({
         );
         assetCacheRef.current.set(cacheKey, entry);
         // Also seed without workspacePath so staged absolute paths hit cache regardless of workspacePath argument.
-        const absCacheKey = remoteAssetCacheKey(
+        const absCacheKey = buildPathImageCacheKey(
           scopeKey,
           nodeId,
           img.path,
@@ -402,7 +347,7 @@ export function useC2CMediaCache({
           );
           if (matchIdx < 0) continue;
           const [matched] = remaining.splice(matchIdx, 1);
-          const cacheKey = remoteAssetCacheKey(
+          const cacheKey = buildPathImageCacheKey(
             scopeKey,
             nodeId,
             attPath,
@@ -572,7 +517,7 @@ export function useC2CMediaCache({
         });
         if (previewReqSeqRef.current === reqId) {
           if (isPreviewableImageFile(file) || !file.exists) {
-            const cacheKey = remoteAssetCacheKey(
+            const cacheKey = buildPathImageCacheKey(
               credentialScopeRef.current.scopeKey,
               req.nodeId,
               req.path,
@@ -611,7 +556,7 @@ export function useC2CMediaCache({
       const ws =
         workspacePathOverride ??
         remoteSessionsRef.current[key]?.header.workspacePath;
-      const cacheKey = remoteAssetCacheKey(
+      const cacheKey = buildPathImageCacheKey(
         credentialScopeRef.current.scopeKey,
         target.nodeId,
         trimmed,
@@ -645,7 +590,7 @@ export function useC2CMediaCache({
       const ws =
         workspacePathOverride ??
         remoteSessionsRef.current[sessKey]?.header.workspacePath;
-      const cacheKey = remoteAssetCacheKey(
+      const cacheKey = buildPathImageCacheKey(
         credentialScopeRef.current.scopeKey,
         target.nodeId,
         trimmed,
@@ -837,7 +782,7 @@ export function useC2CMediaCache({
 
   const refreshRemoteFile = useCallback(async () => {
     if (!previewRequest) return;
-    const key = remoteAssetCacheKey(
+    const key = buildPathImageCacheKey(
       credentialScopeRef.current.scopeKey,
       previewRequest.nodeId,
       previewRequest.path,
