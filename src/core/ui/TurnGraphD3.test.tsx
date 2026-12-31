@@ -1,7 +1,12 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
-import type { SideBranchRecord, TranscriptEntry } from "../api/types";
+import type {
+  EntryDetailController,
+  EntryDetailViewSnapshot,
+  SideBranchRecord,
+  TranscriptEntry,
+} from "../api/types";
 import { MESSAGES } from "../i18n/messages";
 import { AnchorSideBranchesStrip } from "./AnchorSideBranchesStrip";
 import {
@@ -22,11 +27,15 @@ describe("TurnGraphD3 & AnchorSideBranchesStrip (ADR 0007)", () => {
     {
       type: "thought",
       id: "b1-th",
-      text: "Inspecting zero-copy buffer boundaries.",
+      seq: 2,
+      timestamp: "2026-12-16T12:00:00Z",
       agentId: "codex",
       branchId: "br-codex",
       startedAt: "2026-12-16T12:00:00Z",
       completedAt: "2026-12-16T12:00:02Z",
+      durationMs: 2000,
+      details: [{ kind: "thought", byteSize: 40, count: 1 }],
+      detailTag: "done:b1-th",
     },
     {
       type: "assistant_message",
@@ -306,18 +315,63 @@ describe("TurnGraphD3 & AnchorSideBranchesStrip (ADR 0007)", () => {
       },
     ];
 
+    const expanded = new Set<string>();
+    const detailController: EntryDetailController = {
+      getEntryDetailState(entryId): EntryDetailViewSnapshot | null {
+        if (!expanded.has(entryId)) return null;
+        return {
+          isExpanded: true,
+          isLoading: false,
+          hasMore: false,
+          isIncomplete: false,
+          isStale: false,
+          isTimedOut: false,
+          hasCrossPageTagMismatch: false,
+          detailTag: `done:${entryId}`,
+          error: null,
+          parts: [
+            {
+              partIndex: 0,
+              kind: "thought",
+              partGeneration: "gen_0",
+              text: "Private reasoning inside branch 1",
+              assembledBytes: 33,
+              totalBytes: 33,
+              isComplete: true,
+              fault: null,
+            },
+          ],
+        };
+      },
+      expandEntryDetail(entryId) {
+        expanded.add(entryId);
+      },
+      collapseEntryDetail(entryId) {
+        expanded.delete(entryId);
+      },
+      retryEntryDetail(entryId) {
+        expanded.add(entryId);
+      },
+    };
+
     render(
       <AnchorSideBranchesStrip
         anchorEntryId="u1"
         branches={twoActive}
+        detailController={detailController}
         entries={[
           ...entries,
           {
             type: "thought",
             id: "th-br1",
+            seq: 7,
+            timestamp: "2026-12-16T12:00:02Z",
             branchId: "br-1",
-            text: "Private reasoning inside branch 1",
+            startedAt: "2026-12-16T12:00:00Z",
             completedAt: "2026-12-16T12:00:02Z",
+            durationMs: 2000,
+            details: [{ kind: "thought", byteSize: 33, count: 1 }],
+            detailTag: "done:th-br1",
           },
           {
             type: "assistant_message",
@@ -495,10 +549,14 @@ describe("TurnGraphD3 & AnchorSideBranchesStrip (ADR 0007)", () => {
       {
         type: "thought",
         id: "th-s0",
+        seq: 2,
+        timestamp: "2026-12-17T00:00:00Z",
         branchId: "br-slot-0",
-        text: "Reasoning with **Markdown** inside branch.",
         startedAt: "2026-12-17T00:00:00Z",
         completedAt: "2026-12-17T00:00:02Z",
+        durationMs: 2000,
+        details: [{ kind: "thought", byteSize: 40, count: 1 }],
+        detailTag: "done:th-s0",
       },
       {
         type: "assistant_message",

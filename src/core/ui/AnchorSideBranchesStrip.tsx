@@ -20,6 +20,7 @@ import {
 
 import type {
   ComposerAttachment,
+  EntryDetailController,
   SideBranchRecord,
   TranscriptEntry,
 } from "../api/types";
@@ -47,6 +48,7 @@ export interface AnchorSideBranchesStripProps {
   streamingBranchIds?: ReadonlySet<string>;
   landingBranchIds?: ReadonlySet<string>;
   messages: Messages;
+  detailController?: EntryDetailController;
   onOpenChildSession?: (nodeId: string, sessionId: string) => void;
   onInspectBranch: (branchId: string) => void;
   onReopenBranch?: (branchId: string) => void;
@@ -80,6 +82,7 @@ function InlineBranchCard({
   agentNameById,
   nodeNameById,
   messages,
+  detailController,
   onOpenChildSession,
   onToggleSelect,
   onInspect,
@@ -108,6 +111,7 @@ function InlineBranchCard({
   agentNameById?: ReadonlyMap<string, string>;
   nodeNameById?: ReadonlyMap<string, string>;
   messages: Messages;
+  detailController?: EntryDetailController;
   onOpenChildSession?: (nodeId: string, sessionId: string) => void;
   onToggleSelect: () => void;
   onInspect: () => void;
@@ -264,6 +268,7 @@ function InlineBranchCard({
             sessionSettled={!isStreaming}
             compact
             messages={messages}
+            detailController={detailController}
             onOpenChildSession={onOpenChildSession}
             onOpenFile={onOpenFile}
             imageResolver={imageResolver}
@@ -483,6 +488,7 @@ export function AnchorSideBranchesStrip({
   streamingBranchIds,
   landingBranchIds,
   messages,
+  detailController,
   onOpenChildSession,
   onInspectBranch,
   onReopenBranch,
@@ -795,6 +801,7 @@ export function AnchorSideBranchesStrip({
             agentNameById={agentNameById}
             nodeNameById={nodeNameById}
             messages={messages}
+            detailController={detailController}
             onOpenChildSession={onOpenChildSession}
             onToggleSelect={() => toggleSelect(branch.branchId)}
             onInspect={() => onInspectBranch(branch.branchId)}

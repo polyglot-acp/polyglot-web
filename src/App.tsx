@@ -968,13 +968,23 @@ export function App() {
           "",
         );
       } else if (entry.type === "local_shell") {
+        const cached = c2c.detailController?.getEntryDetailState(entry.id, null);
+        const shellBody = (cached?.parts ?? [])
+          .filter((p) => p.kind === "shell_stdout" || p.kind === "shell_stderr")
+          .map((p) => p.text)
+          .filter(Boolean)
+          .join("\n");
         mdLines.push(
           `### Shell: \`${entry.command}\``,
           "",
-          "```text",
-          [entry.stdout, entry.stderr].filter(Boolean).join("\n"),
-          "```",
-          "",
+          ...(shellBody
+            ? ["```text", shellBody, "```", ""]
+            : [
+                entry.exitCode !== null && entry.exitCode !== undefined
+                  ? `_exit ${entry.exitCode}_`
+                  : "_output not loaded_",
+                "",
+              ]),
         );
       } else if (entry.type === "child_completion") {
         const label = entry.childTitle || entry.childSessionId;
@@ -997,7 +1007,7 @@ export function App() {
     a.click();
     a.remove();
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-  }, [activeSession, c2c.activeRemoteSession]);
+  }, [activeSession, c2c.activeRemoteSession, c2c.detailController]);
 
   const handleUniversalCommand = useCallback(
     (actionId: UniversalCommandActionId) => {
@@ -1619,6 +1629,11 @@ export function App() {
                       demoMode={connection.demoMode}
                       decidingApprovalIds={c2c.decidingApprovalIds}
                       messages={messages}
+                      detailController={c2c.detailController}
+                      approvalDetailsById={c2c.approvalDetailsById}
+                      onLoadMoreApprovalDetail={(approval) =>
+                        void c2c.loadMoreApprovalDetail(approval)
+                      }
                       showThoughts={showChainOfThought}
                       quickOpenSignal={quickOpenSignal}
                       onDecideApproval={c2c.decideApproval}
@@ -2078,6 +2093,7 @@ export function App() {
           )}
           initialReopened={inspectedBranchReopen}
           messages={messages}
+          detailController={c2c.detailController}
           onOpenChildSession={handleOpenChildSession}
           onClose={() => {
             setInspectedBranchId(null);

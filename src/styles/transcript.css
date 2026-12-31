@@ -1281,3 +1281,109 @@ button.child-completion-trigger:hover {
   }
 }
 
+.trace-detail-status,
+.approval-partial-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  margin-top: 6px;
+  padding: 5px 8px;
+  border-radius: 6px;
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--text-secondary);
+  background: color-mix(in srgb, var(--bg-subtle) 72%, transparent);
+  border: 1px solid color-mix(in srgb, var(--border-subtle) 78%, transparent);
+}
+
+.trace-detail-status.is-warn,
+.approval-partial-banner {
+  color: var(--status-warn);
+  background: color-mix(in srgb, var(--status-warn) 9%, var(--bg-subtle));
+  border-color: color-mix(in srgb, var(--status-warn) 28%, var(--border-subtle));
+}
+
+.trace-detail-status.is-error {
+  color: var(--status-danger);
+  background: color-mix(in srgb, var(--status-danger) 9%, var(--bg-subtle));
+  border-color: color-mix(in srgb, var(--status-danger) 30%, var(--border-subtle));
+}
+
+.trace-detail-retry-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 5px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-primary);
+  background: color-mix(in srgb, var(--bg-elevated) 90%, transparent);
+  border: 1px solid var(--border-subtle);
+  cursor: pointer;
+}
+
+.trace-detail-retry-btn:hover {
+  border-color: var(--accent-primary);
+  color: var(--accent-primary);
+}
+
+.trace-image-block {
+  display: inline-flex;
+  padding: 2px 0;
+}
+
+.trace-image-placeholder {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border-radius: 6px;
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  background: color-mix(in srgb, var(--bg-subtle) 72%, transparent);
+  border: 1px solid var(--border-subtle);
+}
+
+.trace-image-placeholder.is-error {
+  color: var(--status-danger);
+  border-color: color-mix(in srgb, var(--status-danger) 30%, var(--border-subtle));
+}
+
+.trace-image-btn {
+  display: inline-flex;
+  padding: 0;
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  overflow: hidden;
+  background: transparent;
+  cursor: zoom-in;
+}
+
+.trace-detail-img {
+  display: block;
+  max-width: min(100%, 420px);
+  max-height: 260px;
+  object-fit: contain;
+}
+
+.trace-asset-ref-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-bottom: 5px;
+}
+
+.remote-shell-body {
+  padding: 0 10px 8px;
+}
+
+.remote-approval-detail-parts {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+

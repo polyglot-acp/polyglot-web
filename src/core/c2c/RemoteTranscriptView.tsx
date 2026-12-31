@@ -1,12 +1,23 @@
 import { useEffect, useMemo, useState } from "react";
 import type { RefObject } from "react";
 import { motion } from "motion/react";
-import { FileSearch, GitBranch, RefreshCw, Satellite, ShieldAlert } from "lucide-react";
+import {
+  AlertTriangle,
+  FileCode2,
+  FileSearch,
+  GitBranch,
+  Loader2,
+  RefreshCw,
+  Satellite,
+  ShieldAlert,
+} from "lucide-react";
 
 import type { HubSocketStatus } from "../api/hubSocket";
 import type {
+  ApprovalDetailViewSnapshot,
   ApprovalOutcome,
   ComposerAttachment,
+  EntryDetailController,
   HubNodeInfo,
   RemoteApprovalRequest,
   RemoteSessionState,
@@ -17,7 +28,11 @@ import { buildAgentNameMap, resolveBranchDisplayLabel } from "../ui/branchHelper
 import type { RemoteImageResolver } from "../ui/MarkdownView";
 import { AERO_SNAPPY, AeroPresence } from "../ui/motionPresets";
 import { TranscriptEntryList, pathBasename } from "../ui/TranscriptEntryList";
-import { ChildCompletionCapsule } from "../ui/TranscriptTracePrimitives";
+import {
+  ChildCompletionCapsule,
+  ReassembledDetailPartView,
+} from "../ui/TranscriptTracePrimitives";
+import { EntryDetailReassembler } from "./detailReassembler";
 import {
   getUnpersistedChildCompletions,
   isActiveTurnSessionStatus,
@@ -37,6 +52,9 @@ export interface RemoteTranscriptViewProps {
   demoMode: boolean;
   decidingApprovalIds: ReadonlySet<string>;
   messages: Messages;
+  detailController?: EntryDetailController;
+  approvalDetailsById?: ReadonlyMap<string, ApprovalDetailViewSnapshot>;
+  onLoadMoreApprovalDetail?: (approval: RemoteApprovalRequest) => void;
   showThoughts?: boolean;
   quickOpenSignal?: number;
   onDecideApproval: (approval: RemoteApprovalRequest, outcome: ApprovalOutcome) => void;
@@ -66,18 +84,95 @@ export interface RemoteTranscriptViewProps {
   onUndoMainlineReset?: () => void;
 }
 
+function ApprovalPartialBanner({
+  approval,
+  hasMore,
+  isIncomplete,
+  isLoadingMore,
+  loadError,
+  isTimedOut,
+  messages,
+  onLoadMoreDetail,
+}: {
+  approval: RemoteApprovalRequest;
+  hasMore: boolean;
+  isIncomplete: boolean;
+  isLoadingMore: boolean;
+  loadError: string | null;
+  isTimedOut: boolean;
+  messages: Messages;
+  onLoadMoreDetail?: (approval: RemoteApprovalRequest) => void;
+}) {
+  if (!hasMore && !isIncomplete && !loadError && !isLoadingMore) {
+    return null;
+  }
+  const notice = loadError
+    ? isTimedOut
+      ? messages.detailTimeoutNotice
+      : loadError
+    : isLoadingMore
+      ? messages.detailLoadingLabel
+      : hasMore
+        ? messages.approvalPartialContentNotice
+        : messages.detailIncompleteNotice;
+
+  return (
+    <div className="approval-partial-banner" role="status">
+      {isLoadingMore ? (
+        <Loader2 size={12} className="spin" />
+      ) : (
+        <AlertTriangle size={12} />
+      )}
+      <span>{notice}</span>
+      {!isLoadingMore && onLoadMoreDetail && (loadError || (!hasMore && isIncomplete)) && (
+        <button
+          type="button"
+          className="trace-detail-retry-btn"
+          onClick={() => onLoadMoreDetail(approval)}
+        >
+          <RefreshCw size={11} />
+          <span>{messages.detailRetryAction}</span>
+        </button>
+      )}
+      {!isLoadingMore && !loadError && hasMore && onLoadMoreDetail && (
+        <button
+          type="button"
+          className="trace-detail-retry-btn"
+          onClick={() => onLoadMoreDetail(approval)}
+        >
+          <span>{messages.detailLoadMoreAction}</span>
+        </button>
+      )}
+    </div>
+  );
+}
+
 function ApprovalCard({
   approval,
   disabled,
   branchLabel,
+  workspacePath,
   messages,
+  approvalDetail,
+  detailController,
+  imageResolver,
+  onOpenFile,
+  onOpenLightbox,
+  onLoadMoreDetail,
   onDecide,
   onInspectBranch,
 }: {
   approval: RemoteApprovalRequest;
   disabled: boolean;
   branchLabel?: string | null;
+  workspacePath?: string;
   messages: Messages;
+  approvalDetail?: ApprovalDetailViewSnapshot | null;
+  detailController?: EntryDetailController;
+  imageResolver?: RemoteImageResolver;
+  onOpenFile?: (path: string, line?: number) => void;
+  onOpenLightbox?: (src: string, alt: string, resolvedPath?: string) => void;
+  onLoadMoreDetail?: (approval: RemoteApprovalRequest) => void;
   onDecide: (approval: RemoteApprovalRequest, outcome: ApprovalOutcome) => void;
   onInspectBranch?: (branchId: string) => void;
 }) {
@@ -93,6 +188,20 @@ function ApprovalCard({
         <span>{messages.branchApprovalTag(branchLabel)}</span>
       </button>
     ) : null;
+
+  const initialPermissionParts = useMemo(() => {
+    if (approval.kind !== "permission" || !approval.permission?.inlineDetail?.length) {
+      return [];
+    }
+    const r = new EntryDetailReassembler();
+    r.applyInlineApprovalItems({
+      items: approval.permission.inlineDetail,
+      hasMoreDetail: approval.permission.hasMoreDetail,
+      nextDetailCursor: approval.permission.nextDetailCursor,
+      preValidated: true,
+    });
+    return r.parts;
+  }, [approval]);
 
   if (approval.kind === "question" || (!approval.permission && approval.question)) {
     const q = approval.question;
@@ -181,6 +290,12 @@ function ApprovalCard({
 
   if (approval.kind === "cross_session_dispatch" && approval.crossSessionDispatch) {
     const dispatch = approval.crossSessionDispatch;
+    const promptText = approvalDetail?.promptText ?? dispatch.prompt;
+    const hasMore = approvalDetail ? approvalDetail.hasMore : dispatch.hasMoreDetail;
+    const isLoadingMore = Boolean(approvalDetail?.isLoading);
+    const loadError = approvalDetail?.error ?? null;
+    const isTimedOut = Boolean(approvalDetail?.isTimedOut);
+
     return (
       <div className="remote-approval-card" data-approval-id={approval.approvalId}>
         {branchBadge}
@@ -193,7 +308,17 @@ function ApprovalCard({
           </span>
           <span className="pill accent mono">cross-session</span>
         </div>
-        <pre className="remote-command-preview">{dispatch.prompt}</pre>
+        <pre className="remote-command-preview">{promptText}</pre>
+        <ApprovalPartialBanner
+          approval={approval}
+          hasMore={hasMore}
+          isIncomplete={Boolean(approvalDetail?.isIncomplete)}
+          isLoadingMore={isLoadingMore}
+          loadError={loadError}
+          isTimedOut={isTimedOut}
+          messages={messages}
+          onLoadMoreDetail={onLoadMoreDetail}
+        />
         <div className="remote-approval-actions">
           <button
             type="button"
@@ -237,6 +362,11 @@ function ApprovalCard({
   const options = perm?.options ?? [];
   const hasRejectOption = options.some((o) => isPermissionOptionReject(o.kind));
   const title = perm?.title || perm?.toolName || messages.approvalRequired;
+  const renderedParts = approvalDetail?.parts ?? initialPermissionParts;
+  const hasMore = approvalDetail ? approvalDetail.hasMore : Boolean(perm?.hasMoreDetail);
+  const isLoadingMore = Boolean(approvalDetail?.isLoading);
+  const loadError = approvalDetail?.error ?? null;
+  const isTimedOut = Boolean(approvalDetail?.isTimedOut);
 
   return (
     <div className="remote-approval-card" data-approval-id={approval.approvalId}>
@@ -255,6 +385,54 @@ function ApprovalCard({
       {perm?.commandPreview && (
         <pre className="remote-command-preview">{perm.commandPreview}</pre>
       )}
+
+      {perm?.changedFiles && perm.changedFiles.length > 0 && (
+        <div className="tool-detail-locs">
+          {perm.changedFiles.map((file, idx) => (
+            <button
+              key={`${file.path}-${idx}`}
+              type="button"
+              className="file-link-inline"
+              disabled={!onOpenFile}
+              onClick={() => onOpenFile?.(file.path)}
+              title={file.path}
+            >
+              <FileCode2 size={11} />
+              <span>{pathBasename(file.path)}</span>
+              {file.addedLines > 0 && <span className="delta-add">+{file.addedLines}</span>}
+              {file.removedLines > 0 && <span className="delta-del">-{file.removedLines}</span>}
+            </button>
+          ))}
+        </div>
+      )}
+
+      {renderedParts.length > 0 && (
+        <div className="remote-approval-detail-parts">
+          {renderedParts.map((part) => (
+            <ReassembledDetailPartView
+              key={`${part.partIndex}-${part.partGeneration}`}
+              part={part}
+              workspacePath={workspacePath}
+              messages={messages}
+              onOpenFile={onOpenFile}
+              imageResolver={imageResolver}
+              loadEntryAssetImage={detailController?.loadEntryAssetImage}
+              onOpenLightbox={onOpenLightbox}
+            />
+          ))}
+        </div>
+      )}
+
+      <ApprovalPartialBanner
+        approval={approval}
+        hasMore={hasMore}
+        isIncomplete={Boolean(approvalDetail?.isIncomplete)}
+        isLoadingMore={isLoadingMore}
+        loadError={loadError}
+        isTimedOut={isTimedOut}
+        messages={messages}
+        onLoadMoreDetail={onLoadMoreDetail}
+      />
 
       <div className="remote-approval-actions">
         {options.map((opt) => {
@@ -300,6 +478,9 @@ export function RemoteTranscriptView({
   demoMode,
   decidingApprovalIds,
   messages,
+  detailController,
+  approvalDetailsById,
+  onLoadMoreApprovalDetail,
   showThoughts = true,
   quickOpenSignal = 0,
   onDecideApproval,
@@ -515,6 +696,7 @@ export function RemoteTranscriptView({
           fallbackModel={header.currentModelLabel ?? header.currentModelId ?? undefined}
           trackLabel="c2c"
           messages={messages}
+          detailController={detailController}
           onOpenFile={onOpenFile}
           imageResolver={imageResolver}
           onOpenLightbox={onOpenLightbox}
@@ -592,7 +774,14 @@ export function RemoteTranscriptView({
                 approval={approval}
                 disabled={decidingApprovalIds.has(approval.approvalId)}
                 branchLabel={branchLabel}
+                workspacePath={header.workspacePath}
                 messages={messages}
+                approvalDetail={approvalDetailsById?.get(approval.approvalId) ?? null}
+                detailController={detailController}
+                imageResolver={imageResolver}
+                onOpenFile={onOpenFile}
+                onOpenLightbox={onOpenLightbox}
+                onLoadMoreDetail={onLoadMoreApprovalDetail}
                 onDecide={onDecideApproval}
                 onInspectBranch={onInspectBranch}
               />

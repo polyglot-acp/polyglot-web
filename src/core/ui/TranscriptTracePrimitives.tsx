@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import Anser from "anser";
 import {
+  AlertTriangle,
   ArrowUpRight,
   Ban,
   Check,
@@ -9,7 +10,10 @@ import {
   Copy,
   FileCode2,
   GitBranch,
+  Image as ImageIcon,
+  Loader2,
   Quote,
+  RefreshCw,
   Sparkles,
   Terminal,
   XCircle,
@@ -18,9 +22,12 @@ import {
 import type {
   ChildCompletionEntry,
   ComposerAttachment,
+  EntryAssetSource,
+  EntryDetailController,
+  EntryDetailViewSnapshot,
   LocalShellEntry,
+  ReassembledDetailPart,
   ThoughtEntry,
-  ToolCallContent,
   ToolCallEntry,
 } from "../api/types";
 import type { Messages } from "../i18n/messages";
@@ -37,10 +44,7 @@ import {
   formatToolKindLabel,
   formatToolTitle,
   hasExpandableToolDetails,
-  hasLiveToolOutput,
-  normalizePathSlashes,
   summarizeToolRun,
-  titleContainsLocation,
   toDisplayRelativePath,
   toolKindTone,
   type TraceItem,
@@ -98,6 +102,9 @@ export function formatDurationMs(ms?: number | null): string | null {
 }
 
 export function computeThoughtDuration(entry: ThoughtEntry): string | null {
+  if (typeof entry.durationMs === "number" && entry.durationMs >= 0) {
+    return formatDurationMs(entry.durationMs);
+  }
   if (!entry.startedAt || !entry.completedAt) return null;
   const start = Date.parse(entry.startedAt);
   const end = Date.parse(entry.completedAt);
@@ -111,22 +118,28 @@ export function pathBasename(path?: string | null): string {
   return parts[parts.length - 1] ?? path;
 }
 
-function formatContentValue(content: Record<string, unknown>): string {
-  if (typeof content.text === "string") return content.text;
-  try {
-    return JSON.stringify(content, null, 2);
-  } catch {
-    return String(content);
+function formatDetailText(text: string, encoding?: "json" | "text"): string {
+  if (encoding === "json") {
+    try {
+      return JSON.stringify(JSON.parse(text), null, 2);
+    } catch {
+      return text;
+    }
   }
+  return text;
 }
 
-function formatUnknownPayload(value: unknown): string {
-  if (typeof value === "string") return value;
-  try {
-    return JSON.stringify(value, null, 2);
-  } catch {
-    return String(value);
+function extractAssetRefIds(rawJson: string): string[] {
+  if (!rawJson.includes("$polyglotAssetRef")) return [];
+  const ids: string[] = [];
+  const re = /"\$polyglotAssetRef"\s*:\s*"([^"]+)"/g;
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(rawJson)) !== null) {
+    if (match[1] && !ids.includes(match[1])) {
+      ids.push(match[1]);
+    }
   }
+  return ids;
 }
 
 export function AnsiOutput({ text, className }: { text: string; className: string }) {
@@ -230,32 +243,245 @@ export function CopyMessageButton({
   );
 }
 
-function ToolCallContentView({
-  item,
+function EntryAssetImageView({
+  source,
+  mimeType,
+  byteSize,
+  width,
+  height,
+  loadEntryAssetImage,
+  messages,
+  onOpenLightbox,
+}: {
+  source: EntryAssetSource;
+  mimeType: string;
+  byteSize: number;
+  width?: number | null;
+  height?: number | null;
+  loadEntryAssetImage?: EntryDetailController["loadEntryAssetImage"];
+  messages: Messages;
+  onOpenLightbox?: (src: string, alt: string, resolvedPath?: string) => void;
+}) {
+  const [state, setState] = useState<{
+    loading: boolean;
+    src?: string;
+    error?: string;
+  }>({ loading: Boolean(loadEntryAssetImage) });
+
+  useEffect(() => {
+    if (!loadEntryAssetImage) {
+      setState({ loading: false, error: messages.imageNotFound });
+      return;
+    }
+    let cancelled = false;
+    setState({ loading: true });
+    void loadEntryAssetImage(source)
+      .then((res) => {
+        if (cancelled) return;
+        if (res.ok && res.src) {
+          setState({ loading: false, src: res.src });
+        } else {
+          setState({ loading: false, error: res.error || messages.imageNotFound });
+        }
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        setState({
+          loading: false,
+          error: err instanceof Error ? err.message : messages.imageNotFound,
+        });
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    loadEntryAssetImage,
+    messages.imageNotFound,
+    source.assetId,
+    source.entryId,
+    source.sessionId,
+    source.traceEntryId,
+  ]);
+
+  const sizeKb = Math.max(1, Math.round(byteSize / 1024));
+  const dims = width && height ? ` · ${width}×${height}` : "";
+  const alt = `${source.assetId} (${mimeType}, ${sizeKb} KB${dims})`;
+
+  if (state.loading) {
+    return (
+      <div className="trace-subblock trace-image-placeholder">
+        <Loader2 size={13} className="spin" />
+        <span>{messages.loadingImage}</span>
+      </div>
+    );
+  }
+  if (state.error || !state.src) {
+    return (
+      <div className="trace-subblock trace-image-placeholder is-error">
+        <ImageIcon size={13} />
+        <span>{state.error || messages.imageNotFound}</span>
+      </div>
+    );
+  }
+  return (
+    <div className="trace-subblock trace-image-block">
+      <button
+        type="button"
+        className="trace-image-btn"
+        title={messages.inspectImage}
+        onClick={() => onOpenLightbox?.(state.src!, alt)}
+      >
+        <img
+          src={state.src}
+          alt={alt}
+          className="trace-detail-img"
+          loading="lazy"
+        />
+      </button>
+    </div>
+  );
+}
+
+export function DetailStatusBanner({
+  detailState,
+  messages,
+  onRetry,
+}: {
+  detailState: EntryDetailViewSnapshot | null;
+  messages: Messages;
+  onRetry: () => void;
+}) {
+  if (!detailState) return null;
+
+  if (detailState.isLoading && detailState.parts.length === 0) {
+    return (
+      <div className="trace-detail-status" data-testid="detail-loading">
+        <Loader2 size={12} className="spin" />
+        <span>{messages.detailLoadingLabel}</span>
+      </div>
+    );
+  }
+
+  if (detailState.error) {
+    return (
+      <div
+        className="trace-detail-status is-error"
+        data-testid="detail-error-banner"
+      >
+        <AlertTriangle size={12} />
+        <span>
+          {detailState.isTimedOut
+            ? messages.detailTimeoutNotice
+            : detailState.error}
+        </span>
+        <button
+          type="button"
+          className="trace-detail-retry-btn"
+          data-testid="detail-retry-btn"
+          onClick={onRetry}
+        >
+          <RefreshCw size={11} />
+          <span>{messages.detailRetryAction}</span>
+        </button>
+      </div>
+    );
+  }
+
+  if (detailState.isStale || detailState.isIncomplete) {
+    return (
+      <div
+        className="trace-detail-status is-warn"
+        data-testid="detail-incomplete-banner"
+      >
+        <AlertTriangle size={12} />
+        <span>
+          {detailState.isStale
+            ? messages.detailStaleNotice
+            : messages.detailIncompleteNotice}
+        </span>
+        <button
+          type="button"
+          className="trace-detail-retry-btn"
+          data-testid="detail-retry-btn"
+          onClick={onRetry}
+        >
+          <RefreshCw size={11} />
+          <span>{messages.detailRetryAction}</span>
+        </button>
+      </div>
+    );
+  }
+
+  return null;
+}
+
+export function ReassembledDetailPartView({
+  part,
   workspacePath,
   messages,
   onOpenFile,
+  imageResolver,
+  loadEntryAssetImage,
+  onOpenLightbox,
 }: {
-  item: ToolCallContent;
+  part: ReassembledDetailPart;
   workspacePath?: string;
   messages: Messages;
   onOpenFile?: (path: string, line?: number) => void;
+  imageResolver?: RemoteImageResolver;
+  loadEntryAssetImage?: EntryDetailController["loadEntryAssetImage"];
+  onOpenLightbox?: (src: string, alt: string, resolvedPath?: string) => void;
 }) {
-  if (item.type === "terminal") {
+  if (part.kind === "image" && part.image) {
+    return (
+      <EntryAssetImageView
+        source={part.image.source}
+        mimeType={part.image.mimeType}
+        byteSize={part.image.byteSize}
+        width={part.image.width}
+        height={part.image.height}
+        loadEntryAssetImage={loadEntryAssetImage}
+        messages={messages}
+        onOpenLightbox={onOpenLightbox}
+      />
+    );
+  }
+
+  if (part.kind === "thought") {
+    return (
+      <div className="trace-thought-body">
+        <MarkdownView
+          content={part.text.trim() || " "}
+          copyLabel={messages.copyCode}
+          copiedLabel={messages.copied}
+          onOpenFile={onOpenFile}
+          imageResolver={imageResolver}
+          onOpenLightbox={onOpenLightbox}
+        />
+      </div>
+    );
+  }
+
+  if (part.kind === "terminal") {
     return (
       <div className="trace-subblock">
-        {item.command && (
+        {(part.terminalCommand || part.terminalExitCode !== undefined) && (
           <div className="trace-subhead">
-            <span className="trace-subhead-cmd">$ {item.command}</span>
+            <span className="trace-subhead-cmd">
+              {part.terminalCommand ? `$ ${part.terminalCommand}` : "terminal"}
+            </span>
             <span className="trace-subhead-right">
-              {item.exitCode !== null && item.exitCode !== undefined && (
-                <span className={`trace-micro-pill ${item.exitCode === 0 ? "ok" : "danger"}`}>
-                  exit {item.exitCode}
-                </span>
-              )}
-              {item.output && (
+              {part.terminalExitCode !== null &&
+                part.terminalExitCode !== undefined && (
+                  <span
+                    className={`trace-micro-pill ${part.terminalExitCode === 0 ? "ok" : "danger"}`}
+                  >
+                    exit {part.terminalExitCode}
+                  </span>
+                )}
+              {part.text && (
                 <CopyOutputButton
-                  text={item.output}
+                  text={part.text}
                   copyLabel={messages.copyCode}
                   copiedLabel={messages.copied}
                 />
@@ -263,29 +489,30 @@ function ToolCallContentView({
             </span>
           </div>
         )}
-        {item.output && <AnsiOutput text={item.output} className="trace-code-out" />}
+        {part.text && <AnsiOutput text={part.text} className="trace-code-out" />}
       </div>
     );
   }
 
-  if (item.type === "diff") {
-    const hunk = buildDiffHunkPreview(item.oldText, item.newText);
-    const displayPath = toDisplayRelativePath(item.path, workspacePath);
+  if (part.kind === "diff") {
+    const filePath = part.diffPath ?? "";
+    const hunk = buildDiffHunkPreview(part.diffOldText ?? null, part.diffNewText ?? "");
+    const displayPath = toDisplayRelativePath(filePath, workspacePath);
     return (
       <div className="trace-subblock">
         <div className="trace-subhead">
-          {onOpenFile ? (
+          {onOpenFile && filePath ? (
             <button
               type="button"
               className="file-link-inline"
-              onClick={() => onOpenFile(item.path)}
-              title={item.path}
+              onClick={() => onOpenFile(filePath)}
+              title={filePath}
             >
               <FileCode2 size={11.5} />
               <span>{displayPath}</span>
             </button>
           ) : (
-            <span className="trace-subhead-file" title={item.path}>
+            <span className="trace-subhead-file" title={filePath}>
               <FileCode2 size={11.5} />
               <span>{displayPath}</span>
             </span>
@@ -322,7 +549,21 @@ function ToolCallContentView({
     );
   }
 
-  const formatted = formatContentValue(item.content);
+  if (part.kind === "shell_stdout" || part.kind === "shell_stderr") {
+    if (!part.text) return null;
+    return (
+      <AnsiOutput
+        text={part.text}
+        className={
+          part.kind === "shell_stderr" ? "remote-shell-err" : "remote-shell-out"
+        }
+      />
+    );
+  }
+
+  const formatted = formatDetailText(part.text, part.encoding);
+  const assetRefs =
+    part.kind === "tool_output" ? extractAssetRefIds(part.text) : [];
   return (
     <div className="trace-subblock">
       <div className="trace-subblock-float-copy">
@@ -332,6 +573,16 @@ function ToolCallContentView({
           copiedLabel={messages.copied}
         />
       </div>
+      {assetRefs.length > 0 && (
+        <div className="trace-asset-ref-pills">
+          {assetRefs.map((assetId) => (
+            <span key={assetId} className="trace-micro-pill">
+              <ImageIcon size={10} />
+              <span>{messages.detailAssetRefNotice(assetId)}</span>
+            </span>
+          ))}
+        </div>
+      )}
       <AnsiOutput text={formatted} className="trace-code-out" />
     </div>
   );
@@ -339,36 +590,80 @@ function ToolCallContentView({
 
 export function TraceThoughtRow({
   entry,
+  parentEntryId,
   turnIndex,
   agentId,
   highlighted = false,
   messages,
+  detailController,
   onOpenFile,
   imageResolver,
   onOpenLightbox,
 }: {
   entry: ThoughtEntry;
+  parentEntryId?: string;
   turnIndex: number;
   agentId?: string;
   highlighted?: boolean;
   messages: Messages;
+  detailController?: EntryDetailController;
   onOpenFile?: (path: string, line?: number) => void;
   imageResolver?: RemoteImageResolver;
   onOpenLightbox?: (src: string, alt: string, resolvedPath?: string) => void;
 }) {
   const isLive = !entry.completedAt;
   const duration = computeThoughtDuration(entry);
-  const hasBody = Boolean(entry.text?.trim());
-  const [userExpanded, setUserExpanded] = useState<boolean | null>(null);
-  const autoExpanded = isLive && hasBody;
-  const expanded = hasBody && (userExpanded ?? (autoExpanded || highlighted));
+  const hasDetails = (entry.details?.length ?? 0) > 0;
+  const targetEntryId = parentEntryId ?? entry.id;
+  const traceEntryId = parentEntryId ? entry.id : null;
+
+  // Collapsed by default: zero detail requests until user explicitly expands.
+  // Re-hydrates expanded state from detailController on virtualized remount.
+  const [expanded, setExpanded] = useState(() =>
+    Boolean(
+      detailController?.getEntryDetailState(targetEntryId, traceEntryId)
+        ?.isExpanded,
+    ),
+  );
   const modelDisplay = entry.modelLabel || entry.modelId;
 
   useEffect(() => {
-    if (highlighted && hasBody) {
-      setUserExpanded(true);
+    if (highlighted && hasDetails && !expanded) {
+      setExpanded(true);
+      detailController?.expandEntryDetail(
+        targetEntryId,
+        entry.detailTag,
+        traceEntryId,
+      );
     }
-  }, [highlighted, hasBody]);
+  }, [detailController, entry.detailTag, expanded, hasDetails, highlighted, targetEntryId, traceEntryId]);
+
+  const detailState = expanded
+    ? detailController?.getEntryDetailState(targetEntryId, traceEntryId) ?? null
+    : null;
+  const thoughtText = useMemo(
+    () =>
+      (detailState?.parts ?? [])
+        .filter((p) => p.kind === "thought")
+        .map((p) => p.text)
+        .join(""),
+    [detailState?.parts],
+  );
+
+  function handleToggle() {
+    if (!hasDetails) return;
+    const next = !expanded;
+    setExpanded(next);
+    if (next) {
+      detailController?.expandEntryDetail(
+        targetEntryId,
+        entry.detailTag,
+        traceEntryId,
+      );
+    } else {
+      detailController?.collapseEntryDetail(targetEntryId, traceEntryId);
+    }
+  }
 
   return (
     <div
@@ -382,9 +677,9 @@ export function TraceThoughtRow({
       <button
         type="button"
         className="trace-thought-trigger"
-        disabled={!hasBody}
-        aria-expanded={hasBody ? expanded : undefined}
-        onClick={hasBody ? () => setUserExpanded((prev) => !(prev ?? autoExpanded)) : undefined}
+        disabled={!hasDetails}
+        aria-expanded={hasDetails ? expanded : undefined}
+        onClick={handleToggle}
       >
         <span className="trace-rail-dot-slot">
           <Sparkles
@@ -396,23 +691,36 @@ export function TraceThoughtRow({
           {isLive ? messages.thinkingLabel : messages.thoughtLabel}
         </span>
         {duration && <span className="trace-thought-duration">{duration}</span>}
-        {hasBody && <ChevronRight size={11.5} className="trace-row-chevron" />}
+        {hasDetails && <ChevronRight size={11.5} className="trace-row-chevron" />}
         {modelDisplay && <span className="trace-thought-model">{modelDisplay}</span>}
       </button>
 
       {expanded && (
         <div className="trace-thought-rail">
-          <div className="trace-thought-body">
-            <MarkdownView
-              content={entry.text.trim()}
-              streaming={isLive}
-              copyLabel={messages.copyCode}
-              copiedLabel={messages.copied}
-              onOpenFile={onOpenFile}
-              imageResolver={imageResolver}
-              onOpenLightbox={onOpenLightbox}
-            />
-          </div>
+          {thoughtText.trim().length > 0 && (
+            <div className="trace-thought-body">
+              <MarkdownView
+                content={thoughtText.trim()}
+                streaming={isLive && Boolean(detailState?.isLoading)}
+                copyLabel={messages.copyCode}
+                copiedLabel={messages.copied}
+                onOpenFile={onOpenFile}
+                imageResolver={imageResolver}
+                onOpenLightbox={onOpenLightbox}
+              />
+            </div>
+          )}
+          <DetailStatusBanner
+            detailState={detailState}
+            messages={messages}
+            onRetry={() =>
+              detailController?.retryEntryDetail(
+                targetEntryId,
+                entry.detailTag,
+                traceEntryId,
+              )
+            }
+          />
         </div>
       )}
     </div>
@@ -421,24 +729,34 @@ export function TraceThoughtRow({
 
 export function CompactToolCallRow({
   entry,
+  parentEntryId,
   turnIndex,
   agentId,
   highlighted = false,
   workspacePath,
   sessionSettled = false,
   messages,
+  detailController,
   onOpenFile,
+  onOpenChildSession,
+  imageResolver,
+  onOpenLightbox,
   onInspectBranch,
   onOpenTurnGraph,
 }: {
   entry: ToolCallEntry;
+  parentEntryId?: string;
   turnIndex: number;
   agentId?: string;
   highlighted?: boolean;
   workspacePath?: string;
   sessionSettled?: boolean;
   messages: Messages;
+  detailController?: EntryDetailController;
   onOpenFile?: (path: string, line?: number) => void;
+  onOpenChildSession?: (nodeId: string, sessionId: string) => void;
+  imageResolver?: RemoteImageResolver;
+  onOpenLightbox?: (src: string, alt: string, resolvedPath?: string) => void;
   onInspectBranch?: (branchId: string) => void;
   onOpenTurnGraph?: (sessionId?: string, branchId?: string) => void;
 }) {
@@ -467,68 +785,54 @@ export function CompactToolCallRow({
     : formatToolTitle(entry, workspacePath);
   const diffStats = useMemo(() => computeToolDiffStats(entry), [entry]);
 
-  const primaryLocation = entry.locations?.[0] ?? null;
-  const hasQuickLocation = Boolean(primaryLocation && onOpenFile);
-  const showQuickLocationLabel =
-    primaryLocation !== null &&
-    !titleContainsLocation(displayTitle, primaryLocation, workspacePath);
-  const quickLocationDisplay = primaryLocation
-    ? `${pathBasename(toDisplayRelativePath(primaryLocation.path, workspacePath))}${
-        primaryLocation.line ? `:${primaryLocation.line}` : ""
-      }`
-    : "";
-  const quickLocationAria = primaryLocation
-    ? `${primaryLocation.path}${primaryLocation.line ? `:${primaryLocation.line}` : ""}`
+  const primaryChangedFile = entry.changedFiles?.[0] ?? null;
+  const quickFileDisplay = primaryChangedFile
+    ? pathBasename(toDisplayRelativePath(primaryChangedFile.path, workspacePath))
     : "";
 
-  const expandable =
-    hasExpandableToolDetails(entry) ||
-    Boolean(entry.locations && entry.locations.length > 0 && !hasQuickLocation);
+  const expandable = hasExpandableToolDetails(entry);
+  const targetEntryId = parentEntryId ?? entry.id;
+  const traceEntryId = parentEntryId ? entry.id : null;
 
-  const [userExpanded, setUserExpanded] = useState<boolean | null>(null);
-  const autoExpanded =
-    expandable &&
-    (status === "failed" || (status === "in_progress" && hasLiveToolOutput(entry)));
-  const expanded = expandable && (userExpanded ?? (autoExpanded || highlighted));
+  // Collapsed by default: zero detail or image requests until explicitly expanded.
+  // Re-hydrates expanded state from detailController on virtualized remount.
+  const [expanded, setExpanded] = useState(() =>
+    Boolean(
+      detailController?.getEntryDetailState(targetEntryId, traceEntryId)
+        ?.isExpanded,
+    ),
+  );
 
   useEffect(() => {
-    if (highlighted && expandable) {
-      setUserExpanded(true);
+    if (highlighted && expandable && !expanded) {
+      setExpanded(true);
+      detailController?.expandEntryDetail(
+        targetEntryId,
+        entry.detailTag,
+        traceEntryId,
+      );
     }
-  }, [highlighted, expandable]);
+  }, [detailController, entry.detailTag, expandable, expanded, highlighted, targetEntryId, traceEntryId]);
 
-  const dedupedLocations = useMemo(() => {
-    if (!entry.locations?.length) return [];
-    const diffPaths = new Set(
-      (entry.content ?? [])
-        .filter((c): c is Extract<ToolCallContent, { type: "diff" }> => c.type === "diff")
-        .map((c) => normalizePathSlashes(c.path).toLowerCase()),
-    );
-    return entry.locations.filter(
-      (loc) => !diffPaths.has(normalizePathSlashes(loc.path).toLowerCase()),
-    );
-  }, [entry.content, entry.locations]);
+  const detailState = expanded
+    ? detailController?.getEntryDetailState(targetEntryId, traceEntryId) ?? null
+    : null;
 
-  const hasContentOrOutput =
-    Boolean(entry.content && entry.content.length > 0) ||
-    Boolean(entry.output && entry.output.trim().length > 0) ||
-    Boolean(entry.diffFiles && entry.diffFiles.length > 0) ||
-    entry.rawOutput !== undefined;
+  function handleToggle() {
+    if (!expandable) return;
+    const next = !expanded;
+    setExpanded(next);
+    if (next) {
+      detailController?.expandEntryDetail(
+        targetEntryId,
+        entry.detailTag,
+        traceEntryId,
+      );
+    } else {
+      detailController?.collapseEntryDetail(targetEntryId, traceEntryId);
+    }
+  }
 
-  const showLocationsInRail =
-    dedupedLocations.length > 1 ||
-    (dedupedLocations.length === 1 && (!hasQuickLocation || !hasContentOrOutput));
-
-  const fallbackRawText =
-    !entry.content?.length && !entry.output?.trim()
-      ? entry.rawOutput !== undefined
-        ? formatUnknownPayload(entry.rawOutput)
-        : entry.rawInput !== undefined
-          ? formatUnknownPayload(entry.rawInput)
-          : null
-      : null;
-
-  // #11: Accurate target branch/session routing for polyglot_branch_peek & return
   const peekTargetBranchId = branchMcp
     ? branchMcp.readBranchId ?? branchMcp.branchId
     : undefined;
@@ -542,6 +846,14 @@ export function CompactToolCallRow({
           peekTargetBranchId &&
           (onInspectBranch || onOpenTurnGraph))),
   );
+
+  const sessionPortal =
+    entry.portal &&
+    !branchMcp &&
+    entry.portal.targetSessionId &&
+    onOpenChildSession
+      ? entry.portal
+      : null;
 
   return (
     <div
@@ -559,11 +871,7 @@ export function CompactToolCallRow({
           disabled={!expandable}
           aria-expanded={expandable ? expanded : undefined}
           title={entry.title || entry.toolCallId}
-          onClick={
-            expandable
-              ? () => setUserExpanded((prev) => !(prev ?? autoExpanded))
-              : undefined
-          }
+          onClick={handleToggle}
         >
           <span className="trace-rail-dot-slot">
             <span className={`tool-row-dot is-${statusClass}`} />
@@ -621,111 +929,95 @@ export function CompactToolCallRow({
           </button>
         )}
 
-        {primaryLocation && onOpenFile && (
+        {sessionPortal && sessionPortal.targetSessionId && (
           <button
             type="button"
-            className={`tool-quick-file-btn ${showQuickLocationLabel ? "has-label" : ""}`}
-            title={`${messages.previewFile}: ${quickLocationAria}`}
-            aria-label={quickLocationAria}
-            onClick={() =>
-              onOpenFile(primaryLocation.path, primaryLocation.line ?? undefined)
-            }
+            className="branch-mcp-jump-btn"
+            data-testid={`session-portal-jump-${entry.id}`}
+            onClick={(e) => {
+              e.stopPropagation();
+              onOpenChildSession?.(
+                sessionPortal.targetNodeId || "",
+                sessionPortal.targetSessionId!,
+              );
+            }}
+          >
+            <ArrowUpRight size={10.5} />
+            <span>
+              {sessionPortal.targetTitle || messages.childCompletionOpenSession}
+            </span>
+          </button>
+        )}
+
+        {primaryChangedFile && onOpenFile && (
+          <button
+            type="button"
+            className="tool-quick-file-btn has-label"
+            title={`${messages.previewFile}: ${primaryChangedFile.path}`}
+            aria-label={primaryChangedFile.path}
+            onClick={() => onOpenFile(primaryChangedFile.path)}
           >
             <FileCode2 size={11.5} />
-            {showQuickLocationLabel && <span>{quickLocationDisplay}</span>}
+            <span>{quickFileDisplay}</span>
           </button>
         )}
       </div>
 
       {expanded && (
         <div className="tool-row-rail">
-          {showLocationsInRail && (
+          {entry.changedFiles && entry.changedFiles.length > 0 && (
             <div className="trace-loc-list">
-              {dedupedLocations.map((loc, idx) => {
-                const rel = toDisplayRelativePath(loc.path, workspacePath);
-                const full = `${loc.path}${loc.line ? `:${loc.line}` : ""}`;
-                const relLabel = `${rel}${loc.line ? `:${loc.line}` : ""}`;
+              {entry.changedFiles.map((file) => {
+                const rel = toDisplayRelativePath(file.path, workspacePath);
                 return onOpenFile ? (
                   <button
-                    key={`${loc.path}-${idx}`}
+                    key={file.path}
                     type="button"
                     className="trace-loc-chip"
-                    title={full}
-                    onClick={() => onOpenFile(loc.path, loc.line ?? undefined)}
+                    title={file.path}
+                    onClick={() => onOpenFile(file.path)}
                   >
                     <FileCode2 size={11} />
-                    <span>{relLabel}</span>
+                    <span>{rel}</span>
                   </button>
                 ) : (
-                  <span key={`${loc.path}-${idx}`} className="trace-loc-chip is-static" title={full}>
+                  <span
+                    key={file.path}
+                    className="trace-loc-chip is-static"
+                    title={file.path}
+                  >
                     <FileCode2 size={11} />
-                    <span>{relLabel}</span>
+                    <span>{rel}</span>
                   </span>
                 );
               })}
             </div>
           )}
 
-          {entry.content?.map((item, idx) => (
-            <ToolCallContentView
-              key={idx}
-              item={item}
+          {detailState?.parts.map((part) => (
+            <ReassembledDetailPartView
+              key={`${part.partIndex}-${part.partGeneration}`}
+              part={part}
               workspacePath={workspacePath}
               messages={messages}
               onOpenFile={onOpenFile}
+              imageResolver={imageResolver}
+              loadEntryAssetImage={detailController?.loadEntryAssetImage}
+              onOpenLightbox={onOpenLightbox}
             />
           ))}
 
-          {entry.output && entry.output.trim().length > 0 && (
-            <div className="trace-subblock">
-              <div className="trace-subblock-float-copy">
-                <CopyOutputButton
-                  text={entry.output}
-                  copyLabel={messages.copyCode}
-                  copiedLabel={messages.copied}
-                />
-              </div>
-              <AnsiOutput text={entry.output} className="trace-code-out" />
-            </div>
-          )}
-
-          {entry.diffFiles && entry.diffFiles.length > 0 && (
-            <div className="trace-loc-list">
-              {entry.diffFiles.map((file) => {
-                const rel = toDisplayRelativePath(file, workspacePath);
-                return onOpenFile ? (
-                  <button
-                    key={file}
-                    type="button"
-                    className="trace-loc-chip"
-                    title={file}
-                    onClick={() => onOpenFile(file)}
-                  >
-                    <FileCode2 size={11} />
-                    <span>{rel}</span>
-                  </button>
-                ) : (
-                  <span key={file} className="trace-loc-chip is-static" title={file}>
-                    <FileCode2 size={11} />
-                    <span>{rel}</span>
-                  </span>
-                );
-              })}
-            </div>
-          )}
-
-          {fallbackRawText && fallbackRawText.trim().length > 0 && (
-            <div className="trace-subblock">
-              <div className="trace-subblock-float-copy">
-                <CopyOutputButton
-                  text={fallbackRawText}
-                  copyLabel={messages.copyCode}
-                  copiedLabel={messages.copied}
-                />
-              </div>
-              <AnsiOutput text={fallbackRawText} className="trace-code-out" />
-            </div>
-          )}
+          <DetailStatusBanner
+            detailState={detailState}
+            messages={messages}
+            onRetry={() =>
+              detailController?.retryEntryDetail(
+                targetEntryId,
+                entry.detailTag,
+                traceEntryId,
+              )
+            }
+          />
         </div>
       )}
     </div>
@@ -734,24 +1026,34 @@ export function CompactToolCallRow({
 
 export function ToolRunGroup({
   entries,
+  parentEntryId,
   turnByEntryId,
   fallbackAgentId,
   highlightedEntryId,
   workspacePath,
   sessionSettled = false,
   messages,
+  detailController,
   onOpenFile,
+  onOpenChildSession,
+  imageResolver,
+  onOpenLightbox,
   onInspectBranch,
   onOpenTurnGraph,
 }: {
   entries: ToolCallEntry[];
+  parentEntryId?: string;
   turnByEntryId: ReadonlyMap<string, number>;
   fallbackAgentId?: string;
   highlightedEntryId?: string | null;
   workspacePath?: string;
   sessionSettled?: boolean;
   messages: Messages;
+  detailController?: EntryDetailController;
   onOpenFile?: (path: string, line?: number) => void;
+  onOpenChildSession?: (nodeId: string, sessionId: string) => void;
+  imageResolver?: RemoteImageResolver;
+  onOpenLightbox?: (src: string, alt: string, resolvedPath?: string) => void;
   onInspectBranch?: (branchId: string) => void;
   onOpenTurnGraph?: (sessionId?: string, branchId?: string) => void;
 }) {
@@ -760,7 +1062,7 @@ export function ToolRunGroup({
       sessionSettled
         ? entries.map((e) =>
             e.status === "in_progress" || e.status === "pending"
-              ? { ...e, status: "completed" }
+              ? { ...e, status: "completed" as const }
               : e,
           )
         : entries,
@@ -788,13 +1090,18 @@ export function ToolRunGroup({
           <CompactToolCallRow
             key={entry.id}
             entry={entry}
+            parentEntryId={parentEntryId}
             turnIndex={turnByEntryId.get(entry.id) ?? 1}
             agentId={fallbackAgentId}
             highlighted={highlightedEntryId === entry.id}
             workspacePath={workspacePath}
             sessionSettled={sessionSettled}
             messages={messages}
+            detailController={detailController}
             onOpenFile={onOpenFile}
+            onOpenChildSession={onOpenChildSession}
+            imageResolver={imageResolver}
+            onOpenLightbox={onOpenLightbox}
             onInspectBranch={onInspectBranch}
             onOpenTurnGraph={onOpenTurnGraph}
           />
@@ -857,13 +1164,18 @@ export function ToolRunGroup({
             <CompactToolCallRow
               key={entry.id}
               entry={entry}
+              parentEntryId={parentEntryId}
               turnIndex={turnByEntryId.get(entry.id) ?? 1}
               agentId={fallbackAgentId}
               highlighted={highlightedEntryId === entry.id}
               workspacePath={workspacePath}
               sessionSettled={sessionSettled}
               messages={messages}
+              detailController={detailController}
               onOpenFile={onOpenFile}
+              onOpenChildSession={onOpenChildSession}
+              imageResolver={imageResolver}
+              onOpenLightbox={onOpenLightbox}
               onInspectBranch={onInspectBranch}
               onOpenTurnGraph={onOpenTurnGraph}
             />
@@ -876,6 +1188,7 @@ export function ToolRunGroup({
 
 export function TraceCluster({
   items,
+  parentEntryId,
   turnByEntryId,
   fallbackAgentId,
   highlightedEntryId,
@@ -883,13 +1196,16 @@ export function TraceCluster({
   sessionSettled = false,
   compact = false,
   messages,
+  detailController,
   onOpenFile,
+  onOpenChildSession,
   imageResolver,
   onOpenLightbox,
   onInspectBranch,
   onOpenTurnGraph,
 }: {
   items: TraceItem[];
+  parentEntryId?: string;
   turnByEntryId: ReadonlyMap<string, number>;
   fallbackAgentId?: string;
   highlightedEntryId?: string | null;
@@ -897,7 +1213,9 @@ export function TraceCluster({
   sessionSettled?: boolean;
   compact?: boolean;
   messages: Messages;
+  detailController?: EntryDetailController;
   onOpenFile?: (path: string, line?: number) => void;
+  onOpenChildSession?: (nodeId: string, sessionId: string) => void;
   imageResolver?: RemoteImageResolver;
   onOpenLightbox?: (src: string, alt: string, resolvedPath?: string) => void;
   onInspectBranch?: (branchId: string) => void;
@@ -910,10 +1228,12 @@ export function TraceCluster({
           <TraceThoughtRow
             key={item.key}
             entry={item.entry}
+            parentEntryId={parentEntryId}
             turnIndex={turnByEntryId.get(item.entry.id) ?? 1}
             agentId={fallbackAgentId}
             highlighted={highlightedEntryId === item.entry.id}
             messages={messages}
+            detailController={detailController}
             onOpenFile={onOpenFile}
             imageResolver={imageResolver}
             onOpenLightbox={onOpenLightbox}
@@ -922,13 +1242,18 @@ export function TraceCluster({
           <ToolRunGroup
             key={item.key}
             entries={item.entries}
+            parentEntryId={parentEntryId}
             turnByEntryId={turnByEntryId}
             fallbackAgentId={fallbackAgentId}
             highlightedEntryId={highlightedEntryId}
             workspacePath={workspacePath}
             sessionSettled={sessionSettled}
             messages={messages}
+            detailController={detailController}
             onOpenFile={onOpenFile}
+            onOpenChildSession={onOpenChildSession}
+            imageResolver={imageResolver}
+            onOpenLightbox={onOpenLightbox}
             onInspectBranch={onInspectBranch}
             onOpenTurnGraph={onOpenTurnGraph}
           />
@@ -941,13 +1266,46 @@ export function TraceCluster({
 export function LocalShellCard({
   entry,
   messages,
+  detailController,
 }: {
   entry: LocalShellEntry;
   messages: Messages;
+  detailController?: EntryDetailController;
 }) {
   const dur = formatDurationMs(entry.durationMs);
   const exitOk = entry.exitCode === 0;
-  const combinedOut = [entry.stdout, entry.stderr].filter(Boolean).join("\n");
+  const hasOutputDetails =
+    (entry.details?.length ?? 0) > 0 || Boolean(entry.isRunning);
+  // Collapsed by default: zero detail fetches until user explicitly expands.
+  // Re-hydrates expanded state from detailController on virtualized remount.
+  const [expanded, setExpanded] = useState(() =>
+    Boolean(detailController?.getEntryDetailState(entry.id, null)?.isExpanded),
+  );
+
+  const detailState = expanded
+    ? detailController?.getEntryDetailState(entry.id, null) ?? null
+    : null;
+
+  const stdoutParts = (detailState?.parts ?? []).filter(
+    (p) => p.kind === "shell_stdout" && p.text.length > 0,
+  );
+  const stderrParts = (detailState?.parts ?? []).filter(
+    (p) => p.kind === "shell_stderr" && p.text.length > 0,
+  );
+  const combinedOut = [...stdoutParts, ...stderrParts]
+    .map((p) => p.text)
+    .join("\n");
+
+  function handleToggle() {
+    if (!hasOutputDetails) return;
+    const next = !expanded;
+    setExpanded(next);
+    if (next) {
+      detailController?.expandEntryDetail(entry.id, entry.detailTag, null);
+    } else {
+      detailController?.collapseEntryDetail(entry.id, null);
+    }
+  }
 
   return (
     <div className="remote-shell-card">
@@ -970,6 +1328,24 @@ export function LocalShellCard({
             </span>
           ) : null}
           {dur && <span className="trace-micro-pill">{dur}</span>}
+          {hasOutputDetails && (
+            <button
+              type="button"
+              className="trace-detail-retry-btn"
+              aria-expanded={expanded}
+              onClick={handleToggle}
+            >
+              <ChevronRight
+                size={11}
+                className={expanded ? "trace-row-chevron is-open" : "trace-row-chevron"}
+              />
+              <span>
+                {expanded
+                  ? messages.shellCollapseOutputAction
+                  : messages.shellExpandOutputAction}
+              </span>
+            </button>
+          )}
           {combinedOut && (
             <CopyOutputButton
               text={combinedOut}
@@ -979,8 +1355,31 @@ export function LocalShellCard({
           )}
         </span>
       </div>
-      {entry.stdout && <AnsiOutput text={entry.stdout} className="remote-shell-out" />}
-      {entry.stderr && <AnsiOutput text={entry.stderr} className="remote-shell-err" />}
+      {expanded && (
+        <div className="remote-shell-body">
+          {stdoutParts.map((part) => (
+            <AnsiOutput
+              key={`out-${part.partIndex}-${part.partGeneration}`}
+              text={part.text}
+              className="remote-shell-out"
+            />
+          ))}
+          {stderrParts.map((part) => (
+            <AnsiOutput
+              key={`err-${part.partIndex}-${part.partGeneration}`}
+              text={part.text}
+              className="remote-shell-err"
+            />
+          ))}
+          <DetailStatusBanner
+            detailState={detailState}
+            messages={messages}
+            onRetry={() =>
+              detailController?.retryEntryDetail(entry.id, entry.detailTag, null)
+            }
+          />
+        </div>
+      )}
     </div>
   );
 }
@@ -1163,6 +1562,7 @@ export function BranchThreadBlocksView({
   sessionSettled = false,
   compact = false,
   messages,
+  detailController,
   onOpenChildSession,
   onOpenFile,
   imageResolver,
@@ -1180,6 +1580,7 @@ export function BranchThreadBlocksView({
   sessionSettled?: boolean;
   compact?: boolean;
   messages: Messages;
+  detailController?: EntryDetailController;
   onOpenChildSession?: (nodeId: string, sessionId: string) => void;
   onOpenFile?: (path: string, line?: number) => void;
   imageResolver?: RemoteImageResolver;
@@ -1204,7 +1605,9 @@ export function BranchThreadBlocksView({
               sessionSettled={sessionSettled}
               compact={compact}
               messages={messages}
+              detailController={detailController}
               onOpenFile={onOpenFile}
+              onOpenChildSession={onOpenChildSession}
               imageResolver={imageResolver}
               onOpenLightbox={onOpenLightbox}
               onInspectBranch={onInspectBranch}
@@ -1226,7 +1629,14 @@ export function BranchThreadBlocksView({
           );
         }
         if (entry.type === "local_shell") {
-          return <LocalShellCard key={block.key} entry={entry} messages={messages} />;
+          return (
+            <LocalShellCard
+              key={block.key}
+              entry={entry}
+              messages={messages}
+              detailController={detailController}
+            />
+          );
         }
         if (entry.type === "child_completion") {
           return (

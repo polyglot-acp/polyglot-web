@@ -16,6 +16,7 @@ import {
 import type {
   AssistantMessageEntry,
   ComposerAttachment,
+  EntryDetailController,
   HubNodeAgent,
   HubNodeInfo,
   PromptAttachmentSummary,
@@ -71,6 +72,7 @@ export interface TranscriptEntryListProps {
   fallbackModel?: string;
   trackLabel?: string;
   messages: Messages;
+  detailController?: EntryDetailController;
   onOpenFile?: (path: string, line?: number) => void;
   imageResolver?: RemoteImageResolver;
   onOpenLightbox?: (src: string, alt: string, resolvedPath?: string) => void;
@@ -115,6 +117,7 @@ interface RenderBlockOptions {
   fallbackModel?: string;
   trackLabel: string;
   messages: Messages;
+  detailController?: EntryDetailController;
   turnByEntryId: ReadonlyMap<string, number>;
   highlightedEntryId: string | null;
   allEntries: TranscriptEntry[];
@@ -358,11 +361,13 @@ function MainlineMergeGroupCard({
     fallbackAgentId,
     fallbackModel,
     messages,
+    detailController,
     turnByEntryId,
     highlightedEntryId,
     branchById,
     branchTurnCountById,
     agentNameById,
+    onOpenChildSession,
     onOpenFile,
     imageResolver,
     onOpenLightbox,
@@ -544,6 +549,7 @@ function MainlineMergeGroupCard({
                   >
                     <TraceCluster
                       items={landedTraceItems}
+                      parentEntryId={entry.id}
                       turnByEntryId={turnByEntryId}
                       fallbackAgentId={agentDisplay}
                       highlightedEntryId={highlightedEntryId}
@@ -551,7 +557,9 @@ function MainlineMergeGroupCard({
                       sessionSettled
                       compact
                       messages={messages}
+                      detailController={detailController}
                       onOpenFile={onOpenFile}
+                      onOpenChildSession={onOpenChildSession}
                       imageResolver={imageResolver}
                       onOpenLightbox={onOpenLightbox}
                       onInspectBranch={onInspectBranch}
@@ -594,6 +602,7 @@ function renderTranscriptBlock(block: TranscriptBlock, opts: RenderBlockOptions)
     fallbackModel,
     trackLabel,
     messages,
+    detailController,
     turnByEntryId,
     highlightedEntryId,
     allEntries,
@@ -631,7 +640,9 @@ function renderTranscriptBlock(block: TranscriptBlock, opts: RenderBlockOptions)
         workspacePath={workspacePath}
         sessionSettled={sessionSettled}
         messages={messages}
+        detailController={detailController}
         onOpenFile={onOpenFile}
+        onOpenChildSession={onOpenChildSession}
         imageResolver={imageResolver}
         onOpenLightbox={onOpenLightbox}
         onInspectBranch={onInspectBranch}
@@ -669,6 +680,7 @@ function renderTranscriptBlock(block: TranscriptBlock, opts: RenderBlockOptions)
               streamingBranchIds={streamingBranchIds}
               landingBranchIds={landingBranchIds}
               messages={messages}
+              detailController={detailController}
               onOpenChildSession={onOpenChildSession}
               onInspectBranch={onInspectBranch}
               onReopenBranch={onReopenBranch}
@@ -708,6 +720,7 @@ function renderTranscriptBlock(block: TranscriptBlock, opts: RenderBlockOptions)
         streamingBranchIds={streamingBranchIds}
         landingBranchIds={landingBranchIds}
         messages={messages}
+        detailController={detailController}
         onOpenChildSession={onOpenChildSession}
         onInspectBranch={onInspectBranch}
         onReopenBranch={onReopenBranch}
@@ -807,7 +820,20 @@ function renderTranscriptBlock(block: TranscriptBlock, opts: RenderBlockOptions)
     }
 
     case "local_shell":
-      return <LocalShellCard entry={entry} messages={messages} />;
+      return (
+        <LocalShellCard
+          entry={entry}
+          messages={messages}
+          detailController={detailController}
+        />
+      );
+
+    case "compaction":
+      return (
+        <div className="track-divider" data-quote-entry-id={entry.id}>
+          <span>{entry.summary || "Context compacted"}</span>
+        </div>
+      );
 
     case "provider_handoff":
       return (
@@ -941,6 +967,7 @@ function renderTranscriptBlock(block: TranscriptBlock, opts: RenderBlockOptions)
               >
                 <TraceCluster
                   items={landedTraceItems}
+                  parentEntryId={entry.id}
                   turnByEntryId={turnByEntryId}
                   fallbackAgentId={agentDisplay}
                   highlightedEntryId={highlightedEntryId}
@@ -948,7 +975,9 @@ function renderTranscriptBlock(block: TranscriptBlock, opts: RenderBlockOptions)
                   sessionSettled
                   compact
                   messages={messages}
+                  detailController={detailController}
                   onOpenFile={onOpenFile}
+                  onOpenChildSession={onOpenChildSession}
                   imageResolver={imageResolver}
                   onOpenLightbox={onOpenLightbox}
                   onInspectBranch={onInspectBranch}
@@ -1109,6 +1138,7 @@ const MemoTranscriptBlock = memo(
     prev.opts.fallbackModel === next.opts.fallbackModel &&
     prev.opts.trackLabel === next.opts.trackLabel &&
     prev.opts.messages === next.opts.messages &&
+    prev.opts.detailController === next.opts.detailController &&
     prev.opts.turnByEntryId === next.opts.turnByEntryId &&
     (prev.opts.highlightedEntryId === next.opts.highlightedEntryId ||
       (!blockContainsEntryId(prev.block, prev.opts.highlightedEntryId) &&
@@ -1288,6 +1318,7 @@ export function TranscriptEntryList({
   fallbackModel,
   trackLabel = "c2c",
   messages,
+  detailController,
   onOpenFile,
   imageResolver,
   onOpenLightbox,
@@ -1685,6 +1716,7 @@ export function TranscriptEntryList({
       fallbackModel,
       trackLabel,
       messages,
+      detailController,
       turnByEntryId,
       highlightedEntryId,
       allEntries: entries,
@@ -1720,6 +1752,7 @@ export function TranscriptEntryList({
       fallbackModel,
       trackLabel,
       messages,
+      detailController,
       turnByEntryId,
       highlightedEntryId,
       entries,

@@ -1,7 +1,14 @@
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import type { ToolCallEntry, TranscriptEntry } from "../api/types";
+import type {
+  EntryDetailController,
+  EntryDetailViewSnapshot,
+  ReassembledDetailPart,
+  ThoughtEntry,
+  ToolCallEntry,
+  TranscriptEntry,
+} from "../api/types";
 import { MESSAGES } from "../i18n/messages";
 import { TranscriptEntryList } from "./TranscriptEntryList";
 import {
@@ -20,13 +27,92 @@ function makeToolCall(
   return {
     type: "tool_call",
     id,
+    seq: 1,
+    timestamp: "2026-12-14T00:00:01Z",
     toolCallId: `call_${id}`,
     title: `File polyglot-web/src/file-${id}.ts`,
     kind: "read",
     status: "completed",
-    locations: [{ path: `/Users/dev/workspace/polyglot-web/src/file-${id}.ts` }],
-    output: `contents of ${id}`,
+    durationMs: 12,
+    changedFiles: [],
+    details: [{ kind: "tool_output", byteSize: 32, count: 1 }],
+    detailTag: `done:${id}`,
     ...overrides,
+  };
+}
+
+function makeDetailPart(
+  partIndex: number,
+  kind: ReassembledDetailPart["kind"],
+  text: string,
+): ReassembledDetailPart {
+  return {
+    partIndex,
+    kind,
+    partGeneration: `gen_${partIndex}`,
+    text,
+    assembledBytes: text.length,
+    totalBytes: text.length,
+    isComplete: true,
+    fault: null,
+  };
+}
+
+function makeThought(
+  id: string,
+  overrides: Partial<ThoughtEntry> = {},
+): ThoughtEntry {
+  return {
+    type: "thought",
+    id,
+    seq: 1,
+    timestamp: "2026-12-14T00:00:00Z",
+    startedAt: "2026-12-14T00:00:00Z",
+    completedAt: "2026-12-14T00:00:04Z",
+    durationMs: 4000,
+    details: [{ kind: "thought", byteSize: 32, count: 1 }],
+    detailTag: `done:${id}`,
+    ...overrides,
+  };
+}
+
+function createMockDetailController(
+  byEntryId: Record<string, ReassembledDetailPart[]>,
+): EntryDetailController & { expandedCalls: string[] } {
+  const expandedKeys = new Set<string>();
+  const expandedCalls: string[] = [];
+  const keyOf = (entryId: string, traceEntryId?: string | null) =>
+    traceEntryId ? `${entryId}#${traceEntryId}` : entryId;
+  return {
+    expandedCalls,
+    getEntryDetailState(entryId, traceEntryId): EntryDetailViewSnapshot | null {
+      const key = keyOf(entryId, traceEntryId);
+      if (!expandedKeys.has(key)) return null;
+      const parts = byEntryId[key] ?? byEntryId[traceEntryId ?? entryId] ?? [];
+      return {
+        isExpanded: true,
+        isLoading: false,
+        hasMore: false,
+        isIncomplete: false,
+        isStale: false,
+        isTimedOut: false,
+        hasCrossPageTagMismatch: false,
+        detailTag: `done:${key}`,
+        error: null,
+        parts,
+      };
+    },
+    expandEntryDetail(entryId, _detailTag, traceEntryId) {
+      const key = keyOf(entryId, traceEntryId);
+      expandedKeys.add(key);
+      expandedCalls.push(key);
+    },
+    collapseEntryDetail(entryId, traceEntryId) {
+      expandedKeys.delete(keyOf(entryId, traceEntryId));
+    },
+    retryEntryDetail(entryId, _detailTag, traceEntryId) {
+      expandedKeys.add(keyOf(entryId, traceEntryId));
+    },
   };
 }
 
@@ -39,22 +125,18 @@ describe("transcriptBlocks helpers", () => {
   it("groups consecutive thought and tool_call entries into unified borderless traces", () => {
     const entries: TranscriptEntry[] = [
       { type: "user_prompt", id: "u1", text: "Check files" },
-      {
-        type: "thought",
-        id: "th1",
-        text: "Need to inspect two files",
+      makeThought("th1", {
         startedAt: "2026-12-14T00:00:00Z",
         completedAt: "2026-12-14T00:00:04Z",
-      },
+        durationMs: 4000,
+      }),
       makeToolCall("t1"),
       makeToolCall("t2"),
-      {
-        type: "thought",
-        id: "th2",
-        text: "One more check",
+      makeThought("th2", {
         startedAt: "2026-12-14T00:00:05Z",
         completedAt: "2026-12-14T00:00:07Z",
-      },
+        durationMs: 2000,
+      }),
       makeToolCall("t3"),
       { type: "assistant_message", id: "a1", text: "Done!" },
     ];
@@ -137,7 +219,9 @@ describe("transcriptBlocks helpers", () => {
     const stats = computeToolDiffStats(
       makeToolCall("d1", {
         kind: "edit",
-        content: [{ type: "diff", path: "a.ts", oldText, newText }],
+        changedFiles: [
+          { path: "a.ts", addedLines: 2, removedLines: 1, isDeleted: false },
+        ],
       }),
     );
     expect(stats).toEqual({ added: 2, removed: 1 });
@@ -168,24 +252,26 @@ describe("transcriptBlocks helpers", () => {
 describe("TranscriptEntryList redesigned trace & tool rail", () => {
   it("renders 1–4 tool calls as quiet single-line rows that expand on click and support direct file preview", () => {
     const onOpenFile = vi.fn();
+    const detailController = createMockDetailController({
+      th_1: [makeDetailPart(0, "thought", "Checking the c2c hook")],
+      "1": [makeDetailPart(0, "tool_output", "export function useC2CRemote() {}")],
+      "2": [makeDetailPart(0, "tool_output", "func handleSnapshot() {}")],
+    });
     const entries: TranscriptEntry[] = [
-      {
-        type: "thought",
-        id: "th_1",
-        text: "Checking the c2c hook",
+      makeThought("th_1", {
         startedAt: "2026-12-14T00:00:00.000Z",
         completedAt: "2026-12-14T00:00:08.300Z",
+        durationMs: 8300,
         modelLabel: "Gemini 4 Neon",
-      },
+      }),
       makeToolCall("1", {
         title: "File polyglot-web/src/core/c2c/useC2CRemote.ts",
-        locations: [{ path: "/Users/dev/workspace/polyglot-web/src/core/c2c/useC2CRemote.ts" }],
-        output: "export function useC2CRemote() {}",
       }),
       makeToolCall("2", {
         title: "Inspect hub.go",
-        locations: [{ path: "internal/hub/hub.go", line: 42 }],
-        output: "func handleSnapshot() {}",
+        changedFiles: [
+          { path: "internal/hub/hub.go", addedLines: 4, removedLines: 1, isDeleted: false },
+        ],
       }),
     ];
 
@@ -194,9 +280,13 @@ describe("TranscriptEntryList redesigned trace & tool rail", () => {
         entries={entries}
         workspacePath="/Users/dev/workspace"
         messages={MESSAGES.zh}
+        detailController={detailController}
         onOpenFile={onOpenFile}
       />,
     );
+
+    // Zero detail requests before user expands anything
+    expect(detailController.expandedCalls).toHaveLength(0);
 
     // Completed thought starts collapsed as a borderless single line
     expect(screen.getByText("思考过程")).toBeInTheDocument();
@@ -211,8 +301,8 @@ describe("TranscriptEntryList redesigned trace & tool rail", () => {
     expect(screen.queryByText("export function useC2CRemote() {}")).not.toBeInTheDocument();
 
     // Quick-open button works directly without expanding the row
-    fireEvent.click(screen.getByRole("button", { name: /internal\/hub\/hub\.go:42/ }));
-    expect(onOpenFile).toHaveBeenCalledWith("internal/hub/hub.go", 42);
+    fireEvent.click(screen.getByRole("button", { name: /internal\/hub\/hub\.go/ }));
+    expect(onOpenFile).toHaveBeenCalledWith("internal/hub/hub.go");
     expect(screen.queryByText("func handleSnapshot() {}")).not.toBeInTheDocument();
 
     // Clicking the compact row expands its thread-rail details
@@ -235,6 +325,9 @@ describe("TranscriptEntryList redesigned trace & tool rail", () => {
   });
 
   it("auto-folds 5+ consecutive completed tool calls into a summary line and keeps running/failed runs open", () => {
+    const detailController = createMockDetailController({
+      f5: [makeDetailPart(0, "tool_output", "FAIL: assertion failed")],
+    });
     const completedRun: TranscriptEntry[] = [
       makeToolCall("c1", { kind: "read" }),
       makeToolCall("c2", { kind: "read" }),
@@ -248,6 +341,7 @@ describe("TranscriptEntryList redesigned trace & tool rail", () => {
         entries={completedRun}
         workspacePath="/Users/dev/workspace"
         messages={MESSAGES.zh}
+        detailController={detailController}
       />,
     );
 
@@ -262,7 +356,7 @@ describe("TranscriptEntryList redesigned trace & tool rail", () => {
     expect(summaryBtn).toHaveAttribute("aria-expanded", "true");
     expect(screen.getByText("Search hub.go")).toBeInTheDocument();
 
-    // A run with a failed call auto-expands both the run and the failed tool's output
+    // A run with a failed call shows the failed row in the rail without auto-fetching details until clicked
     const failedRun: TranscriptEntry[] = [
       makeToolCall("f1", { kind: "read" }),
       makeToolCall("f2", { kind: "read" }),
@@ -272,7 +366,6 @@ describe("TranscriptEntryList redesigned trace & tool rail", () => {
         kind: "execute",
         title: "npm test",
         status: "failed",
-        output: "FAIL: assertion failed",
       }),
     ];
 
@@ -281,10 +374,15 @@ describe("TranscriptEntryList redesigned trace & tool rail", () => {
         entries={failedRun}
         workspacePath="/Users/dev/workspace"
         messages={MESSAGES.zh}
+        detailController={detailController}
       />,
     );
 
     expect(screen.getByText("npm test")).toBeInTheDocument();
+    expect(screen.queryByText("FAIL: assertion failed")).not.toBeInTheDocument();
+    expect(detailController.expandedCalls).toHaveLength(0);
+
+    fireEvent.click(screen.getByRole("button", { name: /npm test/ }));
     expect(screen.getByText("FAIL: assertion failed")).toBeInTheDocument();
   });
 
@@ -663,27 +761,33 @@ describe("TranscriptEntryList virtualizer layout & overlap regression", () => {
 
   it("renders rich sent-bubble quote cards with jump-to-source highlight and supports quoting inside thought and tool_call blocks", () => {
     const onQuote = vi.fn();
+    const detailController = createMockDetailController({
+      "th-1": [
+        makeDetailPart(0, "thought", "Checking compiler flags carefully before patching."),
+      ],
+      "tc-1": [
+        makeDetailPart(0, "tool_output", "test hub_contract::ok ... ok"),
+      ],
+    });
 
     const { container } = render(
       <TranscriptEntryList
         sessionId="sess-web-quote-2"
         fallbackAgentId="agy"
+        detailController={detailController}
         entries={[
           {
             type: "user_prompt",
             id: "u-1",
             text: "Inspect build output",
           },
-          {
-            type: "thought",
-            id: "th-1",
-            text: "Checking compiler flags carefully before patching.",
+          makeThought("th-1", {
             startedAt: "2026-12-16T00:00:00Z",
             completedAt: "2026-12-16T00:00:02Z",
-          },
+            durationMs: 2000,
+          }),
           makeToolCall("tc-1", {
             title: "Run cargo test",
-            output: "test hub_contract::ok ... ok",
           }),
           {
             type: "assistant_message",
@@ -920,7 +1024,7 @@ describe("TranscriptEntryList virtualizer layout & overlap regression", () => {
     expect(onInspectBranch).toHaveBeenCalledWith("br-2");
   });
 
-  it("unwraps nested polyglot_branch_peek arguments and routes View in Turn Graph to actual target session + branch (#11)", () => {
+  it("routes catalog portal metadata on polyglot_branch_peek to actual target session + branch (#11)", () => {
     const onOpenTurnGraph = vi.fn();
     render(
       <TranscriptEntryList
@@ -929,11 +1033,11 @@ describe("TranscriptEntryList virtualizer layout & overlap regression", () => {
           makeToolCall("tc-peek-nested", {
             title: "polyglot_branch_peek",
             branchId: undefined,
-            rawInput: {
-              arguments: JSON.stringify({
-                branchId: "br-peer-target",
-                sessionId: "sess-other-repo",
-              }),
+            portal: {
+              action: "branch_peek",
+              outcome: "ok",
+              targetSessionId: "sess-other-repo",
+              branchId: "br-peer-target",
             },
           }),
         ]}
@@ -947,7 +1051,7 @@ describe("TranscriptEntryList virtualizer layout & overlap regression", () => {
     expect(onOpenTurnGraph).toHaveBeenCalledWith("sess-other-repo", "br-peer-target");
   });
 
-  it("unwraps PascalCase agy acp Arguments and MCP content[].text JSON blocks on polyglot_branch_peek (#11)", () => {
+  it("renders catalog portal metadata for multiple polyglot_branch_peek calls (#11)", () => {
     const onOpenTurnGraph = vi.fn();
     render(
       <TranscriptEntryList
@@ -955,37 +1059,20 @@ describe("TranscriptEntryList virtualizer layout & overlap regression", () => {
         entries={[
           makeToolCall("tc-peek-pascal", {
             title: "polyglot_branch_peek",
-            rawInput: {
-              Arguments: {
-                includeSiblingSummaries: true,
-                readBranchId: "br_deepseek_example01",
-                sessionId: "sess-live-1",
-              },
-              ServerName: "polyglot_app",
-              ToolName: "polyglot_branch_peek",
-            },
-            rawOutput: {
-              ok: true,
-              sessionId: "sess-live-1",
-              mainlineEpoch: 1,
+            portal: {
+              action: "branch_peek",
+              outcome: "ok",
+              targetSessionId: "sess-live-1",
+              branchId: "br_deepseek_example01",
             },
           }),
           makeToolCall("tc-peek-content-json", {
             title: "polyglot_branch_peek",
-            rawInput: {
-              args: {
-                data: {
-                  sessionId: "sess-content-2",
-                },
-              },
-            },
-            rawOutput: {
-              content: [
-                {
-                  type: "text",
-                  text: JSON.stringify({ readBranchId: "br_content_example02" }),
-                },
-              ],
+            portal: {
+              action: "branch_peek",
+              outcome: "ok",
+              targetSessionId: "sess-content-2",
+              branchId: "br_content_example02",
             },
           }),
         ]}
@@ -1031,20 +1118,18 @@ describe("TranscriptEntryList virtualizer layout & overlap regression", () => {
             text: "Astra reply",
             timestamp: "2026-04-17T13:50:05Z",
           },
-          {
-            id: "th-neon",
-            type: "thought",
+          makeThought("th-neon", {
             branchId: "br-tool-only-neon",
-            text: "Thinking before denied MCP tool",
+            startedAt: "2026-04-17T13:50:07Z",
             completedAt: "2026-04-17T13:50:08Z",
+            durationMs: 1000,
             timestamp: "2026-04-17T13:50:07Z",
-          },
+          }),
           makeToolCall("denied-mcp", {
             branchId: "br-tool-only-neon",
             title: "MCP Tool polyglot_list_sessions",
-            kind: "mcp",
+            kind: "other",
             status: "failed",
-            output: "user denied permission",
           }),
           {
             id: "u-unstarted-ds",
@@ -1130,18 +1215,15 @@ describe("TranscriptEntryList virtualizer layout & overlap regression", () => {
             isStreaming: false,
             text: "",
             landedTrace: [
-              {
-                id: "th-solo-1",
-                type: "thought",
-                text: "Attempting MCP list sessions.",
+              makeThought("th-solo-1", {
                 startedAt: "2026-04-17T13:50:01Z",
                 completedAt: "2026-04-17T13:50:03Z",
-              },
+                durationMs: 2000,
+              }),
               makeToolCall("solo-mcp", {
                 title: "MCP Tool polyglot_list_sessions",
-                kind: "mcp",
+                kind: "other",
                 status: "failed",
-                output: "permission denied",
               }),
             ],
           },
@@ -1176,9 +1258,8 @@ describe("TranscriptEntryList virtualizer layout & overlap regression", () => {
             landedTrace: [
               makeToolCall("mg-denied", {
                 title: "MCP Tool polyglot_read_session",
-                kind: "mcp",
+                kind: "other",
                 status: "failed",
-                output: "permission denied",
               }),
             ],
           },
@@ -1201,43 +1282,35 @@ describe("TranscriptEntryList virtualizer layout & overlap regression", () => {
   it("omits thought blocks cleanly when showThoughts is false across mainline, landedTrace, and side branches without mutating entries", () => {
     const entries: TranscriptEntry[] = [
       { type: "user_prompt", id: "u-cot-1", text: "Summarize status" },
-      {
-        type: "thought",
-        id: "th-main-1",
-        text: "Inspecting mainline context",
+      makeThought("th-main-1", {
         startedAt: "2026-12-22T01:00:00Z",
         completedAt: "2026-12-22T01:00:02Z",
-      },
+        durationMs: 2000,
+      }),
       makeToolCall("cot-t1", { title: "Read status.md" }),
-      {
-        type: "thought",
-        id: "th-main-2",
-        text: "Drafting final reply",
+      makeThought("th-main-2", {
         startedAt: "2026-12-22T01:00:03Z",
         completedAt: "2026-12-22T01:00:04Z",
-      },
+        durationMs: 1000,
+      }),
       {
         type: "assistant_message",
         id: "a-cot-1",
         text: "All systems green.",
         landedTrace: [
-          {
-            type: "thought",
-            id: "th-landed-only",
-            text: "Landed thought-only reasoning",
+          makeThought("th-landed-only", {
             startedAt: "2026-12-22T01:00:04Z",
             completedAt: "2026-12-22T01:00:05Z",
-          },
+            durationMs: 1000,
+          }),
         ],
       },
-      {
-        type: "thought",
-        id: "th-branch-1",
+      makeThought("th-branch-1", {
         branchId: "br-cot-1",
-        text: "Side branch private reasoning",
         startedAt: "2026-12-22T01:00:06Z",
         completedAt: "2026-12-22T01:00:07Z",
-      },
+        durationMs: 1000,
+      }),
       {
         type: "assistant_message",
         id: "a-branch-1",

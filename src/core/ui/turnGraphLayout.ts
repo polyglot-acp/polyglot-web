@@ -90,18 +90,45 @@ export interface ComputeTurnGraphLayoutOptions {
   focusedBranchId?: string | null;
 }
 
+function formatThoughtDurationPreview(
+  startedAt?: string,
+  completedAt?: string | null,
+  durationMs?: number | null,
+): string {
+  let ms = typeof durationMs === "number" && durationMs >= 0 ? durationMs : null;
+  if (ms === null && startedAt && completedAt) {
+    const delta = Date.parse(completedAt) - Date.parse(startedAt);
+    if (Number.isFinite(delta) && delta >= 0) ms = delta;
+  }
+  if (ms === null) return "Thought";
+  if (ms < 1000) return `Thought · ${Math.round(ms)}ms`;
+  const seconds = ms / 1000;
+  return seconds < 10
+    ? `Thought · ${seconds.toFixed(1)}s`
+    : `Thought · ${Math.round(seconds)}s`;
+}
+
 function summarizeEntry(entry: TranscriptEntry): string {
   switch (entry.type) {
     case "user_prompt":
     case "assistant_message":
-    case "thought":
       return stripMarkdownForPreview(entry.text).slice(0, 96);
+    case "thought":
+      return formatThoughtDurationPreview(
+        entry.startedAt,
+        entry.completedAt,
+        entry.durationMs,
+      );
     case "tool_call":
       return `${entry.title} (${entry.status})`;
     case "local_shell":
       return `$ ${entry.command}`.slice(0, 96);
     case "provider_handoff":
       return `Switched to ${entry.toAgentName}`;
+    case "compaction":
+      return entry.summary
+        ? stripMarkdownForPreview(entry.summary).slice(0, 96)
+        : `Context compacted (${entry.status})`;
     case "child_completion":
       return `${entry.childTitle || entry.childSessionId} (${entry.status})`.slice(0, 96);
   }

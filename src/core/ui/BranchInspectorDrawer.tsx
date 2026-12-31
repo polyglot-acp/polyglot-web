@@ -22,6 +22,7 @@ import {
 import type {
   BranchPeekResult,
   ComposerAttachment,
+  EntryDetailController,
   SideBranchRecord,
   TranscriptEntry,
 } from "../api/types";
@@ -57,6 +58,7 @@ export interface BranchInspectorDrawerProps {
   isLanding?: boolean;
   initialReopened?: boolean;
   messages: Messages;
+  detailController?: EntryDetailController;
   onOpenChildSession?: (nodeId: string, sessionId: string) => void;
   onClose: () => void;
   onLand?: (branchId: string, options?: { switchAdopted?: boolean }) => void;
@@ -88,6 +90,7 @@ export function BranchInspectorDrawer({
   isLanding = false,
   initialReopened = false,
   messages,
+  detailController,
   onOpenChildSession,
   onClose,
   onLand,
@@ -713,6 +716,7 @@ export function BranchInspectorDrawer({
               workspacePath={workspacePath}
               sessionSettled={!isStreaming}
               messages={messages}
+              detailController={detailController}
               onOpenChildSession={onOpenChildSession}
               onOpenFile={onOpenFile}
               imageResolver={imageResolver}
