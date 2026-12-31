@@ -194,6 +194,16 @@ export function isFastSpeedEnabled(opt: RemoteConfigOption | null): boolean {
   return FAST_SPEED_ENABLED_VALUES.has(opt.currentValue.toLowerCase().trim());
 }
 
+function revokeBlobUrl(url: string | undefined): void {
+  if (
+    url?.startsWith("blob:") &&
+    typeof URL !== "undefined" &&
+    typeof URL.revokeObjectURL === "function"
+  ) {
+    URL.revokeObjectURL(url);
+  }
+}
+
 function WorkflowModeIcon({ id }: { id: ComposerWorkflowModeId }) {
   switch (id) {
     case "goal":
@@ -327,6 +337,7 @@ export function Composer({
   const [shellCompIdx, setShellCompIdx] = useState(0);
   const shellHighlightEpochRef = useRef(0);
   const shellCompEpochRef = useRef(0);
+  const shellCompSelectionRef = useRef<{ start: number; end: number } | null>(null);
   const shellHistoryRef = useRef<Array<{ cmd: string; mode: ComposerShellMode }>>([]);
   const [shellHistoryIdx, setShellHistoryIdx] = useState(-1);
   const shellDraftBeforeHistoryRef = useRef("");
@@ -350,6 +361,7 @@ export function Composer({
   const uploadJobsRef = useRef<
     Map<string, { file: File; transferId: string; controller: AbortController }>
   >(new Map());
+  const ownedBlobUrlsRef = useRef<Map<string, string>>(new Map());
   const dragDepthRef = useRef(0);
   const [isDraggingFiles, setIsDraggingFiles] = useState(false);
 
@@ -502,14 +514,39 @@ export function Composer({
     (a) => a.uploadStatus === "uploading" || a.uploadStatus === "error",
   );
 
+  const invalidateShellCompletionEpoch = useCallback(() => {
+    shellCompEpochRef.current += 1;
+    shellCompSelectionRef.current = null;
+  }, []);
+
+  const clearShellCompletion = useCallback(() => {
+    invalidateShellCompletionEpoch();
+    setShellCompletion(null);
+  }, [invalidateShellCompletionEpoch]);
+
+  const prevShellCompDepsRef = useRef<{
+    value: string;
+    shellMode: ComposerShellMode | null;
+  }>({ value, shellMode });
+
+  useEffect(() => {
+    if (
+      prevShellCompDepsRef.current.value !== value ||
+      prevShellCompDepsRef.current.shellMode !== shellMode
+    ) {
+      prevShellCompDepsRef.current = { value, shellMode };
+      invalidateShellCompletionEpoch();
+    }
+  }, [invalidateShellCompletionEpoch, shellMode, value]);
+
   // Exit shell mode cleanly if leaving a C2C remote session
   useEffect(() => {
     if (!canUseShell && shellMode !== null) {
       setShellMode(null);
       setShellSpans([]);
-      setShellCompletion(null);
+      clearShellCompletion();
     }
-  }, [canUseShell, shellMode]);
+  }, [canUseShell, clearShellCompletion, shellMode]);
 
   const providerMeta =
     PROVIDER_CATALOG.find((p) => p.id === providerId) ?? PROVIDER_CATALOG[0];
@@ -829,6 +866,26 @@ export function Composer({
 
   const onUploadFile = remoteContext?.onUploadFile;
   const onAbortFileTransfer = remoteContext?.onAbortFileTransfer;
+  const onAbortFileTransferRef = useRef(onAbortFileTransfer);
+  onAbortFileTransferRef.current = onAbortFileTransfer;
+
+  useEffect(() => {
+    const uploadJobs = uploadJobsRef.current;
+    const ownedBlobUrls = ownedBlobUrlsRef.current;
+    return () => {
+      shellCompEpochRef.current += 1;
+      shellCompSelectionRef.current = null;
+      for (const job of uploadJobs.values()) {
+        job.controller.abort();
+        onAbortFileTransferRef.current?.(job.transferId);
+      }
+      uploadJobs.clear();
+      for (const url of ownedBlobUrls.values()) {
+        revokeBlobUrl(url);
+      }
+      ownedBlobUrls.clear();
+    };
+  }, []);
 
   const startUploadForAttachment = useCallback(
     (attId: string, file: File, transferId: string) => {
@@ -839,6 +896,7 @@ export function Composer({
         transferId,
         signal: controller.signal,
         onProgress: (percent) => {
+          if (controller.signal.aborted) return;
           setAttachments((prev) =>
             prev.map((a) =>
               a.id === attId ? { ...a, uploadStatus: "uploading", uploadProgress: percent } : a,
@@ -904,6 +962,9 @@ export function Composer({
           isImage && typeof URL !== "undefined" && typeof URL.createObjectURL === "function"
             ? URL.createObjectURL(file)
             : undefined;
+        if (previewUrl?.startsWith("blob:")) {
+          ownedBlobUrlsRef.current.set(id, previewUrl);
+        }
         setAttachments((prev) => [
           ...prev,
           {
@@ -932,14 +993,15 @@ export function Composer({
         uploadJobsRef.current.delete(id);
         onAbortFileTransfer?.(job.transferId);
       }
+      const ownedUrl = ownedBlobUrlsRef.current.get(id);
+      if (ownedUrl) {
+        ownedBlobUrlsRef.current.delete(id);
+        revokeBlobUrl(ownedUrl);
+      }
       setAttachments((prev) => {
         const target = prev.find((a) => a.id === id);
-        if (
-          target?.previewUrl?.startsWith("blob:") &&
-          typeof URL !== "undefined" &&
-          typeof URL.revokeObjectURL === "function"
-        ) {
-          URL.revokeObjectURL(target.previewUrl);
+        if (!ownedUrl) {
+          revokeBlobUrl(target?.previewUrl);
         }
         return prev.filter((a) => a.id !== id);
       });
@@ -1016,7 +1078,7 @@ export function Composer({
     (nextRaw: string, selectionStart: number) => {
       setDismissedSlashToken(null);
       setDismissedMentionKey(null);
-      setShellCompletion(null);
+      clearShellCompletion();
       setShellHistoryIdx(-1);
 
       // 1. `!` / `!!` shell mode entry & escalation (mirrors Desktop composer_bar.dart)
@@ -1057,7 +1119,20 @@ export function Composer({
       onChange(nextRaw);
       setCursorOffset(selectionStart);
     },
-    [canUseShell, onChange, setValueAndCursor, shellMode, workflowMode],
+    [canUseShell, clearShellCompletion, onChange, setValueAndCursor, shellMode, workflowMode],
+  );
+
+  const handleCursorSelectionChange = useCallback(
+    (el: HTMLTextAreaElement) => {
+      const start = el.selectionStart ?? value.length;
+      const end = el.selectionEnd ?? start;
+      setCursorOffset(start);
+      const pendingSel = shellCompSelectionRef.current;
+      if (pendingSel && (start !== pendingSel.start || end !== pendingSel.end)) {
+        clearShellCompletion();
+      }
+    },
+    [clearShellCompletion, value.length],
   );
 
   const handleSelectSlashEntry = useCallback(
@@ -1148,10 +1223,22 @@ export function Composer({
 
   const triggerShellTabCompletion = useCallback(async () => {
     if (!remoteContext?.onCompleteShell) return;
-    const pos = activeRef.current?.selectionStart ?? value.length;
+    const el = activeRef.current;
+    const pos = el?.selectionStart ?? value.length;
+    const end = el?.selectionEnd ?? pos;
     const epoch = ++shellCompEpochRef.current;
-    const res = await remoteContext.onCompleteShell(value, pos);
+    shellCompSelectionRef.current = { start: pos, end };
+    let res: ShellCompletionResult | null | undefined;
+    try {
+      res = await remoteContext.onCompleteShell(value, pos);
+    } catch {
+      if (shellCompEpochRef.current === epoch) {
+        shellCompSelectionRef.current = null;
+      }
+      return;
+    }
     if (shellCompEpochRef.current !== epoch) return;
+    shellCompSelectionRef.current = null;
     if (!res || res.items.length === 0) {
       setShellCompletion(null);
       return;
@@ -1191,7 +1278,7 @@ export function Composer({
           ...shellHistoryRef.current.filter((h) => h.cmd !== cmd),
         ].slice(0, 40);
         setShellHistoryIdx(-1);
-        setShellCompletion(null);
+        clearShellCompletion();
         setShellSpans([]);
         setShellMode(null);
         onChange("");
@@ -1250,6 +1337,12 @@ export function Composer({
         ...(forceInterrupt ? { forceInterrupt: true } : {}),
         ...(activeBroadcast ? { broadcast: activeBroadcast } : {}),
       };
+      invalidateShellCompletionEpoch();
+      // Synchronously relinquish ownership of submitted local blob: URLs before onSubmit,
+      // so a parent unmount in the same React batch never revokes handed-off previews.
+      for (const att of normalizedAttachments) {
+        ownedBlobUrlsRef.current.delete(att.id);
+      }
       setAttachments([]);
       setLatestAddedQuoteId(null);
       setWorkflowMode(null);
@@ -1267,7 +1360,9 @@ export function Composer({
       broadcastSlots,
       busy,
       canDispatchWhileBusy,
+      clearShellCompletion,
       forkContext,
+      invalidateShellCompletionEpoch,
       isDisabledSend,
       isMultiTargetPanelOpen,
       onChange,
@@ -1323,7 +1418,7 @@ export function Composer({
       }
       if (e.key === "Escape") {
         e.preventDefault();
-        setShellCompletion(null);
+        clearShellCompletion();
         return;
       }
     }
@@ -1399,7 +1494,7 @@ export function Composer({
         e.preventDefault();
         setShellMode(null);
         setShellSpans([]);
-        setShellCompletion(null);
+        clearShellCompletion();
         setShellHistoryIdx(-1);
         return;
       }
@@ -1409,6 +1504,7 @@ export function Composer({
         (activeRef.current?.selectionStart ?? 0) === 0
       ) {
         e.preventDefault();
+        clearShellCompletion();
         if (shellMode === "localOnly") {
           setShellMode("agentAware");
         } else {
@@ -1419,6 +1515,7 @@ export function Composer({
       }
       if (e.key === "ArrowUp" && shellHistoryRef.current.length > 0 && !value.includes("\n")) {
         e.preventDefault();
+        clearShellCompletion();
         if (shellHistoryIdx === -1) {
           shellDraftBeforeHistoryRef.current = value;
         }
@@ -1433,6 +1530,7 @@ export function Composer({
       }
       if (e.key === "ArrowDown" && shellHistoryIdx >= 0 && !value.includes("\n")) {
         e.preventDefault();
+        clearShellCompletion();
         const nextIdx = shellHistoryIdx - 1;
         setShellHistoryIdx(nextIdx);
         if (nextIdx < 0) {
@@ -1861,6 +1959,7 @@ export function Composer({
             className={`composer-shell-pill ${isRemoteShell ? "remote" : isLocalOnlyShell ? "private" : "shared"}`}
             title={isLocalOnlyShell ? messages.shellToggleToShared : messages.shellToggleToPrivate}
             onClick={() => {
+              clearShellCompletion();
               setShellMode((m) => (m === "localOnly" ? "agentAware" : "localOnly"));
               activeRef.current?.focus();
             }}
@@ -1885,7 +1984,7 @@ export function Composer({
             onClick={() => {
               setShellMode(null);
               setShellSpans([]);
-              setShellCompletion(null);
+              clearShellCompletion();
               activeRef.current?.focus();
             }}
           >
@@ -2118,8 +2217,8 @@ export function Composer({
           placeholder={placeholder}
           value={value}
           onChange={(e) => handleTextChange(e.target.value, e.target.selectionStart ?? e.target.value.length)}
-          onSelect={(e) => setCursorOffset(e.currentTarget.selectionStart ?? value.length)}
-          onClick={(e) => setCursorOffset(e.currentTarget.selectionStart ?? value.length)}
+          onSelect={(e) => handleCursorSelectionChange(e.currentTarget)}
+          onClick={(e) => handleCursorSelectionChange(e.currentTarget)}
           onPaste={handlePaste}
           onKeyDown={handleKeyDown}
           rows={heroMode ? 3 : 1}
