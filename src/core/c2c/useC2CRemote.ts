@@ -17,7 +17,6 @@ import {
   type PromptAttachmentSummary,
   type PromptDispatchMode,
   type PromptQueueControlAction,
-  type QueuedPromptItem,
   type RemoteApprovalRequest,
   type RemoteSessionHeader,
   type RemoteSessionRef,
@@ -27,21 +26,8 @@ import {
   type ShellCompletionResult,
   type ShellHighlightResult,
   type SideBranchRecord,
-  type SideBranchSummaryIndex,
 } from "../api/types";
-import {
-  buildDemoConfigOptions,
-  buildDemoNodeSkillsList,
-  buildDemoRemoteFileReadResult,
-  buildDemoRemoteSessionState,
-  buildDemoShellComplete,
-  buildDemoShellHighlight,
-} from "../demo/fixtures";
-import {
-  buildAgentNameMap,
-  resolveAgentDisplayName,
-  stripMarkdownForPreview,
-} from "../ui/branchHelpers";
+import { buildDemoRemoteSessionState } from "../demo/fixtures";
 import {
   BYPASS_PERMISSIONS_MODE_ID,
   applyApprovalRequested,
@@ -65,30 +51,21 @@ import {
   mergeNodePresence,
   normalizeConfigOptions,
   prependRemoteEntriesPage,
-  projectAgentConfigOptions,
   shouldResyncFromInventory,
   remoteSessionKey,
   saveCachedNodeAgents,
   upsertNodeSessionHeader,
 } from "./remoteSessionState";
-import {
-  generateTransferId,
-  stripClientAttachmentFields,
-} from "./fileTransfer";
-import { utf8ByteLength } from "../api/catalogProtocol";
+import { stripClientAttachmentFields } from "./fileTransfer";
 import { useC2CDetailStore } from "./c2cDetailStore";
+import { useC2CDemoBranchEngine } from "./c2cDemoBranchEngine";
+import { useC2CDemoSessionEngine } from "./c2cDemoSessionEngine";
+import { useC2CMediaCache } from "./c2cMediaCache";
 import {
-  useC2CMediaCache,
-  type C2CMediaDemoHandlers,
-} from "./c2cMediaCache";
-import {
-  isPermissionOutcomeApproved,
   isUnsupportedBatchLandError,
   nextCredentialScope,
-  toInlineImageResult,
   type CreateRemoteSessionFormInput,
   type CredentialScopeState,
-  type DemoResetUndoRecord,
   type RemoteFilePreviewRequest,
   type RemoteShellInfo,
   type UseC2CRemoteOptions,
@@ -121,7 +98,6 @@ export function useC2CRemote({
   const [runningRemoteShell, setRunningRemoteShell] = useState(false);
   const [remoteShellInfo, setRemoteShellInfo] = useState<RemoteShellInfo | null>(null);
 
-  const demoRemoteAbortRef = useRef<AbortController | null>(null);
   const demoDynamicDetailsRef = useRef<Map<string, SessionEntryDetailResult>>(
     new Map(),
   );
@@ -160,49 +136,25 @@ export function useC2CRemote({
   const activeRemoteWorkspace = activeRemoteSession?.header.workspacePath ?? null;
   const activeRemoteAgentId = activeRemoteSession?.header.agentId ?? null;
 
-  const mediaDemoHandlers = useMemo<C2CMediaDemoHandlers>(
-    () => ({
-      uploadDemoFile: async (file, opts) => {
-        const transferId = opts?.transferId || generateTransferId();
-        opts?.onProgress?.(25);
-        await new Promise((r) => window.setTimeout(r, 80));
-        if (opts?.signal?.aborted) {
-          throw new DOMException("Upload aborted", "AbortError");
-        }
-        opts?.onProgress?.(75);
-        await new Promise((r) => window.setTimeout(r, 80));
-        if (opts?.signal?.aborted) {
-          throw new DOMException("Upload aborted", "AbortError");
-        }
-        opts?.onProgress?.(100);
-        const safeName = (file.name || "attachment.bin").replace(/[^a-zA-Z0-9._-]/g, "_");
-        const mimeType = file.type || "application/octet-stream";
-        return {
-          transferId,
-          resolvedPath: `/tmp/polyglot-demo-transfers/${opts?.sessionId || "_unscoped"}/${transferId}/${safeName}`,
-          displayName: file.name || safeName,
-          sanitizedFilename: safeName,
-          mimeType,
-          byteSize: file.size,
-          sha256: "0".repeat(64),
-          isImage: mimeType.startsWith("image/"),
-        };
-      },
-      readDemoFile: (path, workspacePath) =>
-        buildDemoRemoteFileReadResult(path, workspacePath),
-      loadDemoImage: (path, workspacePath) =>
-        toInlineImageResult(buildDemoRemoteFileReadResult(path, workspacePath)),
-      loadDemoEntryAssetImage: (source) => {
-        const demoFile = buildDemoRemoteFileReadResult(`${source.assetId}.svg`);
-        const res = toInlineImageResult(demoFile);
-        return res.exists && res.src
-          ? { ok: true, src: res.src }
-          : { ok: false, error: res.error ?? "Demo image unavailable" };
-      },
-      listDemoSkills: () => buildDemoNodeSkillsList(),
-    }),
-    [],
-  );
+  const demoSessionEngine = useC2CDemoSessionEngine({
+    locale,
+    deviceName,
+    nodesRef,
+    setNodes,
+    remoteSessionsRef,
+    setRemoteSessionsByKey,
+    demoDynamicDetailsRef,
+  });
+
+  const demoBranchEngine = useC2CDemoBranchEngine({
+    activeRemoteRefCurrent,
+    remoteSessionsRef,
+    setRemoteSessionsByKey,
+    nodesRef,
+    setNodes,
+    onErrorRef,
+    demoDynamicDetailsRef,
+  });
 
   const mediaCache = useC2CMediaCache({
     client,
@@ -215,7 +167,7 @@ export function useC2CRemote({
     remoteSessionsRef,
     hubSocketRef,
     credentialScopeRef,
-    demoHandlers: mediaDemoHandlers,
+    demoHandlers: demoSessionEngine.mediaDemoHandlers,
   });
 
   const detailStore = useC2CDetailStore({
@@ -231,14 +183,6 @@ export function useC2CRemote({
     detailStore.clearAllDetailState();
     mediaCache.clearConnectionScopedMediaCaches();
   }, [detailStore.clearAllDetailState, mediaCache.clearConnectionScopedMediaCaches]);
-
-  // Abort any in-flight Demo simulated turn on hook unmount.
-  useEffect(() => {
-    return () => {
-      demoRemoteAbortRef.current?.abort();
-      demoRemoteAbortRef.current = null;
-    };
-  }, []);
 
   const activeRemoteNode = useMemo(() => {
     if (!activeRemoteRef) return null;
@@ -263,7 +207,6 @@ export function useC2CRemote({
   }, [activeRemoteSession]);
 
   const [landingBranchIds, setLandingBranchIds] = useState<Set<string>>(() => new Set());
-  const demoResetUndoRef = useRef<Map<string, DemoResetUndoRecord>>(new Map());
 
   // Realtime Hub WebSocket lifecycle (presence, inventory, snapshots, deltas, approvals)
   useEffect(() => {
@@ -730,19 +673,21 @@ export function useC2CRemote({
       detailStore.stopSessionDetailControllers(prevRef.nodeId, prevRef.sessionId);
       hubSocketRef.current?.unsubscribeSession(prevRef.nodeId, prevRef.sessionId);
     }
-    demoRemoteAbortRef.current?.abort();
-    demoRemoteAbortRef.current = null;
+    demoSessionEngine.abortDemoTurn();
     activeRemoteRefCurrent.current = null;
     setActiveRemoteRef(null);
     setRemoteShellInfo(null);
     mediaCache.resetPreviewAndCachesOnDetach();
-  }, [detailStore.stopSessionDetailControllers, mediaCache.resetPreviewAndCachesOnDetach]);
+  }, [
+    demoSessionEngine.abortDemoTurn,
+    detailStore.stopSessionDetailControllers,
+    mediaCache.resetPreviewAndCachesOnDetach,
+  ]);
 
   const resetRemote = useCallback(() => {
-    demoRemoteAbortRef.current?.abort();
-    demoRemoteAbortRef.current = null;
+    demoSessionEngine.abortDemoTurn();
     resyncCooldownRef.current = {};
-    demoResetUndoRef.current.clear();
+    demoBranchEngine.clearDemoResetUndo();
     remoteSessionsRef.current = {};
     activeRemoteRefCurrent.current = null;
     clearConnectionScopedCaches();
@@ -759,7 +704,12 @@ export function useC2CRemote({
     setSwitchingProvider(false);
     setRemoteShellInfo(null);
     mediaCache.resetPreviewOnReset();
-  }, [clearConnectionScopedCaches, mediaCache.resetPreviewOnReset]);
+  }, [
+    clearConnectionScopedCaches,
+    demoBranchEngine.clearDemoResetUndo,
+    demoSessionEngine.abortDemoTurn,
+    mediaCache.resetPreviewOnReset,
+  ]);
 
   const selectRemoteSession = useCallback(
     (nodeId: string, sessionId: string) => {
@@ -767,8 +717,7 @@ export function useC2CRemote({
       if (prevRef && (prevRef.nodeId !== nodeId || prevRef.sessionId !== sessionId)) {
         detailStore.stopSessionDetailControllers(prevRef.nodeId, prevRef.sessionId);
         hubSocketRef.current?.unsubscribeSession(prevRef.nodeId, prevRef.sessionId);
-        demoRemoteAbortRef.current?.abort();
-        demoRemoteAbortRef.current = null;
+        demoSessionEngine.abortDemoTurn();
       }
 
       onRemoteSelected();
@@ -782,16 +731,7 @@ export function useC2CRemote({
         ?.sessions?.find((s) => s.id === sessionId);
 
       if (connection?.demoMode) {
-        if (!remoteSessionsRef.current[key]) {
-          const demoState = buildDemoRemoteSessionState(nodeId, sessionId, seedHeader);
-          remoteSessionsRef.current = {
-            ...remoteSessionsRef.current,
-            [key]: demoState,
-          };
-          setRemoteSessionsByKey((prev) =>
-            prev[key] ? prev : { ...prev, [key]: demoState },
-          );
-        }
+        demoSessionEngine.selectDemoSession(nodeId, sessionId, seedHeader);
         return;
       }
 
@@ -994,174 +934,6 @@ export function useC2CRemote({
     [connection, selectRemoteSession, setNodes],
   );
 
-  const runDemoRemoteTurn = useCallback(
-    async (
-      nodeId: string,
-      sessionId: string,
-      prompt: string,
-      opts?: { attachments?: ComposerAttachment[]; workflowModeName?: string },
-    ) => {
-      const key = remoteSessionKey(nodeId, sessionId);
-      const ts = new Date().toISOString();
-      const turnTag = Date.now().toString(36);
-      const userId = `demo_u_${turnTag}`;
-      const thoughtId = `demo_th_${turnTag}`;
-      const msgId = `demo_a_${turnTag}`;
-
-      const applyDemoOps = (ops: Parameters<typeof applySessionDelta>[1]["ops"]) => {
-        setRemoteSessionsByKey((prev) => {
-          const cur = prev[key] ?? buildDemoRemoteSessionState(nodeId, sessionId);
-          let nextEntrySeq = cur.entries.reduce(
-            (max, e) => Math.max(max, e.seq ?? 0),
-            cur.entries.length,
-          );
-          const stampedOps = ops.map((op) => {
-            if (op.op === "entry_append" && op.entry && op.entry.seq === undefined) {
-              nextEntrySeq += 1;
-              return { ...op, entry: { ...op.entry, seq: nextEntrySeq } };
-            }
-            return op;
-          });
-          return {
-            ...prev,
-            [key]: applySessionDelta(cur, {
-              nodeId,
-              sessionId,
-              seq: cur.seq + 1,
-              ops: stampedOps,
-            }),
-          };
-        });
-      };
-
-      const thoughtDetailText =
-        "Routing prompt to local Desktop ACP runtime over C2C relay…";
-      const thoughtBytes = utf8ByteLength(thoughtDetailText);
-      demoDynamicDetailsRef.current.set(thoughtId, {
-        sessionId,
-        target: { kind: "entry", entryId: thoughtId, traceEntryId: null },
-        detailTag: `sha256:${thoughtId}`,
-        notModified: false,
-        resetToStart: false,
-        items: [
-          {
-            kind: "thought",
-            partIndex: 0,
-            partGeneration: `sha256:${thoughtId}`,
-            replaced: false,
-            text: thoughtDetailText,
-            slice: {
-              offsetBytes: 0,
-              lengthBytes: thoughtBytes,
-              totalBytes: thoughtBytes,
-              isComplete: true,
-            },
-          },
-        ],
-        hasMore: false,
-        nextCursor: null,
-      });
-
-      const promptBytes = utf8ByteLength(prompt);
-      applyDemoOps([
-        {
-          op: "entry_append",
-          entry: {
-            type: "user_prompt",
-            id: userId,
-            timestamp: ts,
-            text: prompt,
-            textSlice: {
-              offsetBytes: 0,
-              lengthBytes: promptBytes,
-              totalBytes: promptBytes,
-              isComplete: true,
-            },
-            ...(opts?.workflowModeName ? { invokedSkillLabel: opts.workflowModeName } : {}),
-            ...(opts?.attachments?.length
-              ? {
-                  attachments: opts.attachments.map((att) => ({
-                    kind: att.kind,
-                    displayName: att.displayName,
-                    path: att.path ?? att.relativePath ?? null,
-                  })),
-                }
-              : {}),
-          },
-        },
-        { op: "status_update", status: "running", activityState: "thinking" },
-        {
-          op: "entry_append",
-          entry: {
-            type: "thought",
-            id: thoughtId,
-            timestamp: ts,
-            startedAt: ts,
-            completedAt: null,
-            durationMs: null,
-            detailTag: `sha256:${thoughtId}`,
-            details: [{ kind: "thought", byteSize: thoughtBytes, count: 1 }],
-          },
-        },
-      ]);
-
-      const ac = new AbortController();
-      demoRemoteAbortRef.current = ac;
-
-      await new Promise((r) => window.setTimeout(r, 80));
-      if (ac.signal.aborted) return;
-
-      applyDemoOps([
-        { op: "entry_finalize", entryId: thoughtId, completedAt: new Date().toISOString() },
-        {
-          op: "entry_append",
-          entry: {
-            type: "assistant_message",
-            id: msgId,
-            timestamp: new Date().toISOString(),
-            agentId: "codex",
-            modelLabel: "gpt-5-codex",
-            isStreaming: true,
-            text: "",
-            textSlice: {
-              offsetBytes: 0,
-              lengthBytes: 0,
-              totalBytes: 0,
-              isComplete: true,
-            },
-          },
-        },
-      ]);
-
-      const reply =
-        locale === "zh"
-          ? `已在 **Home Desktop (C2C)** 节点执行远程指令：\n\n> ${prompt}\n\n所有增量均通过 \`session.delta\` 实时流回浏览器工作台。`
-          : `Executed remotely on **Home Desktop (C2C)**:\n\n> ${prompt}\n\nDeltas stream in realtime via \`session.delta\`.`;
-
-      const step = 20;
-      for (let i = 0; i < reply.length; i += step) {
-        if (ac.signal.aborted) break;
-        applyDemoOps([
-          {
-            op: "text_append",
-            entryId: msgId,
-            field: "text",
-            delta: reply.slice(i, i + step),
-            isStreaming: true,
-          },
-        ]);
-        await new Promise((r) => window.setTimeout(r, 12));
-      }
-
-      applyDemoOps([
-        { op: "entry_finalize", entryId: msgId, isStreaming: false, turnDurationMs: 420 },
-        { op: "status_update", status: "idle", activityState: "idle" },
-      ]);
-      demoRemoteAbortRef.current = null;
-    },
-    [locale],
-  );
-
   const sendRemotePrompt = useCallback(
     async (
       prompt: string,
@@ -1194,48 +966,14 @@ export function useC2CRemote({
       onErrorRef.current(null);
 
       if (connection.demoMode) {
-        const key = remoteSessionKey(target.nodeId, target.sessionId);
-        if (!opts?.targetRef && isRemoteBusy && effectiveDispatchMode === "enqueue") {
-          const newItem: QueuedPromptItem = {
-            id: `demo_q_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
-            text: prompt,
-            ...(opts?.workflowModeName ? { workflowModeName: opts.workflowModeName } : {}),
-            senderDeviceName: deviceName || "Polyglot Web",
-            createdAt: new Date().toISOString(),
-          };
-          setRemoteSessionsByKey((prev) => {
-            const cur =
-              prev[key] ??
-              buildDemoRemoteSessionState(target.nodeId, target.sessionId);
-            const nextQueue = [...cur.queuedPrompts, newItem];
-            return {
-              ...prev,
-              [key]: applySessionDelta(cur, {
-                nodeId: target.nodeId,
-                sessionId: target.sessionId,
-                seq: cur.seq + 1,
-                ops: [
-                  {
-                    op: "queue_replace",
-                    queuedPrompts: nextQueue,
-                    isPaused: cur.isQueuePaused,
-                    pauseReason: cur.queuePauseReason ?? null,
-                  },
-                ],
-              }),
-            };
-          });
-          return true;
-        }
-        if (!opts?.targetRef && isRemoteBusy && effectiveDispatchMode === "steer") {
-          demoRemoteAbortRef.current?.abort();
-          demoRemoteAbortRef.current = null;
-          if (!prompt.trim() && effectiveForceInterrupt) {
-            return true;
-          }
-        }
-        await runDemoRemoteTurn(target.nodeId, target.sessionId, prompt, opts);
-        return true;
+        return demoSessionEngine.sendDemoPrompt(
+          target,
+          prompt,
+          opts,
+          isRemoteBusy,
+          effectiveDispatchMode,
+          effectiveForceInterrupt,
+        );
       }
 
       try {
@@ -1271,9 +1009,10 @@ export function useC2CRemote({
       activeRemoteRef,
       activeRemoteSession?.steerPhase,
       connection,
+      demoSessionEngine.sendDemoPrompt,
       deviceName,
       isRemoteBusy,
-      runDemoRemoteTurn,
+      mediaCache.recordPendingSentImages,
     ],
   );
 
@@ -1298,49 +1037,7 @@ export function useC2CRemote({
       onErrorRef.current(null);
 
       if (connection.demoMode) {
-        const key = remoteSessionKey(target.nodeId, target.sessionId);
-        setRemoteSessionsByKey((prev) => {
-          const cur = prev[key];
-          if (!cur) return prev;
-          let nextQueue = [...cur.queuedPrompts];
-          let nextPaused = cur.isQueuePaused;
-          let nextReason = cur.queuePauseReason ?? null;
-
-          if (action === "pause") {
-            nextPaused = true;
-            nextReason = opts?.pauseReason ?? "manual";
-          } else if (action === "resume") {
-            nextPaused = false;
-            nextReason = null;
-          } else if (action === "clear") {
-            nextQueue = [];
-            nextPaused = false;
-            nextReason = null;
-          } else if (action === "remove" && opts?.itemId) {
-            nextQueue = nextQueue.filter((q) => q.id !== opts.itemId);
-          } else if (action === "update" && opts?.itemId && opts.text !== undefined) {
-            nextQueue = nextQueue.map((q) =>
-              q.id === opts.itemId ? { ...q, text: opts.text! } : q,
-            );
-          }
-
-          return {
-            ...prev,
-            [key]: applySessionDelta(cur, {
-              nodeId: target.nodeId,
-              sessionId: target.sessionId,
-              seq: cur.seq + 1,
-              ops: [
-                {
-                  op: "queue_replace",
-                  queuedPrompts: nextQueue,
-                  isPaused: nextPaused,
-                  pauseReason: nextReason,
-                },
-              ],
-            }),
-          };
-        });
+        demoSessionEngine.controlDemoQueue(target, action, opts);
         return true;
       }
 
@@ -1365,7 +1062,7 @@ export function useC2CRemote({
         return false;
       }
     },
-    [connection],
+    [connection, demoSessionEngine.controlDemoQueue],
   );
 
   const runRemoteShell = useCallback(
@@ -1378,69 +1075,7 @@ export function useC2CRemote({
       const workspacePath = remoteSessionsRef.current[key]?.header.workspacePath;
 
       if (connection.demoMode) {
-        const ts = new Date().toISOString();
-        const shellId = `demo_sh_${Date.now().toString(36)}`;
-        const stdout = trimmed.startsWith("git status")
-          ? "## main...origin/main\n M internal/auth/ws_tickets.go\n"
-          : `[demo ${sharedWithAgent ? "! shared" : "!! private"}] executed: ${trimmed}\n`;
-        const outBytes = utf8ByteLength(stdout);
-        demoDynamicDetailsRef.current.set(shellId, {
-          sessionId: target.sessionId,
-          target: { kind: "entry", entryId: shellId, traceEntryId: null },
-          detailTag: `sha256:${shellId}`,
-          notModified: false,
-          resetToStart: false,
-          items: [
-            {
-              kind: "shell_stdout",
-              partIndex: 0,
-              partGeneration: `sha256:${shellId}`,
-              replaced: false,
-              data: stdout,
-              slice: {
-                offsetBytes: 0,
-                lengthBytes: outBytes,
-                totalBytes: outBytes,
-                isComplete: true,
-              },
-            },
-          ],
-          hasMore: false,
-          nextCursor: null,
-        });
-        setRemoteSessionsByKey((prev) => {
-          const cur = prev[key] ?? buildDemoRemoteSessionState(target.nodeId, target.sessionId);
-          const nextEntrySeq =
-            cur.entries.reduce((max, e) => Math.max(max, e.seq ?? 0), cur.entries.length) + 1;
-          return {
-            ...prev,
-            [key]: applySessionDelta(cur, {
-              nodeId: target.nodeId,
-              sessionId: target.sessionId,
-              seq: cur.seq + 1,
-              ops: [
-                {
-                  op: "entry_append",
-                  entry: {
-                    type: "local_shell",
-                    id: shellId,
-                    seq: nextEntrySeq,
-                    timestamp: ts,
-                    command: trimmed,
-                    workingDirectory: workspacePath || "/workspace/polyglot-server",
-                    sharedWithAgent,
-                    contextDelivered: sharedWithAgent,
-                    exitCode: 0,
-                    isRunning: false,
-                    durationMs: 42,
-                    detailTag: `sha256:${shellId}`,
-                    details: [{ kind: "shell_stdout", byteSize: outBytes, count: 1 }],
-                  },
-                },
-              ],
-            }),
-          };
-        });
+        demoSessionEngine.runDemoShell(target, trimmed, sharedWithAgent, workspacePath);
         return true;
       }
 
@@ -1467,7 +1102,7 @@ export function useC2CRemote({
         setRunningRemoteShell(false);
       }
     },
-    [connection],
+    [connection, demoSessionEngine.runDemoShell],
   );
 
   const highlightNodeShell = useCallback(
@@ -1478,7 +1113,7 @@ export function useC2CRemote({
     ): Promise<ShellHighlightResult> => {
       if (!nodeId || !connection) return { spans: [] };
       if (connection.demoMode) {
-        const res = buildDemoShellHighlight(command);
+        const res = demoSessionEngine.highlightDemoShell(command);
         setRemoteShellInfo({ platform: res.platform, shellName: res.shellName });
         return res;
       }
@@ -1500,7 +1135,7 @@ export function useC2CRemote({
         return { spans: [] };
       }
     },
-    [connection],
+    [connection, demoSessionEngine.highlightDemoShell],
   );
 
   const highlightRemoteShell = useCallback(
@@ -1530,7 +1165,7 @@ export function useC2CRemote({
       };
       if (!nodeId || !connection) return empty;
       if (connection.demoMode) {
-        return buildDemoShellComplete(command, cursorOffset);
+        return demoSessionEngine.completeDemoShell(command, cursorOffset);
       }
       const socket = hubSocketRef.current;
       if (!socket || socket.getStatus() !== "connected") {
@@ -1678,22 +1313,7 @@ export function useC2CRemote({
   const cancelRemoteTurn = useCallback(() => {
     if (!activeRemoteRef) return;
     if (connection?.demoMode) {
-      demoRemoteAbortRef.current?.abort();
-      demoRemoteAbortRef.current = null;
-      const key = remoteSessionKey(activeRemoteRef.nodeId, activeRemoteRef.sessionId);
-      setRemoteSessionsByKey((prev) => {
-        const cur = prev[key];
-        if (!cur) return prev;
-        return {
-          ...prev,
-          [key]: applySessionDelta(cur, {
-            nodeId: activeRemoteRef.nodeId,
-            sessionId: activeRemoteRef.sessionId,
-            seq: cur.seq + 1,
-            ops: [{ op: "status_update", status: "idle", activityState: "idle" }],
-          }),
-        };
-      });
+      demoSessionEngine.cancelDemoTurn(activeRemoteRef);
       return;
     }
     try {
@@ -1701,7 +1321,7 @@ export function useC2CRemote({
     } catch (err) {
       onErrorRef.current(err instanceof Error ? err.message : "Failed to cancel remote turn");
     }
-  }, [activeRemoteRef, connection?.demoMode]);
+  }, [activeRemoteRef, connection?.demoMode, demoSessionEngine.cancelDemoTurn]);
 
   const decideApproval = useCallback(
     (approval: RemoteApprovalRequest, outcome: ApprovalOutcome) => {
@@ -1710,96 +1330,7 @@ export function useC2CRemote({
       onErrorRef.current(null);
 
       if (connection.demoMode) {
-        const key = remoteSessionKey(nodeId, approval.sessionId);
-        setRemoteSessionsByKey((prev) => {
-          const cur = prev[key];
-          if (!cur) return prev;
-          let next = applyApprovalResolved(cur, approval.approvalId);
-          const approved = isPermissionOutcomeApproved(approval, outcome);
-          const demoShellId = `demo_sh_appr_${Date.now()}`;
-          if (approved) {
-            const out = "## main...origin/main\n 0 files changed";
-            const outBytes = utf8ByteLength(out);
-            demoDynamicDetailsRef.current.set(demoShellId, {
-              sessionId: approval.sessionId,
-              target: { kind: "entry", entryId: demoShellId, traceEntryId: null },
-              detailTag: `sha256:${demoShellId}`,
-              notModified: false,
-              resetToStart: false,
-              items: [
-                {
-                  kind: "shell_stdout",
-                  partIndex: 0,
-                  partGeneration: `sha256:${demoShellId}`,
-                  replaced: false,
-                  data: out,
-                  slice: {
-                    offsetBytes: 0,
-                    lengthBytes: outBytes,
-                    totalBytes: outBytes,
-                    isComplete: true,
-                  },
-                },
-              ],
-              hasMore: false,
-              nextCursor: null,
-            });
-          }
-          const nextEntrySeq =
-            next.entries.reduce((max, e) => Math.max(max, e.seq ?? 0), next.entries.length) + 1;
-          next = applySessionDelta(next, {
-            nodeId,
-            sessionId: approval.sessionId,
-            seq: next.seq + 1,
-            ops: [
-              ...(approved
-                ? [
-                    {
-                      op: "entry_append" as const,
-                      entry: {
-                        type: "local_shell" as const,
-                        id: demoShellId,
-                        seq: nextEntrySeq,
-                        timestamp: new Date().toISOString(),
-                        command: approval.permission?.commandPreview || "git status -sb",
-                        workingDirectory: "/workspace/polyglot-server",
-                        sharedWithAgent: true,
-                        contextDelivered: true,
-                        exitCode: 0,
-                        isRunning: false,
-                        durationMs: 42,
-                        detailTag: `sha256:${demoShellId}`,
-                        details: [
-                          {
-                            kind: "shell_stdout" as const,
-                            byteSize: 38,
-                            count: 1,
-                          },
-                        ],
-                      },
-                    },
-                  ]
-                : []),
-              { op: "status_update", status: "idle", activityState: "idle" },
-            ],
-          });
-          return { ...prev, [key]: next };
-        });
-        setNodes((prev) =>
-          prev.map((n) =>
-            n.nodeId === nodeId
-              ? {
-                  ...n,
-                  pendingApprovalCount: Math.max(0, (n.pendingApprovalCount ?? 1) - 1),
-                  sessions: (n.sessions ?? []).map((s) =>
-                    s.id === approval.sessionId
-                      ? { ...s, status: "idle", hasPendingPermission: false }
-                      : s,
-                  ),
-                }
-              : n,
-          ),
-        );
+        demoSessionEngine.decideDemoApproval(nodeId, approval, outcome);
         return;
       }
 
@@ -1978,48 +1509,11 @@ export function useC2CRemote({
         node?.agents?.find((a) => a.id === targetAgentId)?.name || targetAgentId;
 
       if (connection.demoMode) {
-        const nextConfigOptions = buildDemoConfigOptions(targetAgentId);
-        const summary = extractHeaderConfigSummary(nextConfigOptions);
-        setRemoteSessionsByKey((prev) => {
-          const cur = prev[key];
-          if (!cur) return prev;
-          const handoffApplied = applySessionDelta(cur, {
-            nodeId: target.nodeId,
-            sessionId: target.sessionId,
-            seq: cur.seq + 1,
-            ops: [
-              {
-                op: "entry_append",
-                entry: {
-                  type: "provider_handoff",
-                  id: `demo_ho_${Date.now()}`,
-                  seq:
-                    cur.entries.reduce(
-                      (max, e) => Math.max(max, e.seq ?? 0),
-                      cur.entries.length,
-                    ) + 1,
-                  timestamp: new Date().toISOString(),
-                  fromAgentId,
-                  toAgentId: targetAgentId,
-                  toAgentName: targetAgentName,
-                  toModelLabel: summary.currentModelLabel ?? null,
-                },
-              },
-              {
-                op: "config_options_replace",
-                configOptions: nextConfigOptions,
-              },
-            ],
-          });
-          return { ...prev, [key]: handoffApplied };
-        });
-        setNodes((prev) =>
-          upsertNodeSessionHeader(prev, target.nodeId, {
-            id: target.sessionId,
-            nodeId: target.nodeId,
-            agentId: targetAgentId,
-            ...summary,
-          }),
+        demoSessionEngine.switchDemoProvider(
+          target,
+          fromAgentId,
+          targetAgentId,
+          targetAgentName,
         );
         return;
       }
@@ -2144,47 +1638,11 @@ export function useC2CRemote({
       try {
         const title = trimmed.length > 48 ? `${trimmed.slice(0, 48)}…` : trimmed || undefined;
         if (connection.demoMode) {
-          const sessionId = `sess_demo_${Date.now()}`;
-          const demoNode = nodesRef.current.find((n) => n.nodeId === input.nodeId);
-          const demoAgent = demoNode?.agents?.find((a) => a.id === (input.agentId || "codex"));
-          const projectedOpts = demoAgent?.configOptions?.length
-            ? projectAgentConfigOptions(demoAgent, {
-                modelId: input.modelId,
-                thoughtLevel: input.thoughtLevel,
-                modeId: input.modeId,
-              })
-            : buildDemoConfigOptions(input.agentId || "codex");
-          const summary = extractHeaderConfigSummary(projectedOpts);
-          const createdHeader: RemoteSessionHeader = {
-            id: sessionId,
-            nodeId: input.nodeId,
-            title: title || "New Desktop Session",
-            projectId: input.projectId,
-            workspacePath: input.workspacePath || "/workspace/polyglot-server",
-            worktreeBranch: "main",
-            agentId: input.agentId || "codex",
-            status: "idle",
-            entryCount: 0,
-            ...summary,
-            ...(input.modeId === BYPASS_PERMISSIONS_MODE_ID
-              ? { currentModeId: BYPASS_PERMISSIONS_MODE_ID }
-              : {}),
-          };
-          setNodes((prev) => upsertNodeSessionHeader(prev, input.nodeId, createdHeader));
-          const key = remoteSessionKey(input.nodeId, sessionId);
-          setRemoteSessionsByKey((prev) => ({
-            ...prev,
-            [key]: {
-              ...buildDemoRemoteSessionState(input.nodeId, sessionId, createdHeader),
-              configOptions: projectedOpts,
-            },
-          }));
-          selectRemoteSession(input.nodeId, sessionId);
-          await runDemoRemoteTurn(input.nodeId, sessionId, input.prompt, {
-            attachments: input.attachments,
-            workflowModeName: input.workflowModeName,
-          });
-          return true;
+          return await demoSessionEngine.createAndSendDemoPrompt(
+            input,
+            title,
+            selectRemoteSession,
+          );
         }
 
         const socket = hubSocketRef.current;
@@ -2236,7 +1694,14 @@ export function useC2CRemote({
         setCreatingRemoteNodeId(null);
       }
     },
-    [connection, deviceName, runDemoRemoteTurn, selectRemoteSession, setNodes],
+    [
+      connection,
+      demoSessionEngine.createAndSendDemoPrompt,
+      deviceName,
+      mediaCache.recordPendingSentImages,
+      selectRemoteSession,
+      setNodes,
+    ],
   );
 
   const createAndRunRemoteShell = useCallback(
@@ -2261,84 +1726,11 @@ export function useC2CRemote({
       try {
         const title = `! ${trimmed}`.slice(0, 56);
         if (connection.demoMode) {
-          const sessionId = `sess_demo_${Date.now()}`;
-          const createdHeader: RemoteSessionHeader = {
-            id: sessionId,
-            nodeId: input.nodeId,
+          return demoSessionEngine.createAndRunDemoShell(
+            input,
             title,
-            projectId: input.projectId,
-            workspacePath: input.workspacePath || "/workspace/polyglot-server",
-            worktreeBranch: "main",
-            agentId: input.agentId || "codex",
-            status: "idle",
-            entryCount: 0,
-          };
-          setNodes((prev) => upsertNodeSessionHeader(prev, input.nodeId, createdHeader));
-          const key = remoteSessionKey(input.nodeId, sessionId);
-          const base = buildDemoRemoteSessionState(input.nodeId, sessionId, createdHeader);
-          const demoShellId = `demo_sh_${Date.now().toString(36)}`;
-          const stdout = trimmed.startsWith("git status")
-            ? "## main...origin/main\n M internal/auth/ws_tickets.go\n"
-            : `[demo ${input.sharedWithAgent ? "! shared" : "!! private"}] executed: ${trimmed}\n`;
-          const outBytes = utf8ByteLength(stdout);
-          demoDynamicDetailsRef.current.set(demoShellId, {
-            sessionId,
-            target: { kind: "entry", entryId: demoShellId, traceEntryId: null },
-            detailTag: `sha256:${demoShellId}`,
-            notModified: false,
-            resetToStart: false,
-            items: [
-              {
-                kind: "shell_stdout",
-                partIndex: 0,
-                partGeneration: `sha256:${demoShellId}`,
-                replaced: false,
-                data: stdout,
-                slice: {
-                  offsetBytes: 0,
-                  lengthBytes: outBytes,
-                  totalBytes: outBytes,
-                  isComplete: true,
-                },
-              },
-            ],
-            hasMore: false,
-            nextCursor: null,
-          });
-          setRemoteSessionsByKey((prev) => ({
-            ...prev,
-            [key]: applySessionDelta(base, {
-              nodeId: input.nodeId,
-              sessionId,
-              seq: base.seq + 1,
-              ops: [
-                {
-                  op: "entry_append",
-                  entry: {
-                    type: "local_shell",
-                    id: demoShellId,
-                    seq:
-                      base.entries.reduce(
-                        (max, e) => Math.max(max, e.seq ?? 0),
-                        base.entries.length,
-                      ) + 1,
-                    timestamp: new Date().toISOString(),
-                    command: trimmed,
-                    workingDirectory: createdHeader.workspacePath || "/workspace/polyglot-server",
-                    sharedWithAgent: input.sharedWithAgent,
-                    contextDelivered: input.sharedWithAgent,
-                    exitCode: 0,
-                    isRunning: false,
-                    durationMs: 42,
-                    detailTag: `sha256:${demoShellId}`,
-                    details: [{ kind: "shell_stdout", byteSize: outBytes, count: 1 }],
-                  },
-                },
-              ],
-            }),
-          }));
-          selectRemoteSession(input.nodeId, sessionId);
-          return true;
+            selectRemoteSession,
+          );
         }
 
         const socket = hubSocketRef.current;
@@ -2392,35 +1784,7 @@ export function useC2CRemote({
   // ADR 0007 — Side Branches & Mainline Epoch C2C Actions (+ Demo Simulation)
   // ============================================================================
 
-  const updateActiveSessionDemo = useCallback(
-    (
-      updater: (session: RemoteSessionState) => RemoteSessionState,
-    ): RemoteSessionState | null => {
-      const ref = activeRemoteRefCurrent.current;
-      if (!ref) return null;
-      const key = remoteSessionKey(ref.nodeId, ref.sessionId);
-      const base = remoteSessionsRef.current[key];
-      if (!base) return null;
-      const next = updater(base);
-      if (next !== base) {
-        remoteSessionsRef.current = {
-          ...remoteSessionsRef.current,
-          [key]: next,
-        };
-        setRemoteSessionsByKey((prev) => ({ ...prev, [key]: next }));
-        setNodes((prev) =>
-          upsertNodeSessionHeader(prev, ref.nodeId, {
-            id: ref.sessionId,
-            nodeId: ref.nodeId,
-            activeBranchCount: countActiveBranches(next.sideBranches),
-            mainlineEpoch: next.mainlineEpoch ?? next.header.mainlineEpoch ?? 0,
-          }),
-        );
-      }
-      return next;
-    },
-    [setNodes],
-  );
+  const { updateActiveSessionDemo } = demoBranchEngine;
 
   const broadcastBranches = useCallback(
     async (input: {
@@ -2442,175 +1806,14 @@ export function useC2CRemote({
         typeof input.autoLand === "boolean" ? input.autoLand : returnPolicy === "direct";
 
       if (connection?.demoMode) {
-        const nowMs = Date.now();
-        const nowIso = new Date(nowMs).toISOString();
-        const key = remoteSessionKey(ref.nodeId, ref.sessionId);
-        const cur = remoteSessionsRef.current[key];
-        if (!cur) return null;
-        const epoch = cur.mainlineEpoch ?? cur.header.mainlineEpoch ?? 0;
-        const anchorId = input.anchorEntryId || `demo-anchor-${nowMs}`;
-        const createdBranches: SideBranchRecord[] = [];
-        const newEntries: RemoteSessionState["entries"] = [];
-
-        if (!input.anchorEntryId) {
-          newEntries.push({
-            type: "user_prompt",
-            id: anchorId,
-            timestamp: nowIso,
-            text: trimmed,
-            ...(input.attachments?.length ? { attachments: input.attachments } : {}),
-          });
-        }
-
-        const demoNode = nodesRef.current.find((n) => n.nodeId === ref.nodeId);
-        const demoAgentNames = buildAgentNameMap(demoNode?.agents);
-        const sharedMergeGroupId =
-          autoLand && cappedTargets.length >= 2 ? `demo-mg-${nowMs}` : null;
-
-        cappedTargets.forEach((target, idx) => {
-          const branchId = `demo-br-${nowMs}-${idx}`;
-          const replyId = `demo-br-msg-${nowMs}-${idx}`;
-          const summaryId = `demo-land-${nowMs}-${idx}`;
-          const modelId = target.configOverrides?.model || undefined;
-          const effort = target.configOverrides?.thought_level || undefined;
-          const agentObj = demoNode?.agents?.find((a) => a.id === target.agentProfileId);
-          const modelOpt = agentObj?.configOptions?.find((o) => o.category === "model" || o.id === "model");
-          const modelLabel =
-            (modelId && modelOpt?.options.find((c) => c.value === modelId)?.name) ||
-            modelId ||
-            modelOpt?.options.find((c) => c.value === modelOpt.currentValue)?.name ||
-            undefined;
-          const displayAgent =
-            target.title ||
-            modelLabel ||
-            resolveAgentDisplayName(target.agentProfileId, demoAgentNames);
-          const replyText =
-            `### ${displayAgent} perspective\n\n` +
-            `Evaluated **"${trimmed.slice(0, 80)}"** on isolated side branch \`${branchId}\`.\n\n` +
-            `- **Policy**: \`${returnPolicy}\`${effort ? ` · **Effort**: \`${effort}\`` : ""}\n` +
-            `- **Recommendation**: Keep mainline linear and adopt selectively or combine findings across peers.`;
-          const startedIso = new Date(nowMs - (1100 + idx * 240)).toISOString();
-          const turnDurationMs = 1100 + idx * 240;
-          const turnUsage = {
-            inputTokens: 480 + idx * 65,
-            outputTokens: 142 + idx * 18,
-            totalTokens: 622 + idx * 83,
-          };
-
-          const thoughtId = `demo-br-th-${nowMs}-${idx}`;
-          const thoughtText = `Inspecting workspace state for **${displayAgent}** before drafting side-branch recommendation.`;
-          const thoughtBytes = utf8ByteLength(thoughtText);
-          demoDynamicDetailsRef.current.set(thoughtId, {
-            sessionId: ref.sessionId,
-            target: { kind: "entry", entryId: thoughtId, traceEntryId: null },
-            detailTag: `sha256:${thoughtId}`,
-            notModified: false,
-            resetToStart: false,
-            items: [
-              {
-                kind: "thought",
-                partIndex: 0,
-                partGeneration: `sha256:${thoughtId}`,
-                replaced: false,
-                text: thoughtText,
-                slice: {
-                  offsetBytes: 0,
-                  lengthBytes: thoughtBytes,
-                  totalBytes: thoughtBytes,
-                  isComplete: true,
-                },
-              },
-            ],
-            hasMore: false,
-            nextCursor: null,
-          });
-          newEntries.push(
-            {
-              type: "thought",
-              id: thoughtId,
-              timestamp: startedIso,
-              startedAt: startedIso,
-              completedAt: nowIso,
-              durationMs: turnDurationMs,
-              agentId: target.agentProfileId,
-              modelId,
-              modelLabel,
-              branchId,
-              detailTag: `sha256:${thoughtId}`,
-              details: [{ kind: "thought", byteSize: thoughtBytes, count: 1 }],
-            },
-            {
-              type: "assistant_message",
-              id: replyId,
-              timestamp: nowIso,
-              agentId: target.agentProfileId,
-              modelId,
-              modelLabel,
-              turnDurationMs,
-              turnUsage,
-              branchId,
-              isStreaming: false,
-              text: replyText,
-            },
-          );
-
-          const branch: SideBranchRecord = {
-            branchId,
-            anchorEntryId: anchorId,
-            agentProfileId: target.agentProfileId,
-            status: autoLand ? "landed" : "active",
-            mainlineEpoch: epoch,
-            title: target.title ?? (modelLabel ? `${modelLabel}${effort ? ` · ${effort}` : ""}` : null),
-            worktreePath: target.worktreePath ?? null,
-            summaryEntryId: autoLand ? summaryId : null,
-            ...(sharedMergeGroupId ? { mergeGroupId: sharedMergeGroupId } : {}),
-            returnPolicy,
-            ...(autoLand ? { landedBy: "auto" as const } : {}),
-            turnStatus: "idle",
-            createdAt: nowIso,
-            updatedAt: nowIso,
-          };
-          createdBranches.push(branch);
-
-          if (autoLand) {
-            newEntries.push({
-              type: "assistant_message",
-              id: summaryId,
-              timestamp: nowIso,
-              agentId: target.agentProfileId,
-              modelId,
-              modelLabel,
-              turnDurationMs,
-              turnUsage,
-              summaryOfBranchId: branchId,
-              ...(sharedMergeGroupId ? { mergeGroupId: sharedMergeGroupId } : {}),
-              landedBy: "auto",
-              isStreaming: false,
-              text: replyText,
-            });
-          }
+        return demoBranchEngine.broadcastBranchesDemo(ref, {
+          prompt: trimmed,
+          targets: cappedTargets,
+          anchorEntryId: input.anchorEntryId,
+          autoLand,
+          returnPolicy,
+          attachments: input.attachments,
         });
-
-        updateActiveSessionDemo((session) => {
-          const nextBranches = [...(session.sideBranches ?? []), ...createdBranches];
-          return {
-            ...session,
-            seq: session.seq + 1,
-            entries: [...session.entries, ...newEntries],
-            sideBranches: nextBranches,
-            header: {
-              ...session.header,
-              activeBranchCount: countActiveBranches(nextBranches),
-            },
-          };
-        });
-
-        return {
-          sessionId: ref.sessionId,
-          anchorEntryId: anchorId,
-          mainlineEpoch: epoch,
-          branches: createdBranches,
-        };
       }
 
       const socket = hubSocketRef.current;
@@ -2637,7 +1840,7 @@ export function useC2CRemote({
         return null;
       }
     },
-    [connection?.demoMode, updateActiveSessionDemo],
+    [connection?.demoMode, demoBranchEngine.broadcastBranchesDemo],
   );
 
   const createAndBroadcastRemotePrompt = useCallback(
@@ -2666,39 +1869,12 @@ export function useC2CRemote({
         const primaryAgent = input.agentId ?? input.targets[0]?.agentProfileId ?? "codex";
         let sessionId: string;
         if (connection.demoMode) {
-          sessionId = `sess_demo_${Date.now()}`;
-          const demoNode = nodesRef.current.find((n) => n.nodeId === input.nodeId);
-          const demoAgent = demoNode?.agents?.find((a) => a.id === primaryAgent);
-          const projectedOpts = demoAgent?.configOptions?.length
-            ? projectAgentConfigOptions(demoAgent, {
-                modelId: input.modelId,
-                thoughtLevel: input.thoughtLevel,
-                modeId: input.modeId,
-              })
-            : buildDemoConfigOptions(primaryAgent);
-          const summary = extractHeaderConfigSummary(projectedOpts);
-          const createdHeader: RemoteSessionHeader = {
-            id: sessionId,
-            nodeId: input.nodeId,
+          sessionId = demoBranchEngine.createDemoSessionForBroadcast(
+            input,
             title,
-            projectId: input.projectId,
-            workspacePath: input.workspacePath || "/workspace/polyglot-server",
-            worktreeBranch: "main",
-            agentId: primaryAgent,
-            status: "idle",
-            entryCount: 0,
-            ...summary,
-          };
-          const initialState: RemoteSessionState = {
-            ...createInitialRemoteSessionState(input.nodeId, sessionId, createdHeader),
-            loading: false,
-            configOptions: projectedOpts,
-          };
-          const key = remoteSessionKey(input.nodeId, sessionId);
-          remoteSessionsRef.current = { ...remoteSessionsRef.current, [key]: initialState };
-          setNodes((prev) => upsertNodeSessionHeader(prev, input.nodeId, createdHeader));
-          setRemoteSessionsByKey((prev) => ({ ...prev, [key]: initialState }));
-          selectRemoteSession(input.nodeId, sessionId);
+            primaryAgent,
+            selectRemoteSession,
+          );
         } else {
           const socket = hubSocketRef.current;
           if (!socket) throw new Error("Hub WebSocket is not connected.");
@@ -2861,85 +2037,7 @@ export function useC2CRemote({
       if (!ref || !branchId || !trimmed) return;
 
       if (connection?.demoMode) {
-        const nowIso = new Date().toISOString();
-        const thoughtId = `demo-br-t-${Date.now()}`;
-        const thoughtText =
-          "Cross-checking branch context against mainline anchor before answering follow-up.";
-        const thoughtBytes = utf8ByteLength(thoughtText);
-        demoDynamicDetailsRef.current.set(thoughtId, {
-          sessionId: ref.sessionId,
-          target: { kind: "entry", entryId: thoughtId, traceEntryId: null },
-          detailTag: `sha256:${thoughtId}`,
-          notModified: false,
-          resetToStart: false,
-          items: [
-            {
-              kind: "thought",
-              partIndex: 0,
-              partGeneration: `sha256:${thoughtId}`,
-              replaced: false,
-              text: thoughtText,
-              slice: {
-                offsetBytes: 0,
-                lengthBytes: thoughtBytes,
-                totalBytes: thoughtBytes,
-                isComplete: true,
-              },
-            },
-          ],
-          hasMore: false,
-          nextCursor: null,
-        });
-        updateActiveSessionDemo((session) => {
-          const branch = (session.sideBranches ?? []).find((b) => b.branchId === branchId);
-          if (!branch) return session;
-          const nextEntries: RemoteSessionState["entries"] = [
-            ...session.entries,
-            {
-              type: "user_prompt",
-              id: `demo-br-u-${Date.now()}`,
-              timestamp: nowIso,
-              branchId,
-              text: trimmed,
-            },
-            {
-              type: "thought",
-              id: thoughtId,
-              timestamp: nowIso,
-              startedAt: nowIso,
-              completedAt: nowIso,
-              durationMs: 120,
-              agentId: branch.agentProfileId,
-              branchId,
-              detailTag: `sha256:${thoughtId}`,
-              details: [{ kind: "thought", byteSize: thoughtBytes, count: 1 }],
-            },
-            {
-              type: "assistant_message",
-              id: `demo-br-a-${Date.now()}`,
-              timestamp: nowIso,
-              agentId: branch.agentProfileId,
-              branchId,
-              isStreaming: false,
-              text: `Follow-up in **${branch.title || branch.agentProfileId}**:\n\nConfirmed \`${trimmed}\`. Ready to land or re-land onto mainline whenever you choose.`,
-            },
-          ];
-          const nextBranches = (session.sideBranches ?? []).map((b) =>
-            b.branchId === branchId
-              ? {
-                  ...b,
-                  updatedAt: nowIso,
-                  hasUnlandedUpdates: b.status === "landed" ? true : b.hasUnlandedUpdates,
-                }
-              : b,
-          );
-          return {
-            ...session,
-            seq: session.seq + 1,
-            entries: nextEntries,
-            sideBranches: nextBranches,
-          };
-        });
+        demoBranchEngine.sendBranchPromptDemo(ref, branchId, trimmed);
         return;
       }
 
@@ -2961,202 +2059,7 @@ export function useC2CRemote({
         );
       }
     },
-    [connection?.demoMode, updateActiveSessionDemo],
-  );
-
-  const landBranchDemo = useCallback(
-    (
-      session: RemoteSessionState,
-      branchId: string,
-      options?: {
-        switchAdopted?: boolean;
-        summaryText?: string;
-        landedBy?: BranchLandedBy;
-        mergeGroupId?: string | null;
-        skipSummarization?: boolean;
-      },
-    ): { next: RemoteSessionState; result: BranchLandResult } | null => {
-      const branch = (session.sideBranches ?? []).find((b) => b.branchId === branchId);
-      if (!branch) return null;
-      const nowIso = new Date().toISOString();
-      const assistantEntries = session.entries.filter(
-        (e): e is Extract<RemoteSessionState["entries"][number], { type: "assistant_message" }> =>
-          e.branchId === branchId &&
-          !e.detached &&
-          e.type === "assistant_message" &&
-          e.text.trim().length > 0,
-      );
-      const latestAssistant = assistantEntries[assistantEntries.length - 1] ?? null;
-      const shouldSummarize =
-        !options?.summaryText?.trim() &&
-        !options?.skipSummarization &&
-        (assistantEntries.length > 1 || (latestAssistant?.text.length ?? 0) > 2000);
-      const landedTrace = session.entries
-        .filter(
-          (
-            e,
-          ): e is Extract<
-            RemoteSessionState["entries"][number],
-            { type: "thought" | "tool_call" }
-          > =>
-            e.branchId === branchId &&
-            !e.detached &&
-            (e.type === "thought" || e.type === "tool_call"),
-        )
-        .map((e) => ({
-          ...e,
-          branchId: undefined,
-          detached: false,
-          detachedAtEpoch: undefined,
-        }));
-      const summaryText =
-        options?.summaryText?.trim() ||
-        (shouldSummarize && latestAssistant
-          ? `${stripMarkdownForPreview(latestAssistant.text).slice(0, 260)}…`
-          : latestAssistant
-            ? latestAssistant.text
-            : landedTrace.length > 0
-              ? ""
-              : `Landed findings from ${branch.title || branch.agentProfileId}.`);
-      const summaryEntryId = `demo-land-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-      let nextEpoch = session.mainlineEpoch ?? session.header.mainlineEpoch ?? 0;
-      let replacedExisting = false;
-
-      const detachedSummaryIds = new Set<string>();
-      const supersededBranchIds = new Set<string>();
-      const alreadyLandedSiblings: SideBranchRecord[] = [];
-      for (const sibling of session.sideBranches ?? []) {
-        if (
-          sibling.branchId !== branchId &&
-          sibling.anchorEntryId === branch.anchorEntryId &&
-          sibling.status === "landed"
-        ) {
-          if (options?.switchAdopted) {
-            replacedExisting = true;
-            supersededBranchIds.add(sibling.branchId);
-            if (sibling.summaryEntryId) detachedSummaryIds.add(sibling.summaryEntryId);
-          } else {
-            alreadyLandedSiblings.push(sibling);
-          }
-        }
-      }
-      if (replacedExisting) nextEpoch += 1;
-
-      // If re-landing the same already-landed branch, supersede its old summary entry cleanly.
-      if (branch.status === "landed" && branch.summaryEntryId) {
-        detachedSummaryIds.add(branch.summaryEntryId);
-        replacedExisting = true;
-      }
-
-      // #1 Converged Merge Group invariant: 2+ sibling landed branches share ONE mergeGroupId
-      const existingGroupId =
-        options?.mergeGroupId ||
-        alreadyLandedSiblings.find((s) => Boolean(s.mergeGroupId))?.mergeGroupId ||
-        (alreadyLandedSiblings.length > 0 ? `demo-mg-${Date.now()}` : null);
-      const siblingIdsToStamp =
-        existingGroupId && alreadyLandedSiblings.length > 0
-          ? new Set(alreadyLandedSiblings.map((s) => s.branchId))
-          : new Set<string>();
-      const siblingSummaryIdsToStamp =
-        existingGroupId && alreadyLandedSiblings.length > 0
-          ? new Set(
-              alreadyLandedSiblings
-                .map((s) => s.summaryEntryId)
-                .filter((id): id is string => Boolean(id)),
-            )
-          : new Set<string>();
-
-      const nextEntries = [
-        ...session.entries.map((e) => {
-          if (detachedSummaryIds.has(e.id)) {
-            return { ...e, detached: true, detachedAtEpoch: nextEpoch };
-          }
-          if (
-            existingGroupId &&
-            e.type === "assistant_message" &&
-            siblingSummaryIdsToStamp.has(e.id)
-          ) {
-            return { ...e, mergeGroupId: existingGroupId };
-          }
-          return e;
-        }),
-        {
-          type: "assistant_message" as const,
-          id: summaryEntryId,
-          timestamp: nowIso,
-          agentId: branch.agentProfileId,
-          modelId: latestAssistant?.modelId ?? undefined,
-          modelLabel: latestAssistant?.modelLabel ?? undefined,
-          turnDurationMs: latestAssistant?.turnDurationMs ?? undefined,
-          turnUsage: latestAssistant?.turnUsage ?? undefined,
-          summaryOfBranchId: branchId,
-          ...(existingGroupId ? { mergeGroupId: existingGroupId } : {}),
-          ...(landedTrace.length > 0 ? { landedTrace } : {}),
-          landedBy: options?.landedBy ?? "user",
-          isStreaming: false,
-          text: summaryText,
-        },
-      ];
-
-      const nextBranches = (session.sideBranches ?? []).map((b) => {
-        if (b.branchId === branchId) {
-          return {
-            ...b,
-            status: "landed" as const,
-            summaryEntryId,
-            mergeGroupId: existingGroupId,
-            landedBy: options?.landedBy ?? "user",
-            hasUnlandedUpdates: false,
-            updatedAt: nowIso,
-          };
-        }
-        if (supersededBranchIds.has(b.branchId)) {
-          return {
-            ...b,
-            status: "active" as const,
-            summaryEntryId: null,
-            mergeGroupId: null,
-            updatedAt: nowIso,
-          };
-        }
-        if (existingGroupId && siblingIdsToStamp.has(b.branchId)) {
-          return {
-            ...b,
-            mergeGroupId: existingGroupId,
-          };
-        }
-        return b;
-      });
-
-      const next: RemoteSessionState = {
-        ...session,
-        seq: session.seq + 1,
-        mainlineEpoch: nextEpoch,
-        entries: nextEntries,
-        sideBranches: nextBranches,
-        header: {
-          ...session.header,
-          mainlineEpoch: nextEpoch,
-          activeBranchCount: countActiveBranches(nextBranches),
-        },
-      };
-      return {
-        next,
-        result: {
-          sessionId: session.sessionId,
-          branchId,
-          summaryEntryId,
-          directInserted: !shouldSummarize,
-          disposedUpstream: true,
-          disposalDeferred: false,
-          mainlineEpoch: nextEpoch,
-          replacedExisting,
-          ...(existingGroupId ? { mergeGroupId: existingGroupId } : {}),
-          ...(shouldSummarize ? { summarized: true } : {}),
-        },
-      };
-    },
-    [],
+    [connection?.demoMode, demoBranchEngine.sendBranchPromptDemo],
   );
 
   const landBranch = useCallback(
@@ -3175,13 +2078,7 @@ export function useC2CRemote({
       if (!ref || !branchId) return null;
 
       if (connection?.demoMode) {
-        const sessionKey = remoteSessionKey(ref.nodeId, ref.sessionId);
-        const base = remoteSessionsRef.current[sessionKey];
-        if (!base) return null;
-        const applied = landBranchDemo(base, branchId, options);
-        if (!applied) return null;
-        updateActiveSessionDemo(() => applied.next);
-        return applied.result;
+        return demoBranchEngine.landSingleBranchDemo(ref, branchId, options);
       }
 
       const socket = hubSocketRef.current;
@@ -3215,7 +2112,7 @@ export function useC2CRemote({
         });
       }
     },
-    [connection?.demoMode, landBranchDemo, updateActiveSessionDemo],
+    [connection?.demoMode, demoBranchEngine.landSingleBranchDemo],
   );
 
   const landBranchesBatch = useCallback(
@@ -3263,45 +2160,7 @@ export function useC2CRemote({
       }
 
       if (connection?.demoMode) {
-        const sessionKey = remoteSessionKey(ref.nodeId, ref.sessionId);
-        const base = remoteSessionsRef.current[sessionKey];
-        if (!base) return null;
-        const items: BranchLandBatchResult["items"] = [];
-        let finalEpoch = base.mainlineEpoch ?? base.header.mainlineEpoch ?? 0;
-        const batchGroupId = options?.mergeGroupId || `demo-mg-${Date.now()}`;
-        let cur = base;
-        deduped.forEach((id, idx) => {
-          const applied = landBranchDemo(cur, id, {
-            switchAdopted: idx === 0 ? Boolean(options?.switchAdopted) : false,
-            summaryText: options?.summaryTexts?.[id],
-            landedBy: options?.landedBy,
-            mergeGroupId: batchGroupId,
-            skipSummarization: options?.skipSummarization,
-          });
-          if (applied) {
-            cur = applied.next;
-            finalEpoch = applied.result.mainlineEpoch ?? cur.mainlineEpoch ?? 0;
-            items.push({
-              branchId: applied.result.branchId,
-              summaryEntryId: applied.result.summaryEntryId,
-              directInserted: applied.result.directInserted,
-              disposedUpstream: applied.result.disposedUpstream,
-              disposalDeferred: applied.result.disposalDeferred,
-              replacedExisting: applied.result.replacedExisting,
-              mergeGroupId: applied.result.mergeGroupId ?? batchGroupId,
-              summarized: applied.result.summarized,
-            });
-          }
-        });
-        if (cur !== base) {
-          updateActiveSessionDemo(() => cur);
-        }
-        return {
-          sessionId: ref.sessionId,
-          mainlineEpoch: finalEpoch,
-          mergeGroupId: batchGroupId,
-          items,
-        };
+        return demoBranchEngine.landBranchesBatchDemo(ref, deduped, options);
       }
 
       const socket = hubSocketRef.current;
@@ -3380,7 +2239,7 @@ export function useC2CRemote({
         });
       }
     },
-    [connection?.demoMode, landBranch, landBranchDemo, updateActiveSessionDemo],
+    [connection?.demoMode, demoBranchEngine.landBranchesBatchDemo, landBranch],
   );
 
   const cancelBranch = useCallback(
@@ -3388,23 +2247,7 @@ export function useC2CRemote({
       const ref = activeRemoteRefCurrent.current;
       if (!ref || !branchId) return;
       if (connection?.demoMode) {
-        const nowIso = new Date().toISOString();
-        updateActiveSessionDemo((session) => ({
-          ...session,
-          entries: session.entries.map((e) => {
-            if (e.branchId !== branchId) return e;
-            if (e.type === "assistant_message" && e.isStreaming) {
-              return { ...e, isStreaming: false };
-            }
-            if (e.type === "thought" && !e.completedAt) {
-              return { ...e, completedAt: nowIso };
-            }
-            return e;
-          }),
-          sideBranches: (session.sideBranches ?? []).map((b) =>
-            b.branchId === branchId ? { ...b, turnStatus: "idle" as const } : b,
-          ),
-        }));
+        demoBranchEngine.cancelBranchDemo(branchId);
         return;
       }
       const socket = hubSocketRef.current;
@@ -3424,7 +2267,7 @@ export function useC2CRemote({
         );
       }
     },
-    [connection?.demoMode, updateActiveSessionDemo],
+    [connection?.demoMode, demoBranchEngine.cancelBranchDemo],
   );
 
   const pruneBranch = useCallback(
@@ -3432,28 +2275,7 @@ export function useC2CRemote({
       const ref = activeRemoteRefCurrent.current;
       if (!ref || !branchId) return;
       if (connection?.demoMode) {
-        updateActiveSessionDemo((session) => {
-          const epoch = session.mainlineEpoch ?? session.header.mainlineEpoch ?? 0;
-          const nextBranches = (session.sideBranches ?? []).map((b) =>
-            b.branchId === branchId
-              ? { ...b, status: "detached" as const, detachedAtEpoch: epoch }
-              : b,
-          );
-          return {
-            ...session,
-            seq: session.seq + 1,
-            entries: session.entries.map((e) =>
-              e.branchId === branchId
-                ? { ...e, detached: true, detachedAtEpoch: epoch }
-                : e,
-            ),
-            sideBranches: nextBranches,
-            header: {
-              ...session.header,
-              activeBranchCount: countActiveBranches(nextBranches),
-            },
-          };
-        });
+        demoBranchEngine.pruneBranchDemo(branchId);
         return;
       }
       const socket = hubSocketRef.current;
@@ -3474,7 +2296,7 @@ export function useC2CRemote({
         );
       }
     },
-    [connection?.demoMode, updateActiveSessionDemo],
+    [connection?.demoMode, demoBranchEngine.pruneBranchDemo],
   );
 
   const restoreBranch = useCallback(
@@ -3482,31 +2304,7 @@ export function useC2CRemote({
       const ref = activeRemoteRefCurrent.current;
       if (!ref || !branchId) return;
       if (connection?.demoMode) {
-        updateActiveSessionDemo((session) => {
-          const nextBranches = (session.sideBranches ?? []).map((b) =>
-            b.branchId === branchId
-              ? {
-                  ...b,
-                  status: b.summaryEntryId ? ("landed" as const) : ("active" as const),
-                  detachedAtEpoch: null,
-                }
-              : b,
-          );
-          return {
-            ...session,
-            seq: session.seq + 1,
-            entries: session.entries.map((e) =>
-              e.branchId === branchId
-                ? { ...e, detached: false, detachedAtEpoch: null }
-                : e,
-            ),
-            sideBranches: nextBranches,
-            header: {
-              ...session.header,
-              activeBranchCount: countActiveBranches(nextBranches),
-            },
-          };
-        });
+        demoBranchEngine.restoreBranchDemo(branchId);
         return;
       }
       const socket = hubSocketRef.current;
@@ -3526,7 +2324,7 @@ export function useC2CRemote({
         );
       }
     },
-    [connection?.demoMode, updateActiveSessionDemo],
+    [connection?.demoMode, demoBranchEngine.restoreBranchDemo],
   );
 
   const updateBranch = useCallback(
@@ -3537,22 +2335,7 @@ export function useC2CRemote({
       const ref = activeRemoteRefCurrent.current;
       if (!ref || !branchId) return;
       if (connection?.demoMode) {
-        const nowIso = new Date().toISOString();
-        updateActiveSessionDemo((session) => ({
-          ...session,
-          seq: session.seq + 1,
-          sideBranches: (session.sideBranches ?? []).map((b) =>
-            b.branchId === branchId
-              ? {
-                  ...b,
-                  ...(update.title !== undefined ? { title: update.title || null } : {}),
-                  ...(update.pinned !== undefined ? { pinned: update.pinned } : {}),
-                  ...(update.tags !== undefined ? { tags: update.tags } : {}),
-                  updatedAt: nowIso,
-                }
-              : b,
-          ),
-        }));
+        demoBranchEngine.updateBranchDemo(branchId, update);
         return;
       }
       const socket = hubSocketRef.current;
@@ -3573,7 +2356,7 @@ export function useC2CRemote({
         );
       }
     },
-    [connection?.demoMode, updateActiveSessionDemo],
+    [connection?.demoMode, demoBranchEngine.updateBranchDemo],
   );
 
   const peekBranch = useCallback(
@@ -3588,55 +2371,7 @@ export function useC2CRemote({
       const ref = activeRemoteRefCurrent.current;
       if (!ref) return null;
       if (connection?.demoMode) {
-        const key = remoteSessionKey(ref.nodeId, ref.sessionId);
-        const session = remoteSessionsRef.current[key];
-        if (!session) return null;
-        const target = branchId
-          ? (session.sideBranches ?? []).find((b) => b.branchId === branchId)
-          : null;
-        const mainline = session.entries.filter(isActiveMainlineEntry);
-        const anchorIdx = target
-          ? mainline.findIndex((e) => e.id === target.anchorEntryId)
-          : -1;
-        const mainlineDelta =
-          anchorIdx >= 0 ? mainline.slice(anchorIdx + 1) : mainline.slice(-6);
-        const siblingSummaries: SideBranchSummaryIndex[] = (session.sideBranches ?? [])
-          .filter(
-            (b) =>
-              b.status !== "detached" &&
-              (!branchId || b.branchId !== branchId) &&
-              (!target || b.anchorEntryId === target.anchorEntryId),
-          )
-          .map((b) => {
-            const branchEntries = session.entries.filter(
-              (e) => e.branchId === b.branchId && !e.detached,
-            );
-            const latestAssistant = [...branchEntries]
-              .reverse()
-              .find((e) => e.type === "assistant_message" && e.text.trim().length > 0);
-            return {
-              branchId: b.branchId,
-              agentProfileId: b.agentProfileId,
-              status: b.status,
-              anchorEntryId: b.anchorEntryId,
-              summaryEntryId: b.summaryEntryId ?? null,
-              title: b.title ?? null,
-              turnStatus: b.turnStatus ?? "idle",
-              messageCount: branchEntries.filter(
-                (e) => e.type === "user_prompt" || e.type === "assistant_message",
-              ).length,
-              summaryPreview:
-                latestAssistant && latestAssistant.type === "assistant_message"
-                  ? stripMarkdownForPreview(latestAssistant.text).slice(0, 240)
-                  : null,
-            };
-          });
-        return {
-          sessionId: ref.sessionId,
-          mainlineEpoch: session.mainlineEpoch ?? session.header.mainlineEpoch ?? 0,
-          mainlineDelta,
-          siblingSummaries,
-        };
+        return demoBranchEngine.peekBranchDemo(ref, branchId);
       }
       const socket = hubSocketRef.current;
       if (!socket) {
@@ -3716,144 +2451,7 @@ export function useC2CRemote({
         typeof reasonOrOptions === "object" && Boolean(reasonOrOptions.includeAnchor);
 
       if (connection?.demoMode) {
-        const sessionKey = remoteSessionKey(ref.nodeId, ref.sessionId);
-        const session = remoteSessionsRef.current[sessionKey];
-        if (!session) return null;
-
-        const prevEpoch = session.mainlineEpoch ?? session.header.mainlineEpoch ?? 0;
-        const anchorIdx = session.entries.findIndex((e) => e.id === anchorEntryId);
-        if (anchorIdx < 0) return null;
-
-        // #16: Closed-interval reset must never empty the session (reject U_1)
-        if (includeAnchor) {
-          const hasActiveMainlineBefore = session.entries
-            .slice(0, anchorIdx)
-            .some((e) => !e.branchId && !e.detached);
-          if (!hasActiveMainlineBefore) {
-            onErrorRef.current("cannot_reset_first_turn");
-            return null;
-          }
-        }
-
-        const startIdx = includeAnchor ? anchorIdx : anchorIdx + 1;
-        const detachedEntryIds: string[] = [];
-        const detachedBranchIds: string[] = [];
-        const detachedEntrySet = new Set<string>();
-        for (let i = startIdx; i < session.entries.length; i += 1) {
-          const e = session.entries[i];
-          if (!e.detached && !e.branchId) {
-            detachedEntryIds.push(e.id);
-            detachedEntrySet.add(e.id);
-          }
-        }
-        const detachedBranchSet = new Set<string>();
-        for (const b of session.sideBranches ?? []) {
-          if (b.status !== "detached" && detachedEntrySet.has(b.anchorEntryId)) {
-            detachedBranchIds.push(b.branchId);
-            detachedBranchSet.add(b.branchId);
-          }
-        }
-        // #14: Any surviving non-detached landed branch whose summaryEntryId was detached reverts to active
-        const unlandedBranches: Array<{
-          branchId: string;
-          summaryEntryId: string | null;
-          mergeGroupId: string | null;
-          landedBy?: BranchLandedBy;
-        }> = [];
-        const unlandedBranchSet = new Set<string>();
-        for (const b of session.sideBranches ?? []) {
-          if (
-            !detachedBranchSet.has(b.branchId) &&
-            b.status === "landed" &&
-            b.summaryEntryId &&
-            detachedEntrySet.has(b.summaryEntryId)
-          ) {
-            unlandedBranchSet.add(b.branchId);
-            unlandedBranches.push({
-              branchId: b.branchId,
-              summaryEntryId: b.summaryEntryId ?? null,
-              mergeGroupId: b.mergeGroupId ?? null,
-              landedBy: b.landedBy,
-            });
-          }
-        }
-        const unlandedBranchIds = unlandedBranches.map((u) => u.branchId);
-
-        // #15: No-op guard (do not bump epoch or clobber undo snapshot)
-        if (
-          detachedEntryIds.length === 0 &&
-          detachedBranchIds.length === 0 &&
-          unlandedBranchIds.length === 0
-        ) {
-          return {
-            sessionId: session.sessionId,
-            anchorEntryId,
-            previousEpoch: prevEpoch,
-            mainlineEpoch: prevEpoch,
-            detachedEntryIds: [],
-            detachedBranchIds: [],
-            unlandedBranchIds: [],
-            invalidatedHandleKeys: [],
-            noOp: true,
-          };
-        }
-
-        const nextEpoch = prevEpoch + 1;
-        const nextEntries = session.entries.map((e) =>
-          detachedEntrySet.has(e.id) || (e.branchId && detachedBranchSet.has(e.branchId))
-            ? { ...e, detached: true, detachedAtEpoch: nextEpoch }
-            : e,
-        );
-        const nextBranches = (session.sideBranches ?? []).map((b) => {
-          if (detachedBranchSet.has(b.branchId)) {
-            return { ...b, status: "detached" as const, detachedAtEpoch: nextEpoch };
-          }
-          if (unlandedBranchSet.has(b.branchId)) {
-            return {
-              ...b,
-              status: "active" as const,
-              summaryEntryId: null,
-              mergeGroupId: null,
-              landedBy: undefined,
-              hasUnlandedUpdates: false,
-            };
-          }
-          return b;
-        });
-
-        demoResetUndoRef.current.set(sessionKey, {
-          previousEpoch: prevEpoch,
-          nextEpoch,
-          detachedEntryIds,
-          detachedBranchIds,
-          unlandedBranches,
-        });
-
-        const nextState: RemoteSessionState = {
-          ...session,
-          seq: session.seq + 1,
-          mainlineEpoch: nextEpoch,
-          entries: nextEntries,
-          sideBranches: nextBranches,
-          header: {
-            ...session.header,
-            mainlineEpoch: nextEpoch,
-            activeBranchCount: countActiveBranches(nextBranches),
-          },
-        };
-        updateActiveSessionDemo(() => nextState);
-
-        return {
-          sessionId: session.sessionId,
-          anchorEntryId,
-          previousEpoch: prevEpoch,
-          mainlineEpoch: nextEpoch,
-          detachedEntryIds,
-          detachedBranchIds,
-          unlandedBranchIds,
-          invalidatedHandleKeys: [],
-          noOp: false,
-        };
+        return demoBranchEngine.resetMainlineDemo(ref, anchorEntryId, includeAnchor);
       }
       const socket = hubSocketRef.current;
       if (!socket) {
@@ -3875,61 +2473,14 @@ export function useC2CRemote({
         return null;
       }
     },
-    [connection?.demoMode, updateActiveSessionDemo],
+    [connection?.demoMode, demoBranchEngine.resetMainlineDemo],
   );
 
   const undoMainlineReset = useCallback(async (): Promise<void> => {
     const ref = activeRemoteRefCurrent.current;
     if (!ref) return;
     if (connection?.demoMode) {
-      const sessionKey = remoteSessionKey(ref.nodeId, ref.sessionId);
-      const snapshot = demoResetUndoRef.current.get(sessionKey);
-      updateActiveSessionDemo((session) => {
-        const curEpoch = session.mainlineEpoch ?? session.header.mainlineEpoch ?? 0;
-        if (curEpoch <= 0) return session;
-        const unlandedById = new Map(
-          (snapshot?.unlandedBranches ?? []).map((u) => [u.branchId, u]),
-        );
-        const restoredEntries = session.entries.map((e) =>
-          e.detached && e.detachedAtEpoch === curEpoch
-            ? { ...e, detached: false, detachedAtEpoch: null }
-            : e,
-        );
-        const nextBranches = (session.sideBranches ?? []).map((b) => {
-          if (b.status === "detached" && b.detachedAtEpoch === curEpoch) {
-            return {
-              ...b,
-              status: b.summaryEntryId ? ("landed" as const) : ("active" as const),
-              detachedAtEpoch: null,
-            };
-          }
-          const unlanded = unlandedById.get(b.branchId);
-          if (unlanded) {
-            return {
-              ...b,
-              status: "landed" as const,
-              summaryEntryId: unlanded.summaryEntryId,
-              mergeGroupId: unlanded.mergeGroupId,
-              landedBy: unlanded.landedBy,
-            };
-          }
-          return b;
-        });
-        const nextEpoch = snapshot ? snapshot.previousEpoch : Math.max(0, curEpoch - 1);
-        demoResetUndoRef.current.delete(sessionKey);
-        return {
-          ...session,
-          seq: session.seq + 1,
-          mainlineEpoch: nextEpoch,
-          entries: restoredEntries,
-          sideBranches: nextBranches,
-          header: {
-            ...session.header,
-            mainlineEpoch: nextEpoch,
-            activeBranchCount: countActiveBranches(nextBranches),
-          },
-        };
-      });
+      demoBranchEngine.undoMainlineResetDemo(ref);
       return;
     }
     const socket = hubSocketRef.current;
