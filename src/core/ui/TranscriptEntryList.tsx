@@ -13,8 +13,7 @@ import {
   Rows3,
 } from "lucide-react";
 
-import type {
-  AssistantMessageEntry,
+import { getEntrySubagentId, type AssistantMessageEntry,
   ComposerAttachment,
   EntryDetailController,
   HubNodeAgent,
@@ -1440,7 +1439,7 @@ export function TranscriptEntryList({
     const map = new Map<string, number>();
     let turn = 0;
     for (const entry of entries) {
-      if (entry.branchId || entry.detached) continue;
+      if (entry.branchId || getEntrySubagentId(entry) || entry.detached) continue;
       if (entry.type === "user_prompt") {
         turn += 1;
       }
@@ -1782,7 +1781,10 @@ export function TranscriptEntryList({
   );
 
   const activeMainlineCount = useMemo(
-    () => entries.filter((e) => !e.branchId && !e.detached).length,
+    () =>
+      entries.filter(
+        (e) => !e.branchId && !getEntrySubagentId(e) && !e.detached,
+      ).length,
     [entries],
   );
   const remainingOlder =

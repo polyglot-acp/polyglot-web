@@ -1,29 +1,31 @@
-import type {
-  BackgroundTaskKind,
-  BackgroundTaskRecord,
-  BackgroundTaskStatus,
-  BranchDisposedPayload,
-  CatalogPageCursor,
-  ChildCompletionEntry,
-  DeltaOp,
-  HubNodeAgent,
-  HubNodeInfo,
-  NodeInventoryPayload,
-  OrchestrationChildCompletedEvent,
-  QueuedPromptItem,
-  RemoteApprovalRequest,
-  RemoteCommandSummary,
-  RemoteConfigOption,
-  RemoteConfigOptionChoice,
-  RemoteFileReadResult,
-  RemoteSessionHeader,
-  RemoteSessionSnapshot,
-  RemoteSessionState,
-  SessionDeltaPayload,
-  SideBranchRecord,
-  SteerPhase,
-  ToolCallKind,
-  TranscriptEntry,
+import {
+  getEntrySubagentId,
+  type BackgroundTaskKind,
+  type BackgroundTaskRecord,
+  type BackgroundTaskStatus,
+  type BranchDisposedPayload,
+  type CatalogPageCursor,
+  type ChildCompletionEntry,
+  type DeltaOp,
+  type HubNodeAgent,
+  type HubNodeInfo,
+  type NodeInventoryPayload,
+  type OrchestrationChildCompletedEvent,
+  type QueuedPromptItem,
+  type RemoteApprovalRequest,
+  type RemoteCommandSummary,
+  type RemoteConfigOption,
+  type RemoteConfigOptionChoice,
+  type RemoteFileReadResult,
+  type RemoteSessionHeader,
+  type RemoteSessionSnapshot,
+  type RemoteSessionState,
+  type SessionDeltaPayload,
+  type SideBranchRecord,
+  type SteerPhase,
+  type SubagentRecord,
+  type ToolCallKind,
+  type TranscriptEntry,
 } from "../api/types";
 import {
   utf8ByteLength,
@@ -517,7 +519,48 @@ export function isPlaceholderTitle(title: string | null | undefined, sessionId: 
 }
 
 export function isActiveMainlineEntry(entry: TranscriptEntry): boolean {
-  return !entry.branchId && !entry.detached;
+  return !entry.branchId && !getEntrySubagentId(entry) && !entry.detached;
+}
+
+export function normalizeSubagentRecords(raw: unknown): SubagentRecord[] {
+  if (!Array.isArray(raw)) return [];
+  const out: SubagentRecord[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const rec = item as Record<string, unknown>;
+    const id = typeof rec.id === "string" ? rec.id.trim() : "";
+    if (!id) continue;
+    const rawStatus = typeof rec.status === "string" ? rec.status.toLowerCase() : "idle";
+    const status =
+      rawStatus === "running" ||
+      rawStatus === "idle" ||
+      rawStatus === "completed" ||
+      rawStatus === "failed" ||
+      rawStatus === "cancelled"
+        ? rawStatus
+        : "idle";
+    out.push({
+      id,
+      title: typeof rec.title === "string" && rec.title.trim() ? rec.title : null,
+      description:
+        typeof rec.description === "string" && rec.description.trim()
+          ? rec.description
+          : null,
+      status,
+      parentToolCallId:
+        typeof rec.parentToolCallId === "string" && rec.parentToolCallId.trim()
+          ? rec.parentToolCallId
+          : null,
+      cwd: typeof rec.cwd === "string" && rec.cwd.trim() ? rec.cwd : null,
+      startedAt: typeof rec.startedAt === "string" ? rec.startedAt : null,
+      completedAt: typeof rec.completedAt === "string" ? rec.completedAt : null,
+      entryCount:
+        typeof rec.entryCount === "number" && Number.isFinite(rec.entryCount) && rec.entryCount >= 0
+          ? Math.floor(rec.entryCount)
+          : 0,
+    });
+  }
+  return out;
 }
 
 export function countActiveBranches(sideBranches?: SideBranchRecord[]): number {
@@ -1170,6 +1213,7 @@ export function createInitialRemoteSessionState(
     mainlineEpoch: seedHeader?.mainlineEpoch ?? 0,
     sideBranches: [],
     branchHandles: [],
+    subagents: [],
     plan: [],
     loading: true,
   };
@@ -1378,6 +1422,9 @@ export function applySessionSnapshot(
     branchHandles: Array.isArray(snapshot.branchHandles)
       ? snapshot.branchHandles
       : current?.branchHandles ?? [],
+    subagents: Array.isArray(snapshot.subagents)
+      ? normalizeSubagentRecords(snapshot.subagents)
+      : [],
     plan: Array.isArray(snapshot.plan) ? snapshot.plan : current?.plan ?? [],
     usage: snapshot.usage ?? current?.usage,
     error: snapshot.error ?? null,
@@ -1815,9 +1862,16 @@ function applySingleDeltaOp(state: RemoteSessionState, op: DeltaOp): RemoteSessi
       const nextEntries = isSettledSessionStatus(nextStatus)
         ? settleOpenStreamingEntries(state.entries)
         : state.entries;
+      const nextSubagents =
+        normalizedNextStatus === "error" && (state.subagents?.length ?? 0) > 0
+          ? state.subagents!.map((s) =>
+              s.status === "running" ? { ...s, status: "failed" as const } : s,
+            )
+          : state.subagents;
       return {
         ...state,
         entries: nextEntries,
+        subagents: nextSubagents,
         header: {
           ...state.header,
           status: nextStatus,
@@ -1891,6 +1945,15 @@ function applySingleDeltaOp(state: RemoteSessionState, op: DeltaOp): RemoteSessi
         branchHandles: Array.isArray(op.branchHandles)
           ? op.branchHandles
           : state.branchHandles ?? [],
+      };
+    }
+
+    case "subagents_replace": {
+      return {
+        ...state,
+        subagents: Array.isArray(op.subagents)
+          ? normalizeSubagentRecords(op.subagents)
+          : state.subagents ?? [],
       };
     }
 

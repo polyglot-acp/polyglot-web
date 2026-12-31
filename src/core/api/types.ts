@@ -811,6 +811,7 @@ export interface AssistantMessageEntry {
   turnUsage?: TurnUsage | null;
   turnDurationMs?: number | null;
   branchId?: string | null;
+  subagentId?: string | null;
   detached?: boolean;
   detachedAtEpoch?: number | null;
   summaryOfBranchId?: string | null;
@@ -837,6 +838,7 @@ export interface ThoughtEntry {
   modelId?: string | null;
   modelLabel?: string | null;
   branchId?: string | null;
+  subagentId?: string | null;
   detached?: boolean;
   detachedAtEpoch?: number | null;
 }
@@ -858,6 +860,7 @@ export interface ToolCallEntry {
   toolName?: string | null;
   portal?: SessionPortalMeta | null;
   branchId?: string | null;
+  subagentId?: string | null;
   detached?: boolean;
   detachedAtEpoch?: number | null;
 }
@@ -1187,6 +1190,7 @@ export interface RemoteSessionSnapshot {
   backgroundTasks?: BackgroundTaskRecord[];
   sideBranches?: SideBranchRecord[];
   branchHandles?: BranchHandleRecord[];
+  subagents?: SubagentRecord[];
   mainlineEpoch?: number;
   plan?: RemotePlanEntry[];
   usage?: RemoteSessionUsage;
@@ -1264,6 +1268,7 @@ export interface DeltaOp {
   restoredBranchIds?: string[];
   sideBranches?: SideBranchRecord[];
   branchHandles?: BranchHandleRecord[];
+  subagents?: SubagentRecord[];
 }
 
 export interface SessionDeltaPayload {
@@ -1331,11 +1336,43 @@ export interface RemoteSessionState {
   mainlineEpoch?: number;
   sideBranches?: SideBranchRecord[];
   branchHandles?: BranchHandleRecord[];
+  subagents?: SubagentRecord[];
   plan: RemotePlanEntry[];
   usage?: RemoteSessionUsage;
   error?: RemoteSessionError | null;
   loading: boolean;
   subscribeTimedOut?: boolean;
+}
+
+export type SubagentStatus =
+  | "running"
+  | "idle"
+  | "completed"
+  | "failed"
+  | "cancelled";
+
+export interface SubagentRecord {
+  id: string;
+  title?: string | null;
+  description?: string | null;
+  status: SubagentStatus;
+  parentToolCallId?: string | null;
+  cwd?: string | null;
+  startedAt?: string | null;
+  completedAt?: string | null;
+  entryCount: number;
+}
+
+export function getEntrySubagentId(entry: TranscriptEntry): string | null {
+  if (
+    entry.type === "assistant_message" ||
+    entry.type === "thought" ||
+    entry.type === "tool_call"
+  ) {
+    const raw = entry.subagentId;
+    return typeof raw === "string" && raw.trim().length > 0 ? raw : null;
+  }
+  return null;
 }
 
 export type ComposerShellMode = "agentAware" | "localOnly";
