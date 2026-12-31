@@ -2,9 +2,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Dispatch, SetStateAction } from "react";
 
 import type { PolyglotClient } from "../api/client";
+import { HubPagePriority } from "../api/hubPageScheduler";
 import { HubRpcError, HubSocket, type HubSocketStatus } from "../api/hubSocket";
 import {
   MAX_BROADCAST_TARGETS,
+  type ApprovalDetailViewSnapshot,
   type ApprovalOutcome,
   type BranchBroadcastResult,
   type BranchLandBatchResult,
@@ -15,6 +17,10 @@ import {
   type BranchTargetSpec,
   type ComposerAttachment,
   type ConnectionConfig,
+  type DetailPageCursor,
+  type DetailTarget,
+  type EntryAssetSource,
+  type EntryDetailController,
   type HubNodeInfo,
   type MainlineResetResult,
   type NodeFileTransferResultFile,
@@ -28,14 +34,17 @@ import {
   type RemoteSessionHeader,
   type RemoteSessionRef,
   type RemoteSessionState,
+  type SessionEntryDetailResult,
   type ShellCompletionItem,
   type ShellCompletionResult,
   type ShellHighlightResult,
   type SideBranchRecord,
   type SideBranchSummaryIndex,
+  type TranscriptEntry,
 } from "../api/types";
 import {
   buildDemoConfigOptions,
+  buildDemoEntryDetailResult,
   buildDemoNodeSkillsList,
   buildDemoRemoteFileReadResult,
   buildDemoRemoteSessionState,
@@ -87,10 +96,20 @@ import {
   stripClientAttachmentFields,
   uploadFileToRemoteNode,
 } from "./fileTransfer";
+import { utf8ByteLength } from "../api/catalogProtocol";
+import {
+  EntryDetailReassembler,
+  RunningDetailPullController,
+  TextSliceReassembler,
+} from "./detailReassembler";
+import {
+  RemoteBlobImageCache,
+  buildEntryAssetCacheKey,
+  buildImageCacheScopeKey,
+  buildPathImageCacheKey,
+} from "./remoteBlobImageCache";
 
 const MAX_REMOTE_ASSET_CACHE = 64;
-const SUBSCRIBE_SNAPSHOT_TIMEOUT_MS = 12_000;
-const DEFAULT_REMOTE_TAIL_LIMIT = 60;
 
 const UNSUPPORTED_RPC_ERROR_CODES = new Set<string>([
   "unsupported_type",
@@ -124,8 +143,114 @@ export function isPermissionOutcomeApproved(
   return isPermissionOptionAllow(selectedOption?.kind);
 }
 
-function remoteAssetCacheKey(nodeId: string, path: string, workspacePath?: string): string {
-  return `${nodeId}::${workspacePath ?? ""}::${path.trim()}`;
+function remoteAssetCacheKey(
+  scopeKey: string,
+  nodeId: string,
+  path: string,
+  workspacePath?: string,
+): string {
+  return buildPathImageCacheKey(scopeKey, nodeId, path, workspacePath);
+}
+
+interface CredentialScopeState {
+  hubUrl: string;
+  token: string;
+  demoMode: boolean;
+  epoch: number;
+  scopeKey: string;
+}
+
+function nextCredentialScope(
+  prev: CredentialScopeState | null,
+  connection: ConnectionConfig | null,
+): CredentialScopeState {
+  const hubUrl = connection?.hubUrl ?? "";
+  const token = connection?.token ?? "";
+  const demoMode = Boolean(connection?.demoMode);
+  if (
+    prev &&
+    prev.hubUrl === hubUrl &&
+    prev.token === token &&
+    prev.demoMode === demoMode
+  ) {
+    return prev;
+  }
+  const epoch = prev ? prev.epoch + 1 : 1;
+  return {
+    hubUrl,
+    token,
+    demoMode,
+    epoch,
+    scopeKey: buildImageCacheScopeKey(hubUrl, epoch, demoMode),
+  };
+}
+
+function detailControllerKey(
+  nodeId: string,
+  sessionId: string,
+  entryId: string,
+  traceEntryId?: string | null,
+): string {
+  return `${nodeId}::${sessionId}::${entryId}::${traceEntryId ?? ""}`;
+}
+
+function extractEntryDetailTag(
+  entries: readonly TranscriptEntry[],
+  entryId: string,
+  traceEntryId: string | null,
+): string | null {
+  for (const entry of entries) {
+    if (entry.id !== entryId) continue;
+    if (traceEntryId) {
+      if (entry.type === "assistant_message" && entry.landedTrace) {
+        const nested = entry.landedTrace.find((t) => t.id === traceEntryId);
+        return nested?.detailTag ?? null;
+      }
+      return null;
+    }
+    if (
+      entry.type === "thought" ||
+      entry.type === "tool_call" ||
+      entry.type === "local_shell"
+    ) {
+      return entry.detailTag ?? null;
+    }
+    return null;
+  }
+  return null;
+}
+
+interface ApprovalDetailTracker {
+  kind: "permission" | "cross_session_dispatch";
+  reassembler?: EntryDetailReassembler;
+  promptReassembler?: TextSliceReassembler;
+  nextCursor: DetailPageCursor | null;
+  hasMore: boolean;
+  isLoading: boolean;
+  error: string | null;
+  isTimedOut: boolean;
+}
+
+function toApprovalDetailSnapshot(
+  approvalId: string,
+  tracker: ApprovalDetailTracker,
+): ApprovalDetailViewSnapshot {
+  return {
+    approvalId,
+    isLoading: tracker.isLoading,
+    parts: tracker.reassembler ? tracker.reassembler.parts : [],
+    promptText: tracker.promptReassembler
+      ? tracker.promptReassembler.text
+      : undefined,
+    hasMore: tracker.hasMore,
+    nextCursor: tracker.nextCursor,
+    isIncomplete:
+      tracker.hasMore ||
+      Boolean(tracker.reassembler?.isIncomplete) ||
+      Boolean(tracker.promptReassembler?.isIncomplete),
+    error: tracker.error,
+    isTimedOut: tracker.isTimedOut,
+  };
 }
 
 function toInlineImageResult(file: RemoteFileReadResult): InlineImageResult {
@@ -196,7 +321,34 @@ export function useC2CRemote({
 
   const demoRemoteAbortRef = useRef<AbortController | null>(null);
   const previewReqSeqRef = useRef(0);
+  const blobImageCacheRef = useRef<RemoteBlobImageCache>(
+    new RemoteBlobImageCache({ maxEntries: MAX_REMOTE_ASSET_CACHE }),
+  );
   const assetCacheRef = useRef<Map<string, InlineImageResult>>(new Map());
+  const detailControllersRef = useRef<Map<string, RunningDetailPullController>>(
+    new Map(),
+  );
+  const detailControllerMetaRef = useRef<
+    Map<
+      string,
+      {
+        nodeId: string;
+        sessionId: string;
+        entryId: string;
+        traceEntryId: string | null;
+      }
+    >
+  >(new Map());
+  const demoDynamicDetailsRef = useRef<Map<string, SessionEntryDetailResult>>(
+    new Map(),
+  );
+  const approvalDetailsRef = useRef<Map<string, ApprovalDetailTracker>>(
+    new Map(),
+  );
+  const [detailRevision, setDetailRevision] = useState(0);
+  const [approvalDetailsById, setApprovalDetailsById] = useState<
+    ReadonlyMap<string, ApprovalDetailViewSnapshot>
+  >(() => new Map());
   const pendingSentImagesRef = useRef<
     Map<
       string,
@@ -216,11 +368,69 @@ export function useC2CRemote({
   const remoteSessionsRef = useRef<Record<string, RemoteSessionState>>({});
   const nodesRef = useRef<HubNodeInfo[]>([]);
   const onErrorRef = useRef(onError);
+  const credentialScopeRef = useRef<CredentialScopeState>(
+    nextCredentialScope(null, connection),
+  );
+  credentialScopeRef.current = nextCredentialScope(
+    credentialScopeRef.current,
+    connection,
+  );
+  const lastConnectionScopeEpochRef = useRef<number>(
+    credentialScopeRef.current.epoch,
+  );
 
   activeRemoteRefCurrent.current = activeRemoteRef;
   remoteSessionsRef.current = remoteSessionsByKey;
   nodesRef.current = nodes;
   onErrorRef.current = onError;
+
+  const bumpDetailRevision = useCallback(() => {
+    setDetailRevision((v) => v + 1);
+  }, []);
+
+  const clearConnectionScopedCaches = useCallback(() => {
+    for (const ctrl of detailControllersRef.current.values()) {
+      ctrl.onLeaveSession();
+    }
+    detailControllersRef.current.clear();
+    detailControllerMetaRef.current.clear();
+    demoDynamicDetailsRef.current.clear();
+    approvalDetailsRef.current.clear();
+    setApprovalDetailsById(new Map());
+    blobImageCacheRef.current.revokeAll(false);
+    assetCacheRef.current.clear();
+    assetInflightRef.current.clear();
+    pendingSentImagesRef.current.clear();
+    skillsCacheRef.current.clear();
+    bumpDetailRevision();
+  }, [bumpDetailRevision]);
+
+  const syncApprovalDetailsState = useCallback(() => {
+    const next = new Map<string, ApprovalDetailViewSnapshot>();
+    for (const [id, tracker] of approvalDetailsRef.current.entries()) {
+      next.set(id, toApprovalDetailSnapshot(id, tracker));
+    }
+    setApprovalDetailsById(next);
+  }, []);
+
+  const stopSessionDetailControllers = useCallback(
+    (nodeId: string, sessionId: string) => {
+      for (const [key, meta] of detailControllerMetaRef.current.entries()) {
+        if (meta.nodeId === nodeId && meta.sessionId === sessionId) {
+          detailControllersRef.current.get(key)?.onLeaveSession();
+        }
+      }
+    },
+    [],
+  );
+
+  // Revoke every created Blob URL on hook unmount.
+  useEffect(() => {
+    const blobCache = blobImageCacheRef.current;
+    return () => {
+      blobCache.revokeAll(true);
+    };
+  }, []);
 
   const activeRemoteSession = useMemo(() => {
     if (!activeRemoteRef) return null;
@@ -274,6 +484,11 @@ export function useC2CRemote({
 
   // Realtime Hub WebSocket lifecycle (presence, inventory, snapshots, deltas, approvals)
   useEffect(() => {
+    if (lastConnectionScopeEpochRef.current !== credentialScopeRef.current.epoch) {
+      lastConnectionScopeEpochRef.current = credentialScopeRef.current.epoch;
+      clearConnectionScopedCaches();
+    }
+
     if (!client || !connection || connection.demoMode) {
       hubSocketRef.current?.close();
       hubSocketRef.current = null;
@@ -288,12 +503,29 @@ export function useC2CRemote({
       const last = resyncCooldownRef.current[key] ?? 0;
       if (now - last < 1500) return;
       resyncCooldownRef.current[key] = now;
-      socket.subscribeSession(nodeId, sessionId, "auto", 0, DEFAULT_REMOTE_TAIL_LIMIT);
+      socket.subscribeSession(nodeId, sessionId, "auto", 0);
     };
 
     const socket = new HubSocket(client, {
       onStatusChange: (status) => {
         setWsStatus(status);
+        if (status !== "connected") {
+          for (const ctrl of detailControllersRef.current.values()) {
+            ctrl.onDisconnected();
+          }
+          let approvalMutated = false;
+          for (const tracker of approvalDetailsRef.current.values()) {
+            if (tracker.isLoading) {
+              tracker.isLoading = false;
+              tracker.error = "Disconnected while loading approval details.";
+              tracker.isTimedOut = false;
+              approvalMutated = true;
+            }
+          }
+          if (approvalMutated) {
+            syncApprovalDetailsState();
+          }
+        }
       },
       onAuthError: () => {
         onErrorRef.current("Session token expired or revoked. Please reconnect.");
@@ -313,9 +545,20 @@ export function useC2CRemote({
               active.sessionId,
               "auto",
               0,
-              DEFAULT_REMOTE_TAIL_LIMIT,
             );
           }
+          return;
+        }
+        if (active && code === "page_timeout") {
+          const key = remoteSessionKey(active.nodeId, active.sessionId);
+          setRemoteSessionsByKey((prev) => {
+            const cur = prev[key];
+            if (!cur || !cur.loading || cur.entries.length > 0) return prev;
+            return {
+              ...prev,
+              [key]: { ...cur, subscribeTimedOut: true },
+            };
+          });
           return;
         }
         if (
@@ -401,7 +644,9 @@ export function useC2CRemote({
         let mergedHeader: RemoteSessionHeader | null = null;
         let activeApprovalIds = new Set<string>();
         setRemoteSessionsByKey((prev) => {
-          const nextState = applySessionSnapshot(prev[key], nodeId, snapshot);
+          const nextState = applySessionSnapshot(prev[key], nodeId, snapshot, {
+            preValidated: true,
+          });
           mergedHeader = nextState.header;
           activeApprovalIds = new Set(
             nextState.pendingApprovals.map((a) => a.approvalId),
@@ -444,6 +689,27 @@ export function useC2CRemote({
             return next;
           });
         }
+        for (const [ctrlKey, meta] of detailControllerMetaRef.current.entries()) {
+          if (meta.nodeId !== nodeId || meta.sessionId !== sessionId) continue;
+          const ctrl = detailControllersRef.current.get(ctrlKey);
+          if (!ctrl) continue;
+          const nextTag = extractEntryDetailTag(
+            snapshot.entries,
+            meta.entryId,
+            meta.traceEntryId,
+          );
+          ctrl.onResyncSnapshot(nextTag);
+        }
+        let approvalPruned = false;
+        for (const approvalId of Array.from(approvalDetailsRef.current.keys())) {
+          if (!activeApprovalIds.has(approvalId)) {
+            approvalDetailsRef.current.delete(approvalId);
+            approvalPruned = true;
+          }
+        }
+        if (approvalPruned) {
+          syncApprovalDetailsState();
+        }
       },
       onSessionDelta: (nodeId, delta) => {
         const key = remoteSessionKey(nodeId, delta.sessionId);
@@ -451,7 +717,9 @@ export function useC2CRemote({
           remoteSessionsRef.current[key] ??
           createInitialRemoteSessionState(nodeId, delta.sessionId);
         const seqGap = hasDeltaSeqGap(currentState.seq, delta.seq);
-        const nextState = applySessionDelta(currentState, delta);
+        const nextState = applySessionDelta(currentState, delta, {
+          preValidated: true,
+        });
         remoteSessionsRef.current = {
           ...remoteSessionsRef.current,
           [key]: nextState,
@@ -472,7 +740,12 @@ export function useC2CRemote({
               const matchIdx = remaining.findIndex((p) => p.displayName === att.displayName);
               if (matchIdx < 0) continue;
               const [matched] = remaining.splice(matchIdx, 1);
-              const cacheKey = remoteAssetCacheKey(nodeId, attPath, ws);
+              const cacheKey = remoteAssetCacheKey(
+                credentialScopeRef.current.scopeKey,
+                nodeId,
+                attPath,
+                ws,
+              );
               if (assetCacheRef.current.size >= MAX_REMOTE_ASSET_CACHE) {
                 const oldestKey = assetCacheRef.current.keys().next().value;
                 if (oldestKey !== undefined) assetCacheRef.current.delete(oldestKey);
@@ -502,6 +775,41 @@ export function useC2CRemote({
         });
         if (seqGap) {
           requestSessionResync(nodeId, delta.sessionId);
+        }
+
+        // Notify only ALREADY-EXISTING expanded detail controllers when
+        // detailTag changes on a running card (0 requests when collapsed).
+        for (const op of delta.ops) {
+          let targetEntryId: string | null = null;
+          let nextTag: string | null = null;
+          if (
+            op.op === "tool_call_patch" ||
+            op.op === "thought_patch" ||
+            op.op === "local_shell_patch"
+          ) {
+            targetEntryId = op.entryId ?? null;
+            nextTag = typeof op.detailTag === "string" ? op.detailTag : null;
+          } else if (op.op === "entry_update" && op.entry) {
+            targetEntryId = op.entry.id;
+            if (
+              op.entry.type === "thought" ||
+              op.entry.type === "tool_call" ||
+              op.entry.type === "local_shell"
+            ) {
+              nextTag = op.entry.detailTag ?? null;
+            }
+          }
+          if (targetEntryId && nextTag) {
+            const ctrlKey = detailControllerKey(
+              nodeId,
+              delta.sessionId,
+              targetEntryId,
+              null,
+            );
+            detailControllersRef.current
+              .get(ctrlKey)
+              ?.onCatalogDetailTagChanged(nextTag);
+          }
         }
 
         // Sync every header-affecting change across the entire coalesced delta
@@ -562,7 +870,9 @@ export function useC2CRemote({
             prev[key] ?? createInitialRemoteSessionState(nodeId, approval.sessionId);
           return {
             ...prev,
-            [key]: applyApprovalRequested(base, normalized),
+            [key]: applyApprovalRequested(base, normalized, {
+              preValidated: true,
+            }),
           };
         });
         setNodes((prev) =>
@@ -576,6 +886,9 @@ export function useC2CRemote({
         );
       },
       onApprovalResolved: (resolved) => {
+        if (approvalDetailsRef.current.delete(resolved.approvalId)) {
+          syncApprovalDetailsState();
+        }
         setDecidingApprovalIds((prev) => {
           if (!prev.has(resolved.approvalId)) return prev;
           const next = new Set(prev);
@@ -722,11 +1035,12 @@ export function useC2CRemote({
       }
       setWsStatus("disconnected");
     };
-  }, [client, connection, setNodes]);
+  }, [clearConnectionScopedCaches, client, connection, setNodes]);
 
   const detachRemote = useCallback(() => {
     const prevRef = activeRemoteRefCurrent.current;
     if (prevRef) {
+      stopSessionDetailControllers(prevRef.nodeId, prevRef.sessionId);
       hubSocketRef.current?.unsubscribeSession(prevRef.nodeId, prevRef.sessionId);
     }
     demoRemoteAbortRef.current?.abort();
@@ -737,14 +1051,16 @@ export function useC2CRemote({
     setPreviewError(null);
     setRemoteShellInfo(null);
     setRemoteSkillsCatalog({ skills: [], commands: [] });
+    blobImageCacheRef.current.revokeAll(false);
     assetCacheRef.current.clear();
     assetInflightRef.current.clear();
     skillsCacheRef.current.clear();
-  }, []);
+  }, [stopSessionDetailControllers]);
 
   const resetRemote = useCallback(() => {
     demoRemoteAbortRef.current?.abort();
     demoRemoteAbortRef.current = null;
+    clearConnectionScopedCaches();
     hubSocketRef.current?.close();
     hubSocketRef.current = null;
     setHubSocket(null);
@@ -759,15 +1075,13 @@ export function useC2CRemote({
     setPreviewError(null);
     setRemoteShellInfo(null);
     setRemoteSkillsCatalog({ skills: [], commands: [] });
-    assetCacheRef.current.clear();
-    assetInflightRef.current.clear();
-    skillsCacheRef.current.clear();
-  }, []);
+  }, [clearConnectionScopedCaches]);
 
   const selectRemoteSession = useCallback(
     (nodeId: string, sessionId: string) => {
       const prevRef = activeRemoteRefCurrent.current;
       if (prevRef && (prevRef.nodeId !== nodeId || prevRef.sessionId !== sessionId)) {
+        stopSessionDetailControllers(prevRef.nodeId, prevRef.sessionId);
         hubSocketRef.current?.unsubscribeSession(prevRef.nodeId, prevRef.sessionId);
         demoRemoteAbortRef.current?.abort();
         demoRemoteAbortRef.current = null;
@@ -806,31 +1120,10 @@ export function useC2CRemote({
         sessionId,
         "manual",
         existing?.seq,
-        DEFAULT_REMOTE_TAIL_LIMIT,
       );
     },
     [connection?.demoMode, onRemoteSelected],
   );
-
-  // Guard against silent snapshot stalls (e.g. disconnected/busy remote node)
-  useEffect(() => {
-    if (!activeRemoteRef || connection?.demoMode) return;
-    const key = remoteSessionKey(activeRemoteRef.nodeId, activeRemoteRef.sessionId);
-    const cur = remoteSessionsByKey[key];
-    if (!cur || !cur.loading || cur.entries.length > 0) return;
-
-    const timer = window.setTimeout(() => {
-      setRemoteSessionsByKey((prev) => {
-        const latest = prev[key];
-        if (!latest || !latest.loading || latest.entries.length > 0) return prev;
-        return {
-          ...prev,
-          [key]: { ...latest, subscribeTimedOut: true },
-        };
-      });
-    }, SUBSCRIBE_SNAPSHOT_TIMEOUT_MS);
-    return () => window.clearTimeout(timer);
-  }, [activeRemoteRef, connection?.demoMode, remoteSessionsByKey]);
 
   const retrySubscribeActiveSession = useCallback(() => {
     const active = activeRemoteRefCurrent.current;
@@ -854,7 +1147,6 @@ export function useC2CRemote({
       active.sessionId,
       "manual",
       0,
-      DEFAULT_REMOTE_TAIL_LIMIT,
     );
   }, [connection?.demoMode]);
 
@@ -876,13 +1168,16 @@ export function useC2CRemote({
       const page = await socket.fetchSessionEntriesPage({
         nodeId: active.nodeId,
         sessionId: active.sessionId,
-        beforeSeq: cur.oldestSeq ?? undefined,
-        limit: 50,
+        beforeCursor: cur.nextBeforeCursor ?? null,
+        maxEntries: 60,
       });
       setRemoteSessionsByKey((prev) => {
         const latest = prev[key];
         if (!latest) return prev;
-        return { ...prev, [key]: prependRemoteEntriesPage(latest, page) };
+        return {
+          ...prev,
+          [key]: prependRemoteEntriesPage(latest, page, { preValidated: true }),
+        };
       });
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Failed to load earlier messages";
@@ -1024,18 +1319,58 @@ export function useC2CRemote({
       const applyDemoOps = (ops: Parameters<typeof applySessionDelta>[1]["ops"]) => {
         setRemoteSessionsByKey((prev) => {
           const cur = prev[key] ?? buildDemoRemoteSessionState(nodeId, sessionId);
+          let nextEntrySeq = cur.entries.reduce(
+            (max, e) => Math.max(max, e.seq ?? 0),
+            cur.entries.length,
+          );
+          const stampedOps = ops.map((op) => {
+            if (op.op === "entry_append" && op.entry && op.entry.seq === undefined) {
+              nextEntrySeq += 1;
+              return { ...op, entry: { ...op.entry, seq: nextEntrySeq } };
+            }
+            return op;
+          });
           return {
             ...prev,
             [key]: applySessionDelta(cur, {
               nodeId,
               sessionId,
               seq: cur.seq + 1,
-              ops,
+              ops: stampedOps,
             }),
           };
         });
       };
 
+      const thoughtDetailText =
+        "Routing prompt to local Desktop ACP runtime over C2C relay…";
+      const thoughtBytes = utf8ByteLength(thoughtDetailText);
+      demoDynamicDetailsRef.current.set(thoughtId, {
+        sessionId,
+        target: { kind: "entry", entryId: thoughtId, traceEntryId: null },
+        detailTag: `sha256:${thoughtId}`,
+        notModified: false,
+        resetToStart: false,
+        items: [
+          {
+            kind: "thought",
+            partIndex: 0,
+            partGeneration: `sha256:${thoughtId}`,
+            replaced: false,
+            text: thoughtDetailText,
+            slice: {
+              offsetBytes: 0,
+              lengthBytes: thoughtBytes,
+              totalBytes: thoughtBytes,
+              isComplete: true,
+            },
+          },
+        ],
+        hasMore: false,
+        nextCursor: null,
+      });
+
+      const promptBytes = utf8ByteLength(prompt);
       applyDemoOps([
         {
           op: "entry_append",
@@ -1044,6 +1379,12 @@ export function useC2CRemote({
             id: userId,
             timestamp: ts,
             text: prompt,
+            textSlice: {
+              offsetBytes: 0,
+              lengthBytes: promptBytes,
+              totalBytes: promptBytes,
+              isComplete: true,
+            },
             ...(opts?.workflowModeName ? { invokedSkillLabel: opts.workflowModeName } : {}),
             ...(opts?.attachments?.length
               ? {
@@ -1064,7 +1405,10 @@ export function useC2CRemote({
             id: thoughtId,
             timestamp: ts,
             startedAt: ts,
-            text: "Routing prompt to local Desktop ACP runtime over C2C relay…",
+            completedAt: null,
+            durationMs: null,
+            detailTag: `sha256:${thoughtId}`,
+            details: [{ kind: "thought", byteSize: thoughtBytes, count: 1 }],
           },
         },
       ]);
@@ -1087,6 +1431,12 @@ export function useC2CRemote({
             modelLabel: "gpt-5-codex",
             isStreaming: true,
             text: "",
+            textSlice: {
+              offsetBytes: 0,
+              lengthBytes: 0,
+              totalBytes: 0,
+              isComplete: true,
+            },
           },
         },
       ]);
@@ -1148,7 +1498,13 @@ export function useC2CRemote({
           createdAt: now,
         });
         if (img.path) {
-          const cacheKey = remoteAssetCacheKey(nodeId, img.path, img.workspacePath);
+          const scopeKey = credentialScopeRef.current.scopeKey;
+          const cacheKey = remoteAssetCacheKey(
+            scopeKey,
+            nodeId,
+            img.path,
+            img.workspacePath,
+          );
           assetCacheRef.current.set(cacheKey, {
             exists: true,
             src,
@@ -1158,7 +1514,7 @@ export function useC2CRemote({
             error: null,
           });
           // Also seed without workspacePath so staged absolute paths hit cache regardless of workspacePath argument.
-          const absCacheKey = remoteAssetCacheKey(nodeId, img.path, undefined);
+          const absCacheKey = remoteAssetCacheKey(scopeKey, nodeId, img.path, undefined);
           if (absCacheKey !== cacheKey) {
             assetCacheRef.current.set(absCacheKey, {
               exists: true,
@@ -1501,8 +1857,39 @@ export function useC2CRemote({
 
       if (connection.demoMode) {
         const ts = new Date().toISOString();
+        const shellId = `demo_sh_${Date.now().toString(36)}`;
+        const stdout = trimmed.startsWith("git status")
+          ? "## main...origin/main\n M internal/auth/ws_tickets.go\n"
+          : `[demo ${sharedWithAgent ? "! shared" : "!! private"}] executed: ${trimmed}\n`;
+        const outBytes = utf8ByteLength(stdout);
+        demoDynamicDetailsRef.current.set(shellId, {
+          sessionId: target.sessionId,
+          target: { kind: "entry", entryId: shellId, traceEntryId: null },
+          detailTag: `sha256:${shellId}`,
+          notModified: false,
+          resetToStart: false,
+          items: [
+            {
+              kind: "shell_stdout",
+              partIndex: 0,
+              partGeneration: `sha256:${shellId}`,
+              replaced: false,
+              data: stdout,
+              slice: {
+                offsetBytes: 0,
+                lengthBytes: outBytes,
+                totalBytes: outBytes,
+                isComplete: true,
+              },
+            },
+          ],
+          hasMore: false,
+          nextCursor: null,
+        });
         setRemoteSessionsByKey((prev) => {
           const cur = prev[key] ?? buildDemoRemoteSessionState(target.nodeId, target.sessionId);
+          const nextEntrySeq =
+            cur.entries.reduce((max, e) => Math.max(max, e.seq ?? 0), cur.entries.length) + 1;
           return {
             ...prev,
             [key]: applySessionDelta(cur, {
@@ -1514,17 +1901,18 @@ export function useC2CRemote({
                   op: "entry_append",
                   entry: {
                     type: "local_shell",
-                    id: `demo_sh_${Date.now().toString(36)}`,
+                    id: shellId,
+                    seq: nextEntrySeq,
                     timestamp: ts,
                     command: trimmed,
                     workingDirectory: workspacePath || "/workspace/polyglot-server",
                     sharedWithAgent,
-                    stdout: trimmed.startsWith("git status")
-                      ? "## main...origin/main\n M internal/auth/ws_tickets.go\n"
-                      : `[demo ${sharedWithAgent ? "! shared" : "!! private"}] executed: ${trimmed}\n`,
+                    contextDelivered: sharedWithAgent,
                     exitCode: 0,
                     isRunning: false,
                     durationMs: 42,
+                    detailTag: `sha256:${shellId}`,
+                    details: [{ kind: "shell_stdout", byteSize: outBytes, count: 1 }],
                   },
                 },
               ],
@@ -1748,23 +2136,23 @@ export function useC2CRemote({
       };
 
       if (session) {
+        for (const touched of session.touchedFiles ?? []) {
+          const p = touched.path.trim();
+          if (!p) continue;
+          if (!lowerQ || p.toLowerCase().includes(lowerQ)) {
+            addItem({
+              value: p,
+              label: p,
+              kind: "file",
+              detail: "Touched in thread",
+            });
+          }
+        }
         for (const entry of session.entries) {
           if (entry.detached) continue;
           if (entry.type === "tool_call") {
-            for (const loc of entry.locations ?? []) {
-              const p = loc.path.trim();
-              if (!p) continue;
-              if (!lowerQ || p.toLowerCase().includes(lowerQ)) {
-                addItem({
-                  value: p,
-                  label: p,
-                  kind: "file",
-                  detail: "Referenced in thread",
-                });
-              }
-            }
-            for (const f of entry.diffFiles ?? []) {
-              const p = f.trim();
+            for (const f of entry.changedFiles ?? []) {
+              const p = f.path.trim();
               if (!p) continue;
               if (!lowerQ || p.toLowerCase().includes(lowerQ)) {
                 addItem({
@@ -1839,6 +2227,37 @@ export function useC2CRemote({
           if (!cur) return prev;
           let next = applyApprovalResolved(cur, approval.approvalId);
           const approved = isPermissionOutcomeApproved(approval, outcome);
+          const demoShellId = `demo_sh_appr_${Date.now()}`;
+          if (approved) {
+            const out = "## main...origin/main\n 0 files changed";
+            const outBytes = utf8ByteLength(out);
+            demoDynamicDetailsRef.current.set(demoShellId, {
+              sessionId: approval.sessionId,
+              target: { kind: "entry", entryId: demoShellId, traceEntryId: null },
+              detailTag: `sha256:${demoShellId}`,
+              notModified: false,
+              resetToStart: false,
+              items: [
+                {
+                  kind: "shell_stdout",
+                  partIndex: 0,
+                  partGeneration: `sha256:${demoShellId}`,
+                  replaced: false,
+                  data: out,
+                  slice: {
+                    offsetBytes: 0,
+                    lengthBytes: outBytes,
+                    totalBytes: outBytes,
+                    isComplete: true,
+                  },
+                },
+              ],
+              hasMore: false,
+              nextCursor: null,
+            });
+          }
+          const nextEntrySeq =
+            next.entries.reduce((max, e) => Math.max(max, e.seq ?? 0), next.entries.length) + 1;
           next = applySessionDelta(next, {
             nodeId,
             sessionId: approval.sessionId,
@@ -1847,17 +2266,27 @@ export function useC2CRemote({
               ...(approved
                 ? [
                     {
-                      op: "entry_append",
+                      op: "entry_append" as const,
                       entry: {
                         type: "local_shell" as const,
-                        id: `demo_sh_appr_${Date.now()}`,
+                        id: demoShellId,
+                        seq: nextEntrySeq,
                         timestamp: new Date().toISOString(),
                         command: approval.permission?.commandPreview || "git status -sb",
                         workingDirectory: "/workspace/polyglot-server",
-                        stdout: "## main...origin/main\n 0 files changed",
+                        sharedWithAgent: true,
+                        contextDelivered: true,
                         exitCode: 0,
                         isRunning: false,
                         durationMs: 42,
+                        detailTag: `sha256:${demoShellId}`,
+                        details: [
+                          {
+                            kind: "shell_stdout" as const,
+                            byteSize: 38,
+                            count: 1,
+                          },
+                        ],
                       },
                     },
                   ]
@@ -2020,6 +2449,11 @@ export function useC2CRemote({
                 entry: {
                   type: "provider_handoff",
                   id: `demo_ho_${Date.now()}`,
+                  seq:
+                    cur.entries.reduce(
+                      (max, e) => Math.max(max, e.seq ?? 0),
+                      cur.entries.length,
+                    ) + 1,
                   timestamp: new Date().toISOString(),
                   fromAgentId,
                   toAgentId: targetAgentId,
@@ -2159,7 +2593,12 @@ export function useC2CRemote({
           workspacePath: req.workspacePath,
         });
         if (isPreviewableImageFile(file) || !file.exists) {
-          const cacheKey = remoteAssetCacheKey(req.nodeId, req.path, req.workspacePath);
+          const cacheKey = remoteAssetCacheKey(
+            credentialScopeRef.current.scopeKey,
+            req.nodeId,
+            req.path,
+            req.workspacePath,
+          );
           assetCacheRef.current.set(cacheKey, toInlineImageResult(file));
         }
         if (previewReqSeqRef.current === reqId) {
@@ -2199,7 +2638,24 @@ export function useC2CRemote({
       if (!target || !trimmed) return undefined;
       const key = remoteSessionKey(target.nodeId, target.sessionId);
       const ws = workspacePathOverride ?? remoteSessionsRef.current[key]?.header.workspacePath;
-      return assetCacheRef.current.get(remoteAssetCacheKey(target.nodeId, trimmed, ws));
+      const cacheKey = remoteAssetCacheKey(
+        credentialScopeRef.current.scopeKey,
+        target.nodeId,
+        trimmed,
+        ws,
+      );
+      const blobHit = blobImageCacheRef.current.peek(cacheKey);
+      if (blobHit) {
+        return {
+          exists: true,
+          src: blobHit.objectUrl,
+          resolvedPath: trimmed,
+          byteSize: blobHit.byteSize,
+          mimeType: blobHit.contentType,
+          error: null,
+        };
+      }
+      return assetCacheRef.current.get(cacheKey);
     },
     [],
   );
@@ -2211,7 +2667,24 @@ export function useC2CRemote({
       if (!target || !trimmed || !connection) return null;
       const sessKey = remoteSessionKey(target.nodeId, target.sessionId);
       const ws = workspacePathOverride ?? remoteSessionsRef.current[sessKey]?.header.workspacePath;
-      const cacheKey = remoteAssetCacheKey(target.nodeId, trimmed, ws);
+      const cacheKey = remoteAssetCacheKey(
+        credentialScopeRef.current.scopeKey,
+        target.nodeId,
+        trimmed,
+        ws,
+      );
+
+      const blobCached = blobImageCacheRef.current.peek(cacheKey);
+      if (blobCached) {
+        return {
+          exists: true,
+          src: blobCached.objectUrl,
+          resolvedPath: trimmed,
+          byteSize: blobCached.byteSize,
+          mimeType: blobCached.contentType,
+          error: null,
+        };
+      }
 
       const cached = assetCacheRef.current.get(cacheKey);
       if (cached !== undefined) {
@@ -2223,7 +2696,8 @@ export function useC2CRemote({
         return inflight;
       }
 
-      const promise = (async (): Promise<InlineImageResult | null> => {
+      let promise: Promise<InlineImageResult | null> | null = null;
+      promise = (async (): Promise<InlineImageResult | null> => {
         try {
           if (connection.demoMode) {
             const demoFile = buildDemoRemoteFileReadResult(trimmed, ws);
@@ -2231,24 +2705,36 @@ export function useC2CRemote({
             assetCacheRef.current.set(cacheKey, result);
             return result;
           }
-          const socket = hubSocketRef.current;
-          if (!socket) {
-            return { exists: false, src: null, error: "Hub WebSocket is not connected." };
+          if (!client) {
+            return { exists: false, src: null, error: "Hub HTTP client is not configured." };
           }
-          const file = await socket.readNodeFile({
-            nodeId: target.nodeId,
-            path: trimmed,
-            workspacePath: ws,
-          });
-          const result = toInlineImageResult(file);
-          if (assetCacheRef.current.size >= MAX_REMOTE_ASSET_CACHE) {
-            const oldestKey = assetCacheRef.current.keys().next().value;
-            if (oldestKey !== undefined) {
-              assetCacheRef.current.delete(oldestKey);
-            }
-          }
-          assetCacheRef.current.set(cacheKey, result);
-          return result;
+          const entry = await blobImageCacheRef.current.getOrFetch(
+            cacheKey,
+            async () => {
+              const res = await client.fetchNodeRawFile({
+                kind: "path",
+                nodeId: target.nodeId,
+                path: trimmed,
+                workspacePath: ws,
+              });
+              if (!res.blob) {
+                throw new Error("Remote image response contained no body.");
+              }
+              return {
+                blob: res.blob,
+                contentType: res.contentType,
+                etag: res.etag,
+              };
+            },
+          );
+          return {
+            exists: true,
+            src: entry.objectUrl,
+            resolvedPath: trimmed,
+            byteSize: entry.byteSize,
+            mimeType: entry.contentType,
+            error: null,
+          };
         } catch (err) {
           return {
             exists: false,
@@ -2256,14 +2742,297 @@ export function useC2CRemote({
             error: err instanceof Error ? err.message : "Failed to load remote image",
           };
         } finally {
-          assetInflightRef.current.delete(cacheKey);
+          if (assetInflightRef.current.get(cacheKey) === promise) {
+            assetInflightRef.current.delete(cacheKey);
+          }
         }
       })();
 
       assetInflightRef.current.set(cacheKey, promise);
       return promise;
     },
-    [connection],
+    [client, connection],
+  );
+
+  const loadEntryAssetImage = useCallback(
+    async (
+      source: EntryAssetSource,
+      maxWidth?: number,
+    ): Promise<{ ok: boolean; src?: string; error?: string }> => {
+      const target = activeRemoteRefCurrent.current;
+      if (!target || !connection) {
+        return { ok: false, error: "No active remote session." };
+      }
+      if (connection.demoMode) {
+        const demoFile = buildDemoRemoteFileReadResult(`${source.assetId}.svg`);
+        const res = toInlineImageResult(demoFile);
+        return res.exists && res.src
+          ? { ok: true, src: res.src }
+          : { ok: false, error: res.error ?? "Demo image unavailable" };
+      }
+      if (!client) {
+        return { ok: false, error: "Hub HTTP client is not configured." };
+      }
+      const cacheKey = buildEntryAssetCacheKey(
+        credentialScopeRef.current.scopeKey,
+        target.nodeId,
+        source.sessionId,
+        source.entryId,
+        source.assetId,
+        source.traceEntryId,
+        maxWidth,
+      );
+      try {
+        const entry = await blobImageCacheRef.current.getOrFetch(
+          cacheKey,
+          async () => {
+            const res = await client.fetchNodeRawFile({
+              kind: "entry_asset",
+              nodeId: target.nodeId,
+              sessionId: source.sessionId,
+              entryId: source.entryId,
+              assetId: source.assetId,
+              traceEntryId: source.traceEntryId,
+              maxWidth,
+            });
+            if (!res.blob) {
+              throw new Error("Remote image response contained no body.");
+            }
+            return {
+              blob: res.blob,
+              contentType: res.contentType,
+              etag: res.etag,
+            };
+          },
+        );
+        return { ok: true, src: entry.objectUrl };
+      } catch (err) {
+        return {
+          ok: false,
+          error:
+            err instanceof Error ? err.message : "Failed to load entry image",
+        };
+      }
+    },
+    [client, connection],
+  );
+
+  const getOrCreateDetailController = useCallback(
+    (
+      nodeId: string,
+      sessionId: string,
+      entryId: string,
+      traceEntryId: string | null,
+    ): RunningDetailPullController => {
+      const key = detailControllerKey(nodeId, sessionId, entryId, traceEntryId);
+      const existing = detailControllersRef.current.get(key);
+      if (existing) return existing;
+
+      const target: DetailTarget = {
+        kind: "entry",
+        entryId,
+        traceEntryId,
+      };
+      const ctrl = new RunningDetailPullController({
+        target,
+        onUpdated: bumpDetailRevision,
+        fetcher: async ({ target: reqTarget, cursor, ifNoneMatchTag, reason, signal }) => {
+          if (connection?.demoMode) {
+            const lookupId =
+              reqTarget.kind === "entry"
+                ? reqTarget.traceEntryId || reqTarget.entryId
+                : reqTarget.approvalId;
+            return (
+              demoDynamicDetailsRef.current.get(lookupId) ??
+              buildDemoEntryDetailResult(sessionId, reqTarget, cursor)
+            );
+          }
+          const socket = hubSocketRef.current;
+          if (!socket) {
+            throw new Error("Hub WebSocket is not connected.");
+          }
+          const priority =
+            reason === "running_refresh"
+              ? HubPagePriority.RunningCardRefresh
+              : HubPagePriority.UserDetailOrHistory;
+          return socket.fetchEntryDetail({
+            nodeId,
+            sessionId,
+            target: reqTarget,
+            cursor,
+            ifNoneMatchTag,
+            priority,
+            signal,
+          });
+        },
+      });
+      detailControllersRef.current.set(key, ctrl);
+      detailControllerMetaRef.current.set(key, {
+        nodeId,
+        sessionId,
+        entryId,
+        traceEntryId,
+      });
+      return ctrl;
+    },
+    [bumpDetailRevision, connection?.demoMode],
+  );
+
+  const detailController = useMemo<EntryDetailController | undefined>(() => {
+    if (!activeRemoteRef || !connection) return undefined;
+    const { nodeId, sessionId } = activeRemoteRef;
+    // Reference `detailRevision` so memoized transcript rows see updated snapshots.
+    void detailRevision;
+    return {
+      getEntryDetailState: (entryId, traceEntryId = null) => {
+        const key = detailControllerKey(nodeId, sessionId, entryId, traceEntryId);
+        return detailControllersRef.current.get(key)?.snapshot ?? null;
+      },
+      expandEntryDetail: (entryId, detailTag = null, traceEntryId = null) => {
+        getOrCreateDetailController(nodeId, sessionId, entryId, traceEntryId).expand(
+          detailTag,
+        );
+      },
+      collapseEntryDetail: (entryId, traceEntryId = null) => {
+        const key = detailControllerKey(nodeId, sessionId, entryId, traceEntryId);
+        detailControllersRef.current.get(key)?.collapse();
+      },
+      retryEntryDetail: (entryId, detailTag = null, traceEntryId = null) => {
+        getOrCreateDetailController(nodeId, sessionId, entryId, traceEntryId).retry(
+          detailTag,
+        );
+      },
+      loadEntryAssetImage,
+    };
+  }, [
+    activeRemoteRef,
+    connection,
+    detailRevision,
+    getOrCreateDetailController,
+    loadEntryAssetImage,
+  ]);
+
+  const loadMoreApprovalDetail = useCallback(
+    async (approval: RemoteApprovalRequest): Promise<void> => {
+      if (!connection) return;
+      const nodeId = approval.nodeId || activeRemoteRefCurrent.current?.nodeId;
+      if (!nodeId) return;
+
+      let tracker = approvalDetailsRef.current.get(approval.approvalId);
+      if (!tracker) {
+        if (approval.kind === "permission" && approval.permission) {
+          const reassembler = new EntryDetailReassembler();
+          if (approval.permission.inlineDetail.length > 0) {
+            reassembler.applyInlineApprovalItems({
+              items: approval.permission.inlineDetail,
+              hasMoreDetail: approval.permission.hasMoreDetail,
+              nextDetailCursor: approval.permission.nextDetailCursor,
+              preValidated: true,
+            });
+          }
+          tracker = {
+            kind: "permission",
+            reassembler,
+            nextCursor: approval.permission.nextDetailCursor,
+            hasMore: approval.permission.hasMoreDetail,
+            isLoading: false,
+            error: null,
+            isTimedOut: false,
+          };
+        } else if (
+          approval.kind === "cross_session_dispatch" &&
+          approval.crossSessionDispatch
+        ) {
+          const promptReassembler = new TextSliceReassembler();
+          promptReassembler.addSlice(
+            approval.crossSessionDispatch.prompt,
+            approval.crossSessionDispatch.promptSlice,
+            { reset: true },
+          );
+          tracker = {
+            kind: "cross_session_dispatch",
+            promptReassembler,
+            nextCursor: approval.crossSessionDispatch.nextDetailCursor,
+            hasMore: approval.crossSessionDispatch.hasMoreDetail,
+            isLoading: false,
+            error: null,
+            isTimedOut: false,
+          };
+        } else {
+          return;
+        }
+        approvalDetailsRef.current.set(approval.approvalId, tracker);
+      }
+
+      const trackerIncomplete =
+        tracker.kind === "permission"
+          ? Boolean(tracker.reassembler?.isIncomplete)
+          : Boolean(tracker.promptReassembler?.isIncomplete);
+      if (tracker.isLoading || (!tracker.hasMore && !trackerIncomplete)) return;
+      const requestCursor =
+        !tracker.hasMore && trackerIncomplete ? null : tracker.nextCursor;
+      tracker.isLoading = true;
+      tracker.error = null;
+      tracker.isTimedOut = false;
+      syncApprovalDetailsState();
+
+      try {
+        let page: SessionEntryDetailResult;
+        if (connection.demoMode) {
+          page = buildDemoEntryDetailResult(
+            approval.sessionId,
+            { kind: "approval", approvalId: approval.approvalId },
+            requestCursor,
+          );
+        } else {
+          const socket = hubSocketRef.current;
+          if (!socket) {
+            throw new Error("Hub WebSocket is not connected.");
+          }
+          page = await socket.fetchEntryDetail({
+            nodeId,
+            sessionId: approval.sessionId,
+            target: { kind: "approval", approvalId: approval.approvalId },
+            cursor: requestCursor,
+            priority: HubPagePriority.ActiveSubscribeOrApproval,
+          });
+        }
+        if (tracker.kind === "permission" && tracker.reassembler) {
+          tracker.reassembler.applyPage(page, {
+            fromStart: requestCursor === null,
+            preValidated: !connection.demoMode,
+          });
+        } else if (
+          tracker.kind === "cross_session_dispatch" &&
+          tracker.promptReassembler
+        ) {
+          for (const item of page.items) {
+            if (item.kind === "tool_input") {
+              tracker.promptReassembler.addSlice(item.data, item.slice, {
+                reset: page.resetToStart || item.replaced || requestCursor === null,
+              });
+            }
+          }
+        }
+        tracker.hasMore = page.hasMore;
+        tracker.nextCursor = page.nextCursor;
+        tracker.error = null;
+        tracker.isTimedOut = false;
+      } catch (err) {
+        tracker.error =
+          err instanceof Error
+            ? err.message
+            : "Failed to load additional approval details.";
+        tracker.isTimedOut =
+          typeof err === "object" &&
+          err !== null &&
+          (err as { code?: unknown }).code === "page_timeout";
+      } finally {
+        tracker.isLoading = false;
+        syncApprovalDetailsState();
+      }
+    },
+    [connection, syncApprovalDetailsState],
   );
 
   const activeRemoteNodeId = activeRemoteRef?.nodeId ?? null;
@@ -2349,13 +3118,14 @@ export function useC2CRemote({
 
   const refreshRemoteFile = useCallback(async () => {
     if (!previewRequest) return;
-    assetCacheRef.current.delete(
-      remoteAssetCacheKey(
-        previewRequest.nodeId,
-        previewRequest.path,
-        previewRequest.workspacePath,
-      ),
+    const key = remoteAssetCacheKey(
+      credentialScopeRef.current.scopeKey,
+      previewRequest.nodeId,
+      previewRequest.path,
+      previewRequest.workspacePath,
     );
+    blobImageCacheRef.current.delete(key);
+    assetCacheRef.current.delete(key);
     await loadRemoteFile(previewRequest);
   }, [loadRemoteFile, previewRequest]);
 
@@ -2525,6 +3295,35 @@ export function useC2CRemote({
           setNodes((prev) => upsertNodeSessionHeader(prev, input.nodeId, createdHeader));
           const key = remoteSessionKey(input.nodeId, sessionId);
           const base = buildDemoRemoteSessionState(input.nodeId, sessionId, createdHeader);
+          const demoShellId = `demo_sh_${Date.now().toString(36)}`;
+          const stdout = trimmed.startsWith("git status")
+            ? "## main...origin/main\n M internal/auth/ws_tickets.go\n"
+            : `[demo ${input.sharedWithAgent ? "! shared" : "!! private"}] executed: ${trimmed}\n`;
+          const outBytes = utf8ByteLength(stdout);
+          demoDynamicDetailsRef.current.set(demoShellId, {
+            sessionId,
+            target: { kind: "entry", entryId: demoShellId, traceEntryId: null },
+            detailTag: `sha256:${demoShellId}`,
+            notModified: false,
+            resetToStart: false,
+            items: [
+              {
+                kind: "shell_stdout",
+                partIndex: 0,
+                partGeneration: `sha256:${demoShellId}`,
+                replaced: false,
+                data: stdout,
+                slice: {
+                  offsetBytes: 0,
+                  lengthBytes: outBytes,
+                  totalBytes: outBytes,
+                  isComplete: true,
+                },
+              },
+            ],
+            hasMore: false,
+            nextCursor: null,
+          });
           setRemoteSessionsByKey((prev) => ({
             ...prev,
             [key]: applySessionDelta(base, {
@@ -2536,17 +3335,22 @@ export function useC2CRemote({
                   op: "entry_append",
                   entry: {
                     type: "local_shell",
-                    id: `demo_sh_${Date.now().toString(36)}`,
+                    id: demoShellId,
+                    seq:
+                      base.entries.reduce(
+                        (max, e) => Math.max(max, e.seq ?? 0),
+                        base.entries.length,
+                      ) + 1,
                     timestamp: new Date().toISOString(),
                     command: trimmed,
                     workingDirectory: createdHeader.workspacePath || "/workspace/polyglot-server",
                     sharedWithAgent: input.sharedWithAgent,
-                    stdout: trimmed.startsWith("git status")
-                      ? "## main...origin/main\n M internal/auth/ws_tickets.go\n"
-                      : `[demo ${input.sharedWithAgent ? "! shared" : "!! private"}] executed: ${trimmed}\n`,
+                    contextDelivered: input.sharedWithAgent,
                     exitCode: 0,
                     isRunning: false,
                     durationMs: 42,
+                    detailTag: `sha256:${demoShellId}`,
+                    details: [{ kind: "shell_stdout", byteSize: outBytes, count: 1 }],
                   },
                 },
               ],
@@ -2713,18 +3517,47 @@ export function useC2CRemote({
             totalTokens: 622 + idx * 83,
           };
 
+          const thoughtId = `demo-br-th-${nowMs}-${idx}`;
+          const thoughtText = `Inspecting workspace state for **${displayAgent}** before drafting side-branch recommendation.`;
+          const thoughtBytes = utf8ByteLength(thoughtText);
+          demoDynamicDetailsRef.current.set(thoughtId, {
+            sessionId: ref.sessionId,
+            target: { kind: "entry", entryId: thoughtId, traceEntryId: null },
+            detailTag: `sha256:${thoughtId}`,
+            notModified: false,
+            resetToStart: false,
+            items: [
+              {
+                kind: "thought",
+                partIndex: 0,
+                partGeneration: `sha256:${thoughtId}`,
+                replaced: false,
+                text: thoughtText,
+                slice: {
+                  offsetBytes: 0,
+                  lengthBytes: thoughtBytes,
+                  totalBytes: thoughtBytes,
+                  isComplete: true,
+                },
+              },
+            ],
+            hasMore: false,
+            nextCursor: null,
+          });
           newEntries.push(
             {
               type: "thought",
-              id: `demo-br-th-${nowMs}-${idx}`,
+              id: thoughtId,
               timestamp: startedIso,
               startedAt: startedIso,
               completedAt: nowIso,
+              durationMs: turnDurationMs,
               agentId: target.agentProfileId,
               modelId,
               modelLabel,
               branchId,
-              text: `Inspecting workspace state for **${displayAgent}** before drafting side-branch recommendation.`,
+              detailTag: `sha256:${thoughtId}`,
+              details: [{ kind: "thought", byteSize: thoughtBytes, count: 1 }],
             },
             {
               type: "assistant_message",
@@ -3049,6 +3882,34 @@ export function useC2CRemote({
 
       if (connection?.demoMode) {
         const nowIso = new Date().toISOString();
+        const thoughtId = `demo-br-t-${Date.now()}`;
+        const thoughtText =
+          "Cross-checking branch context against mainline anchor before answering follow-up.";
+        const thoughtBytes = utf8ByteLength(thoughtText);
+        demoDynamicDetailsRef.current.set(thoughtId, {
+          sessionId: ref.sessionId,
+          target: { kind: "entry", entryId: thoughtId, traceEntryId: null },
+          detailTag: `sha256:${thoughtId}`,
+          notModified: false,
+          resetToStart: false,
+          items: [
+            {
+              kind: "thought",
+              partIndex: 0,
+              partGeneration: `sha256:${thoughtId}`,
+              replaced: false,
+              text: thoughtText,
+              slice: {
+                offsetBytes: 0,
+                lengthBytes: thoughtBytes,
+                totalBytes: thoughtBytes,
+                isComplete: true,
+              },
+            },
+          ],
+          hasMore: false,
+          nextCursor: null,
+        });
         updateActiveSessionDemo((session) => {
           const branch = (session.sideBranches ?? []).find((b) => b.branchId === branchId);
           if (!branch) return session;
@@ -3063,13 +3924,15 @@ export function useC2CRemote({
             },
             {
               type: "thought",
-              id: `demo-br-t-${Date.now()}`,
+              id: thoughtId,
               timestamp: nowIso,
               startedAt: nowIso,
               completedAt: nowIso,
+              durationMs: 120,
               agentId: branch.agentProfileId,
               branchId,
-              text: "Cross-checking branch context against mainline anchor before answering follow-up.",
+              detailTag: `sha256:${thoughtId}`,
+              details: [{ kind: "thought", byteSize: thoughtBytes, count: 1 }],
             },
             {
               type: "assistant_message",
@@ -4131,6 +4994,9 @@ export function useC2CRemote({
     remoteShellInfo,
     remoteSkillsCatalog,
     remoteImageResolver,
+    detailController,
+    approvalDetailsById,
+    loadMoreApprovalDetail,
     getCachedRemoteImage,
     loadRemoteImage,
     selectRemoteSession,

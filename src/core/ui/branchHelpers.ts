@@ -166,203 +166,51 @@ export interface BranchMcpToolMeta {
   targetCount?: number;
 }
 
-function parseMaybeJsonObject(raw: unknown): Record<string, unknown> | null {
-  if (!raw) return null;
-  if (typeof raw === "string") {
-    const trimmed = raw.trim();
-    if (!trimmed.startsWith("{")) return null;
-    try {
-      const parsed = JSON.parse(trimmed) as unknown;
-      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-        return parsed as Record<string, unknown>;
-      }
-    } catch {
-      return null;
-    }
-    return null;
-  }
-  if (typeof raw === "object" && !Array.isArray(raw)) {
-    return raw as Record<string, unknown>;
-  }
-  return null;
-}
-
-const NESTED_WRAPPER_KEYS = new Set([
-  "arguments",
-  "input",
-  "params",
-  "payload",
-  "args",
-  "data",
-  "result",
-]);
-
-function collectUnwrappedPayload(
-  obj: Record<string, unknown>,
-  depth: number,
-  out: Record<string, unknown>,
-): void {
-  if (depth > 4) return;
-  for (const [k, v] of Object.entries(obj)) {
-    const lower = k.toLowerCase();
-    if (NESTED_WRAPPER_KEYS.has(lower)) {
-      const nested = parseMaybeJsonObject(v);
-      if (nested) {
-        collectUnwrappedPayload(nested, depth + 1, out);
-      }
-    } else if (lower === "content" && Array.isArray(v)) {
-      for (const item of v) {
-        const itemObj = parseMaybeJsonObject(item);
-        if (!itemObj) continue;
-        for (const [ck, cv] of Object.entries(itemObj)) {
-          if (ck.toLowerCase() === "text") {
-            const parsedText = parseMaybeJsonObject(cv);
-            if (parsedText) {
-              collectUnwrappedPayload(parsedText, depth + 1, out);
-            }
-          }
-        }
-      }
-    }
-  }
-  for (const [k, v] of Object.entries(obj)) {
-    if (v !== undefined) {
-      out[k] = v;
-    }
-  }
-}
-
 /**
- * Unwraps MCP tool payloads that may nest parameters under `arguments`,
- * `Arguments`, `input`, `params`, `payload`, `args`, `data`, `result`, or
- * MCP `content[].text` JSON blocks (as plain objects or JSON-encoded strings).
+ * Projects branch-related MCP tool calls strictly from canonical catalog
+ * `entry.portal` metadata without reading heavy `rawInput`/`rawOutput`
+ * payloads (ADR 0007 §4.2).
  */
-export function unwrapToolPayload(raw: unknown): Record<string, unknown> | null {
-  if (Array.isArray(raw)) {
-    const out: Record<string, unknown> = {};
-    collectUnwrappedPayload({ content: raw }, 0, out);
-    delete out.content;
-    return Object.keys(out).length > 0 ? out : null;
-  }
-  const top = parseMaybeJsonObject(raw);
-  if (!top) return null;
-  const out: Record<string, unknown> = {};
-  collectUnwrappedPayload(top, 0, out);
-  return out;
-}
-
-function pickNonEmptyString(
-  obj: Record<string, unknown> | null,
-  keys: readonly string[],
-): string | undefined {
-  if (!obj) return undefined;
-  for (const key of keys) {
-    const val = obj[key];
-    if (typeof val === "string" && val.trim().length > 0) {
-      return val.trim();
-    }
-  }
-  const lowerWanted = new Set(keys.map((k) => k.toLowerCase()));
-  for (const [k, val] of Object.entries(obj)) {
-    if (
-      lowerWanted.has(k.toLowerCase()) &&
-      typeof val === "string" &&
-      val.trim().length > 0
-    ) {
-      return val.trim();
-    }
-  }
-  return undefined;
-}
-
-function normalizeMcpToolName(raw: string): string {
-  const lower = raw.trim().toLowerCase();
-  const segments = lower.split(/(?:__|::|\/|\.)/);
-  return segments[segments.length - 1] || lower;
-}
-
 export function describeBranchMcpTool(
   entry: ToolCallEntry,
   messages: Messages,
 ): BranchMcpToolMeta | null {
-  const rawInput = unwrapToolPayload(entry.rawInput);
-  const rawOutput = unwrapToolPayload(entry.rawOutput);
-  const titleNormalized = normalizeMcpToolName(entry.title || "");
-  const fallbackToolName = normalizeMcpToolName(
-    pickNonEmptyString(rawInput, ["toolName", "tool_name"]) ?? "",
-  );
-  const normalized =
-    titleNormalized.includes("branch_") || !fallbackToolName
-      ? titleNormalized
-      : fallbackToolName;
-
-  if (normalized.includes("polyglot_branch_fanout") || normalized === "branch_fanout") {
-    const targets = Array.isArray(rawInput?.targets)
-      ? rawInput.targets.length
-      : Array.isArray(rawOutput?.branches)
-        ? rawOutput.branches.length
+  const portal = entry.portal;
+  if (!portal) return null;
+  if (portal.action === "branch_fanout") {
+    const targetCount =
+      Array.isArray(portal.branches) && portal.branches.length > 0
+        ? portal.branches.length
         : 2;
     return {
       kind: "fanout",
-      summary: messages.branchToolFanoutLabel(Math.max(1, targets)),
-      targetCount: targets,
+      summary: messages.branchToolFanoutLabel(Math.max(1, targetCount)),
+      targetCount,
     };
   }
-  if (normalized.includes("polyglot_branch_peek") || normalized === "branch_peek") {
-    const readBranchId =
-      pickNonEmptyString(rawInput, [
-        "readBranchId",
-        "read_branch_id",
-        "targetBranchId",
-        "target_branch_id",
-        "peerBranchId",
-        "peer_branch_id",
-      ]) ??
-      pickNonEmptyString(rawOutput, [
-        "readBranchId",
-        "read_branch_id",
-        "targetBranchId",
-        "target_branch_id",
-        "peerBranchId",
-        "peer_branch_id",
-      ]);
-    const branchId =
-      pickNonEmptyString(rawInput, ["branchId", "branch_id"]) ??
-      pickNonEmptyString(rawOutput, ["branchId", "branch_id"]);
-    const targetSessionId =
-      pickNonEmptyString(rawInput, ["targetSessionId", "target_session_id", "sessionId", "session_id"]) ??
-      pickNonEmptyString(rawOutput, ["targetSessionId", "target_session_id", "sessionId", "session_id"]);
-
-    const effectiveBranchId = readBranchId ?? branchId;
+  if (portal.action === "branch_peek") {
     const targetParts: string[] = [];
-    if (targetSessionId) targetParts.push(targetSessionId);
-    if (readBranchId) targetParts.push(readBranchId);
-    else if (branchId) targetParts.push(branchId);
-    const targetLabel = targetParts.length > 0 ? targetParts.join(" · ") : undefined;
-
+    if (portal.targetSessionId) targetParts.push(portal.targetSessionId);
+    if (portal.branchId) targetParts.push(portal.branchId);
+    const targetLabel =
+      targetParts.length > 0 ? targetParts.join(" · ") : undefined;
     return {
       kind: "peek",
       summary: targetLabel
         ? messages.branchToolPeekTargetLabel(targetLabel)
         : messages.branchToolPeekLabel,
-      branchId: effectiveBranchId,
-      readBranchId,
-      targetSessionId,
+      branchId: portal.branchId ?? undefined,
+      readBranchId: portal.branchId ?? undefined,
+      targetSessionId: portal.targetSessionId ?? undefined,
       targetLabel,
     };
   }
-  if (normalized.includes("polyglot_branch_return") || normalized === "branch_return") {
-    const branchId =
-      pickNonEmptyString(rawInput, ["branchId", "branch_id"]) ??
-      pickNonEmptyString(rawOutput, ["branchId", "branch_id"]);
-    const targetSessionId =
-      pickNonEmptyString(rawInput, ["sessionId", "session_id"]) ??
-      pickNonEmptyString(rawOutput, ["sessionId", "session_id"]);
+  if (portal.action === "branch_return") {
     return {
       kind: "return",
       summary: messages.branchToolReturnLabel,
-      branchId,
-      targetSessionId,
+      branchId: portal.branchId ?? undefined,
+      targetSessionId: portal.targetSessionId ?? undefined,
     };
   }
   return null;

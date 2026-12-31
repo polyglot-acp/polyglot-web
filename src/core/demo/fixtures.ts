@@ -1,4 +1,7 @@
+import { utf8ByteLength } from "../api/catalogProtocol";
 import type {
+  DetailPageCursor,
+  DetailTarget,
   HealthResponse,
   HubNodeInfo,
   MeResponse,
@@ -7,6 +10,7 @@ import type {
   RemoteFileReadResult,
   RemoteSessionHeader,
   RemoteSessionState,
+  SessionEntryDetailResult,
   ShellCompletionItem,
   ShellCompletionResult,
   ShellHighlightResult,
@@ -556,8 +560,10 @@ export function buildDemoRemoteSessionState(
         timestamp: earlier,
         startedAt: earlier,
         completedAt: now,
+        durationMs: 4500,
         modelLabel: "gpt-5-codex",
-        text: "Inspecting `internal/auth/ws_tickets.go` and running targeted Go tests to confirm single-use ticket consumption.",
+        detailTag: "sha256:demo_th1",
+        details: [{ kind: "thought", byteSize: 121, count: 1 }],
       },
       {
         type: "tool_call",
@@ -567,9 +573,17 @@ export function buildDemoRemoteSessionState(
         title: "Read internal/auth/ws_tickets.go",
         kind: "read",
         status: "completed",
-        locations: [{ path: "internal/auth/ws_tickets.go", line: 21 }],
-        output:
-          "IssueWSTicket mints 30s single-use pgtkt_* tickets consumed by RequireBearerOrWorker.",
+        durationMs: 45,
+        changedFiles: [
+          {
+            path: "internal/auth/ws_tickets.go",
+            addedLines: 0,
+            removedLines: 0,
+            isDeleted: false,
+          },
+        ],
+        detailTag: "sha256:demo_tc1",
+        details: [{ kind: "tool_output", byteSize: 82, count: 1 }],
       },
       {
         type: "local_shell",
@@ -577,11 +591,13 @@ export function buildDemoRemoteSessionState(
         timestamp: now,
         command: "go test ./internal/auth/... ./internal/hub/...",
         workingDirectory: "/workspace/polyglot-server",
-        stdout:
-          "ok  \tgithub.com/polyglot-acp/polyglot-server/internal/auth\t0.142s\nok  \tgithub.com/polyglot-acp/polyglot-server/internal/hub\t0.218s",
+        sharedWithAgent: true,
+        contextDelivered: true,
         exitCode: 0,
         isRunning: false,
         durationMs: 360,
+        detailTag: "sha256:demo_sh1",
+        details: [{ kind: "shell_stdout", byteSize: 132, count: 1 }],
       },
       {
         type: "assistant_message",
@@ -600,10 +616,12 @@ export function buildDemoRemoteSessionState(
         timestamp: earlier,
         startedAt: earlier,
         completedAt: now,
+        durationMs: 920,
         agentId: "codex",
         modelLabel: "gpt-5-codex",
         branchId: "demo-br-codex",
-        text: "Running `-race` across `internal/auth` and `internal/hub` before returning branch summary to mainline.",
+        detailTag: "sha256:demo_br_codex_th1",
+        details: [{ kind: "thought", byteSize: 97, count: 1 }],
       },
       {
         type: "assistant_message",
@@ -623,10 +641,12 @@ export function buildDemoRemoteSessionState(
         timestamp: earlier,
         startedAt: earlier,
         completedAt: now,
+        durationMs: 840,
         agentId: "antigravity",
         modelLabel: "gemini-4-hydrogen",
         branchId: "demo-br-agy-landed",
-        text: "Auditing 30s ticket TTL window and atomic deletion semantics on concurrent WebSocket upgrades.",
+        detailTag: "sha256:demo_br_agy_landed_th1",
+        details: [{ kind: "thought", byteSize: 90, count: 1 }],
       },
       {
         type: "assistant_message",
@@ -691,27 +711,37 @@ export function buildDemoRemoteSessionState(
         timestamp: earlier,
         startedAt: earlier,
         completedAt: now,
+        durationMs: 1180,
         agentId: "antigravity",
         modelLabel: "gemini-4-neon",
         branchId: "demo-br-agy",
-        text: "Verifying **constant-time** ticket lookup and checking sibling concurrency findings via `polyglot_branch_peek`.",
+        detailTag: "sha256:demo_br_agy_th1",
+        details: [{ kind: "thought", byteSize: 109, count: 1 }],
       },
       {
         type: "tool_call",
         id: "demo_br_agy_peek",
         timestamp: earlier,
         toolCallId: "call_branch_peek_demo",
+        toolName: "polyglot_branch_peek",
         title: "polyglot_branch_peek",
         kind: "read",
         status: "completed",
+        durationMs: 32,
+        changedFiles: [],
         branchId: "demo-br-agy",
-        rawInput: {
-          arguments: {
-            branchId: "demo-br-codex",
-            sessionId: "sess_local_1",
-          },
+        portal: {
+          action: "branch_peek",
+          outcome: "ok",
+          targetSessionId: "sess_local_1",
+          branchId: "demo-br-codex",
+          branches: [{ branchId: "demo-br-codex", agentProfileId: "codex" }],
         },
-        output: "Read sibling summary from demo-br-codex (Concurrency & Race Check).",
+        detailTag: "sha256:demo_br_agy_peek",
+        details: [
+          { kind: "tool_input", byteSize: 66, count: 1 },
+          { kind: "tool_output", byteSize: 65, count: 1 },
+        ],
       },
       {
         type: "assistant_message",
@@ -761,6 +791,12 @@ export function buildDemoRemoteSessionState(
             { optionId: "allow_once", name: "Allow Once", kind: "allow_once" },
             { optionId: "reject_once", name: "Reject", kind: "reject_once" },
           ],
+          changedFiles: [],
+          details: [],
+          inlineDetail: [],
+          hasMoreDetail: false,
+          nextDetailCursor: null,
+          totalDetailBytes: 0,
         },
       },
     ],
@@ -780,6 +816,165 @@ export function buildDemoRemoteSessionState(
       lastTurnUsage: { inputTokens: 820, outputTokens: 194, totalTokens: 1014 },
     },
     loading: false,
+  };
+}
+
+export function buildDemoEntryDetailResult(
+  sessionId: string,
+  target: DetailTarget,
+  _cursor: DetailPageCursor | null = null,
+): SessionEntryDetailResult {
+  const utf8Len = utf8ByteLength;
+  const entryId =
+    target.kind === "entry"
+      ? target.traceEntryId || target.entryId
+      : target.approvalId;
+
+  const thoughtById: Record<string, string> = {
+    demo_th1:
+      "Inspecting `internal/auth/ws_tickets.go` and running targeted Go tests to confirm single-use ticket consumption.",
+    demo_br_codex_th1:
+      "Running `-race` across `internal/auth` and `internal/hub` before returning branch summary to mainline.",
+    demo_br_agy_landed_th1:
+      "Auditing 30s ticket TTL window and atomic deletion semantics on concurrent WebSocket upgrades.",
+    demo_br_agy_th1:
+      "Verifying **constant-time** ticket lookup and checking sibling concurrency findings via `polyglot_branch_peek`.",
+  };
+
+  if (thoughtById[entryId]) {
+    const text = thoughtById[entryId];
+    const len = utf8Len(text);
+    return {
+      sessionId,
+      target,
+      detailTag: `sha256:${entryId}`,
+      notModified: false,
+      resetToStart: false,
+      items: [
+        {
+          kind: "thought",
+          partIndex: 0,
+          partGeneration: `sha256:${entryId}`,
+          replaced: false,
+          text,
+          slice: { offsetBytes: 0, lengthBytes: len, totalBytes: len, isComplete: true },
+        },
+      ],
+      hasMore: false,
+      nextCursor: null,
+    };
+  }
+
+  if (entryId === "demo_tc1") {
+    const out =
+      "IssueWSTicket mints 30s single-use pgtkt_* tickets consumed by RequireBearerOrWorker.";
+    const len = utf8Len(out);
+    return {
+      sessionId,
+      target,
+      detailTag: "sha256:demo_tc1",
+      notModified: false,
+      resetToStart: false,
+      items: [
+        {
+          kind: "tool_output",
+          partIndex: 0,
+          partGeneration: "sha256:demo_tc1",
+          replaced: false,
+          origin: "content_text",
+          encoding: "text",
+          data: out,
+          slice: { offsetBytes: 0, lengthBytes: len, totalBytes: len, isComplete: true },
+        },
+      ],
+      hasMore: false,
+      nextCursor: null,
+    };
+  }
+
+  if (entryId === "demo_sh1") {
+    const out =
+      "ok  \tgithub.com/polyglot-acp/polyglot-server/internal/auth\t0.142s\nok  \tgithub.com/polyglot-acp/polyglot-server/internal/hub\t0.218s";
+    const len = utf8Len(out);
+    return {
+      sessionId,
+      target,
+      detailTag: "sha256:demo_sh1",
+      notModified: false,
+      resetToStart: false,
+      items: [
+        {
+          kind: "shell_stdout",
+          partIndex: 0,
+          partGeneration: "sha256:demo_sh1",
+          replaced: false,
+          data: out,
+          slice: { offsetBytes: 0, lengthBytes: len, totalBytes: len, isComplete: true },
+        },
+      ],
+      hasMore: false,
+      nextCursor: null,
+    };
+  }
+
+  if (entryId === "demo_br_agy_peek") {
+    const input = JSON.stringify({
+      branchId: "demo-br-codex",
+      sessionId: "sess_local_1",
+    });
+    const out =
+      "Read sibling summary from demo-br-codex (Concurrency & Race Check).";
+    return {
+      sessionId,
+      target,
+      detailTag: "sha256:demo_br_agy_peek",
+      notModified: false,
+      resetToStart: false,
+      items: [
+        {
+          kind: "tool_input",
+          partIndex: 0,
+          partGeneration: "sha256:demo_br_agy_peek_in",
+          replaced: false,
+          encoding: "json",
+          data: input,
+          slice: {
+            offsetBytes: 0,
+            lengthBytes: utf8Len(input),
+            totalBytes: utf8Len(input),
+            isComplete: true,
+          },
+        },
+        {
+          kind: "tool_output",
+          partIndex: 1,
+          partGeneration: "sha256:demo_br_agy_peek_out",
+          replaced: false,
+          origin: "content_text",
+          encoding: "text",
+          data: out,
+          slice: {
+            offsetBytes: 0,
+            lengthBytes: utf8Len(out),
+            totalBytes: utf8Len(out),
+            isComplete: true,
+          },
+        },
+      ],
+      hasMore: false,
+      nextCursor: null,
+    };
+  }
+
+  return {
+    sessionId,
+    target,
+    detailTag: `sha256:${entryId}`,
+    notModified: false,
+    resetToStart: false,
+    items: [],
+    hasMore: false,
+    nextCursor: null,
   };
 }
 

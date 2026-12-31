@@ -1,12 +1,11 @@
 import type {
   AssistantMessageEntry,
   ChildCompletionEntry,
+  CompactionEntry,
   LocalShellEntry,
   ProviderHandoffEntry,
   ThoughtEntry,
-  ToolCallContent,
   ToolCallEntry,
-  ToolCallLocation,
   TranscriptEntry,
   UserPromptEntry,
 } from "../api/types";
@@ -45,6 +44,7 @@ export type StandaloneTranscriptEntry =
   | AssistantMessageEntry
   | LocalShellEntry
   | ProviderHandoffEntry
+  | CompactionEntry
   | ChildCompletionEntry;
 
 export type TranscriptBlock =
@@ -335,26 +335,6 @@ export function formatToolTitle(entry: ToolCallEntry, workspacePath?: string): s
   return raw;
 }
 
-/**
- * Checks whether the single-line title already displays the primary file
- * location (avoiding duplicate full-path chips right next to the same title).
- */
-export function titleContainsLocation(
-  displayTitle: string,
-  loc: ToolCallLocation,
-  workspacePath?: string,
-): boolean {
-  const rel = toDisplayRelativePath(loc.path, workspacePath);
-  const titleNorm = normalizePathSlashes(displayTitle);
-  const fullNorm = normalizePathSlashes(loc.path);
-  const hasPath = titleNorm.includes(rel) || titleNorm.includes(fullNorm);
-  if (!hasPath) return false;
-  if (loc.line && !titleNorm.includes(`:${loc.line}`)) {
-    return false;
-  }
-  return true;
-}
-
 function splitDiffLines(text?: string | null): string[] {
   if (!text) return [];
   const normalized = text.replace(/\r\n/g, "\n");
@@ -426,36 +406,18 @@ export function buildDiffHunkPreview(
 export function computeToolDiffStats(entry: ToolCallEntry): ToolDiffStats {
   let added = 0;
   let removed = 0;
-  for (const item of entry.content ?? []) {
-    if (item.type !== "diff") continue;
-    const hunk = buildDiffHunkPreview(item.oldText, item.newText, 0, 0);
-    added += hunk.added;
-    removed += hunk.removed;
+  for (const file of entry.changedFiles ?? []) {
+    added += file.addedLines ?? 0;
+    removed += file.removedLines ?? 0;
   }
   return { added, removed };
 }
 
 export function hasExpandableToolDetails(entry: ToolCallEntry): boolean {
   return (
-    (entry.content !== undefined && entry.content.length > 0) ||
-    Boolean(entry.output && entry.output.trim().length > 0) ||
-    (entry.diffFiles !== undefined && entry.diffFiles.length > 0) ||
-    (entry.locations !== undefined && entry.locations.length > 1) ||
-    entry.rawInput !== undefined ||
-    entry.rawOutput !== undefined
+    (entry.details !== undefined && entry.details.length > 0) ||
+    (entry.changedFiles !== undefined && entry.changedFiles.length > 0)
   );
-}
-
-export function hasLiveToolOutput(entry: ToolCallEntry): boolean {
-  if (entry.output && entry.output.trim().length > 0) return true;
-  if (entry.content && entry.content.length > 0) {
-    return entry.content.some((c: ToolCallContent) => {
-      if (c.type === "terminal") return Boolean(c.output?.trim() || c.command?.trim());
-      if (c.type === "diff") return true;
-      return true;
-    });
-  }
-  return false;
 }
 
 export function summarizeToolRun(entries: ToolCallEntry[]): ToolRunSummary {
@@ -532,9 +494,11 @@ export function estimateBlockHeight(block: TranscriptBlock | undefined): number 
     case "assistant_message":
       return 64 + Math.min(480, Math.ceil((entry.text?.length ?? 0) / 68) * 24);
     case "local_shell":
-      return 44 + (entry.stdout || entry.stderr ? 104 : 0);
+      return 48;
     case "provider_handoff":
       return 28;
+    case "compaction":
+      return entry.summary ? 52 : 34;
     case "child_completion":
       return entry.summary || entry.error ? 52 : 36;
   }

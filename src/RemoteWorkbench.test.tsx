@@ -346,8 +346,8 @@ describe("C2C Desktop WebSocket Remote Workbench", () => {
     // Verify session.subscribe was sent over WS
     const subFrame = ws.parsedSent().find((f) => f.type === "session.subscribe");
     expect(subFrame).toBeDefined();
+    expect(subFrame?.nodeId).toBe("node-desktop-1");
     expect(subFrame?.payload).toMatchObject({
-      nodeId: "node-desktop-1",
       sessionId: "sess_desk_42",
     });
 
@@ -356,6 +356,7 @@ describe("C2C Desktop WebSocket Remote Workbench", () => {
       ws.emitFrame({
         type: "session.snapshot",
         nodeId: "node-desktop-1",
+        correlationId: subFrame!.id,
         payload: {
           header: {
             id: "sess_desk_42",
@@ -366,40 +367,66 @@ describe("C2C Desktop WebSocket Remote Workbench", () => {
             status: "idle",
           },
           seq: 2,
+          totalEntryCount: 5,
+          hasMoreBefore: false,
+          nextBeforeCursor: null,
+          pendingApprovalIds: [],
           entries: [
             {
               type: "user_prompt",
               id: "e_u1",
+              seq: 1,
+              timestamp: now,
               text: "Inspect hubSocket.ts reconnect timer",
+              textSlice: { offsetBytes: 0, lengthBytes: 36, totalBytes: 36, isComplete: true },
             },
             {
               type: "thought",
               id: "e_th1",
+              seq: 2,
+              timestamp: now,
               startedAt: now,
               completedAt: now,
-              text: "Checking backoff array and close cleanup.",
+              durationMs: 1200,
+              details: [{ kind: "thought", byteSize: 40, count: 1 }],
+              detailTag: "done:e_th1",
             },
             {
               type: "tool_call",
               id: "e_tc1",
+              seq: 3,
+              timestamp: now,
               toolCallId: "tc_1",
               title: "Read src/api/hubSocket.ts",
               kind: "read",
               status: "completed",
+              durationMs: 25,
+              changedFiles: [],
+              details: [{ kind: "tool_output", byteSize: 128, count: 1 }],
+              detailTag: "done:e_tc1",
             },
             {
               type: "local_shell",
               id: "e_sh1",
+              seq: 4,
+              timestamp: now,
               command: "npm test",
               workingDirectory: "/workspace/polyglot-web",
-              stdout: "All tests green",
               exitCode: 0,
               isRunning: false,
+              durationMs: 900,
+              sharedWithAgent: true,
+              contextDelivered: true,
+              details: [{ kind: "shell_stdout", byteSize: 15, count: 1 }],
+              detailTag: "done:e_sh1",
             },
             {
               type: "assistant_message",
               id: "e_a1",
+              seq: 5,
+              timestamp: now,
               text: "Backoff is configured cleanly.",
+              textSlice: { offsetBytes: 0, lengthBytes: 30, totalBytes: 30, isComplete: true },
               isStreaming: false,
             },
           ],
@@ -443,7 +470,10 @@ describe("C2C Desktop WebSocket Remote Workbench", () => {
               entry: {
                 type: "assistant_message",
                 id: "e_a2",
+                seq: 6,
+                timestamp: now,
                 text: "Checking ",
+                textSlice: { offsetBytes: 0, lengthBytes: 9, totalBytes: 9, isComplete: true },
                 isStreaming: true,
               },
             },
@@ -459,8 +489,9 @@ describe("C2C Desktop WebSocket Remote Workbench", () => {
           seq: 4,
           ops: [
             {
-              op: "text_delta",
+              op: "text_append",
               entryId: "e_a2",
+              field: "text",
               delta: "repository status...",
             },
           ],
@@ -489,11 +520,18 @@ describe("C2C Desktop WebSocket Remote Workbench", () => {
           nodeId: "node-desktop-1",
           sessionId: "sess_desk_42",
           kind: "permission",
+          receivedAt: now,
           permission: {
             toolCallId: "tc_shell_77",
             toolName: "run_shell",
             title: "Execute git status",
             commandPreview: "git status -sb",
+            changedFiles: [],
+            details: [],
+            inlineDetail: [],
+            hasMoreDetail: false,
+            nextDetailCursor: null,
+            totalDetailBytes: 0,
             options: [
               { optionId: "allow_once", name: "Allow Once", kind: "allow_once" },
               { optionId: "reject_once", name: "Reject", kind: "reject_once" },
@@ -548,11 +586,18 @@ describe("C2C Desktop WebSocket Remote Workbench", () => {
           nodeId: "node-desktop-1",
           sessionId: "sess_desk_42",
           kind: "permission",
+          receivedAt: now,
           permission: {
             toolCallId: "tc_shell_88",
             toolName: "run_shell",
             title: "Execute git push",
             commandPreview: "git push origin main",
+            changedFiles: [],
+            details: [],
+            inlineDetail: [],
+            hasMoreDetail: false,
+            nextDetailCursor: null,
+            totalDetailBytes: 0,
             options: [
               { optionId: "allow_once", name: "Allow Push", kind: "allow_once" },
             ],
@@ -588,17 +633,18 @@ describe("C2C Desktop WebSocket Remote Workbench", () => {
       .filter((f) => f.type === "session.subscribe");
     expect(subFramesAfterErr.length).toBeGreaterThan(subCountBeforeErr);
     const resyncFrame = subFramesAfterErr[subFramesAfterErr.length - 1];
+    expect(resyncFrame?.nodeId).toBe("node-desktop-1");
     expect(resyncFrame?.payload).toMatchObject({
-      nodeId: "node-desktop-1",
       sessionId: "sess_desk_42",
     });
     expect(resyncFrame?.payload).not.toHaveProperty("fromSeq");
 
-    // Authoritative empty pendingApprovals snapshot clears the stale card
+    // Authoritative empty pendingApprovalIds snapshot clears the stale card
     act(() => {
       ws.emitFrame({
         type: "session.snapshot",
         nodeId: "node-desktop-1",
+        correlationId: resyncFrame!.id,
         payload: {
           header: {
             id: "sess_desk_42",
@@ -608,7 +654,10 @@ describe("C2C Desktop WebSocket Remote Workbench", () => {
           },
           seq: 13,
           entries: [],
-          pendingApprovals: [],
+          totalEntryCount: 0,
+          hasMoreBefore: false,
+          nextBeforeCursor: null,
+          pendingApprovalIds: [],
         },
       });
     });
@@ -831,6 +880,10 @@ describe("C2C Desktop WebSocket Remote Workbench", () => {
             status: "idle",
           },
           seq: 1,
+          totalEntryCount: 1,
+          hasMoreBefore: false,
+          nextBeforeCursor: null,
+          pendingApprovalIds: [],
           configOptions: [
             {
               id: "model",
@@ -879,11 +932,18 @@ describe("C2C Desktop WebSocket Remote Workbench", () => {
             {
               type: "tool_call",
               id: "tc_preview_1",
+              seq: 1,
+              timestamp: now,
               toolCallId: "call_1",
               title: "Inspect hub.go",
               kind: "read",
               status: "completed",
-              locations: [{ path: "internal/hub/hub.go", line: 2 }],
+              durationMs: 15,
+              changedFiles: [
+                { path: "internal/hub/hub.go", addedLines: 2, removedLines: 0, isDeleted: false },
+              ],
+              details: [{ kind: "tool_output", byteSize: 64, count: 1 }],
+              detailTag: "done:tc_preview_1",
             },
           ],
         },
@@ -972,6 +1032,7 @@ describe("C2C Desktop WebSocket Remote Workbench", () => {
               entry: {
                 type: "provider_handoff",
                 id: "ho_1",
+                seq: 2,
                 timestamp: now,
                 fromAgentId: "codex",
                 toAgentId: "agy",
@@ -986,7 +1047,7 @@ describe("C2C Desktop WebSocket Remote Workbench", () => {
     expect(await screen.findByText(/codex → Antigravity/)).toBeInTheDocument();
 
     // 4. Click file location chip -> sends node.file.read and renders FilePreviewDrawer
-    fireEvent.click(screen.getByRole("button", { name: /internal\/hub\/hub\.go:2/ }));
+    fireEvent.click(screen.getByRole("button", { name: /internal\/hub\/hub\.go/ }));
     const fileFrame = ws.parsedSent().find((f) => f.type === "node.file.read");
     expect(fileFrame?.payload).toMatchObject({
       nodeId: "node-parity",
@@ -1014,7 +1075,6 @@ describe("C2C Desktop WebSocket Remote Workbench", () => {
     });
 
     expect(await screen.findByText("func SwitchProvider() {}")).toBeInTheDocument();
-    expect(screen.getByText("L2")).toBeInTheDocument();
   });
 
   it("allows collapsing sidebar project folders and nodes even when a child session is active, and supports first-class Deep Space remote launch on Hero", async () => {
@@ -1438,8 +1498,19 @@ describe("C2C Desktop WebSocket Remote Workbench", () => {
             status: "running",
           },
           seq: 10,
+          totalEntryCount: 1,
+          hasMoreBefore: false,
+          nextBeforeCursor: null,
+          pendingApprovalIds: [],
           entries: [
-            { type: "user_prompt", id: "u-1", text: "Kick off audit worker" },
+            {
+              type: "user_prompt",
+              id: "u-1",
+              seq: 1,
+              timestamp: "2026-12-28T09:29:00Z",
+              text: "Kick off audit worker",
+              textSlice: { offsetBytes: 0, lengthBytes: 21, totalBytes: 21, isComplete: true },
+            },
           ],
         },
       });
@@ -1487,6 +1558,7 @@ describe("C2C Desktop WebSocket Remote Workbench", () => {
               entry: {
                 type: "child_completion",
                 id: "child_completion_1",
+                seq: 2,
                 timestamp: "2026-12-28T09:30:00Z",
                 childSessionId: "sess-child-99",
                 childTitle: "Integration Audit Worker",
@@ -1516,7 +1588,7 @@ describe("C2C Desktop WebSocket Remote Workbench", () => {
       expect(
         subs.some(
           (f) =>
-            f.payload?.nodeId === "node-worker-2" &&
+            f.nodeId === "node-worker-2" &&
             f.payload?.sessionId === "sess-child-99",
         ),
       ).toBe(true);

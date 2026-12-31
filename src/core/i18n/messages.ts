@@ -364,6 +364,18 @@ export interface Messages {
   childCompletionCollapseDetails: string;
   childCompletionSummaryLabel: string;
   childCompletionErrorLabel: string;
+
+  // ADR 0007 On-Demand Detail & Oversized Approval Pagination
+  detailLoadingLabel: string;
+  detailIncompleteNotice: string;
+  detailStaleNotice: string;
+  detailTimeoutNotice: string;
+  detailRetryAction: string;
+  detailLoadMoreAction: string;
+  detailAssetRefNotice: (assetId: string) => string;
+  approvalPartialContentNotice: string;
+  shellExpandOutputAction: string;
+  shellCollapseOutputAction: string;
 }
 
 export const MESSAGES: Record<Locale, Messages> = {
@@ -727,6 +739,17 @@ export const MESSAGES: Record<Locale, Messages> = {
     childCompletionCollapseDetails: "收起详情",
     childCompletionSummaryLabel: "摘要",
     childCompletionErrorLabel: "错误",
+
+    detailLoadingLabel: "正在按需加载详情…",
+    detailIncompleteNotice: "内容未完整加载",
+    detailStaleNotice: "内容可能已过期，请重新加载",
+    detailTimeoutNotice: "加载详情超时（15 秒）",
+    detailRetryAction: "重试",
+    detailLoadMoreAction: "加载更多",
+    detailAssetRefNotice: (assetId) => `图片资源引用 (${assetId})`,
+    approvalPartialContentNotice: "内容仅显示了一部分，可直接审批或继续加载",
+    shellExpandOutputAction: "查看输出",
+    shellCollapseOutputAction: "收起输出",
   },
   en: {
     appName: "Polyglot",
@@ -1088,5 +1111,16 @@ export const MESSAGES: Record<Locale, Messages> = {
     childCompletionCollapseDetails: "Hide details",
     childCompletionSummaryLabel: "Summary",
     childCompletionErrorLabel: "Error",
+
+    detailLoadingLabel: "Loading details…",
+    detailIncompleteNotice: "Content incomplete",
+    detailStaleNotice: "Content may be outdated",
+    detailTimeoutNotice: "Detail request timed out (15s)",
+    detailRetryAction: "Retry",
+    detailLoadMoreAction: "Load more",
+    detailAssetRefNotice: (assetId) => `Image asset (${assetId})`,
+    approvalPartialContentNotice: "Content partially shown — approve/reject anytime or load more",
+    shellExpandOutputAction: "Show output",
+    shellCollapseOutputAction: "Hide output",
   },
 };
