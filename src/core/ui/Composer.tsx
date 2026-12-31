@@ -36,8 +36,6 @@ import {
   type PromptDispatchMode,
   type RemoteConfigOption,
   type ShellCompletionItem,
-  type ShellCompletionResult,
-  type ShellHighlightSpan,
   type UiBranchReturnPolicy,
 } from "../api/types";
 import {
@@ -54,7 +52,6 @@ import {
   slotToBranchTargetSpec,
 } from "./BroadcastSlotPicker";
 import {
-  buildShellHighlightedSegments,
   buildSlashCommandCatalog,
   extractActiveMentionToken,
   workflowModeFromName,
@@ -80,6 +77,7 @@ import {
 } from "./composerTypes";
 import { LunarPhaseGlyph, lunarPhaseForChoice } from "./LunarPhaseGlyph";
 import { ProviderGlyph } from "./ProviderGlyph";
+import { useComposerShell } from "./useComposerShell";
 
 export {
   isFastSpeedEnabled,
@@ -226,33 +224,44 @@ export function Composer({
   const internalRef = useRef<HTMLTextAreaElement | null>(null);
   const activeRef = textareaRef ?? internalRef;
 
-  // `!` / `!!` Shell Mode state
+  // Shared root-owned state (single source of truth)
   const [shellMode, setShellMode] = useState<ComposerShellMode | null>(null);
-  const [shellSpans, setShellSpans] = useState<ShellHighlightSpan[]>([]);
-  const [shellCompletion, setShellCompletion] = useState<ShellCompletionResult | null>(null);
-  const [shellCompIdx, setShellCompIdx] = useState(0);
-  const shellHighlightEpochRef = useRef(0);
-  const shellCompEpochRef = useRef(0);
-  const shellCompSelectionRef = useRef<{ start: number; end: number } | null>(null);
-  const shellHistoryRef = useRef<Array<{ cmd: string; mode: ComposerShellMode }>>([]);
-  const [shellHistoryIdx, setShellHistoryIdx] = useState(-1);
-  const shellDraftBeforeHistoryRef = useRef("");
-
-  // `/` Slash Command & Workflow Mode Pill state
   const [workflowMode, setWorkflowMode] = useState<WorkflowModeMeta | null>(null);
+  const [cursorOffset, setCursorOffset] = useState(value.length);
+  const attCounterRef = useRef(0);
+
+  const setValueAndCursor = useCallback(
+    (nextText: string, nextCursor?: number) => {
+      onChange(nextText);
+      const pos = nextCursor ?? nextText.length;
+      setCursorOffset(pos);
+      window.requestAnimationFrame(() => {
+        const el = activeRef.current;
+        if (el) {
+          el.focus();
+          try {
+            el.setSelectionRange(pos, pos);
+          } catch {
+            // ignore in non-selectable inputs
+          }
+        }
+      });
+    },
+    [activeRef, onChange],
+  );
+
+  // `/` Slash Command Popover state
   const [slashSelectedIdx, setSlashSelectedIdx] = useState(0);
   const [dismissedSlashToken, setDismissedSlashToken] = useState<string | null>(null);
 
   // `@` Context & Attachment Strip state
   const [attachments, setAttachments] = useState<ComposerAttachment[]>([]);
   const [latestAddedQuoteId, setLatestAddedQuoteId] = useState<string | null>(null);
-  const [cursorOffset, setCursorOffset] = useState(value.length);
   const [dismissedMentionKey, setDismissedMentionKey] = useState<string | null>(null);
   const [mentionFiles, setMentionFiles] = useState<ShellCompletionItem[]>([]);
   const [mentionScanning, setMentionScanning] = useState(false);
   const [mentionSelectedIdx, setMentionSelectedIdx] = useState(0);
   const mentionEpochRef = useRef(0);
-  const attCounterRef = useRef(0);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const uploadJobsRef = useRef<
     Map<string, { file: File; transferId: string; controller: AbortController }>
@@ -402,47 +411,22 @@ export function Composer({
     }
   }, [remoteContext?.broadcastToggleSeq, toggleBroadcastMode]);
 
-  const canUseShell = Boolean(remoteContext?.onRunShellCommand);
+  const shell = useComposerShell({
+    value,
+    onChange,
+    shellMode,
+    setShellMode,
+    activeRef,
+    setValueAndCursor,
+    remoteContext,
+  });
+
   const canUploadFiles = Boolean(
     remoteContext?.onUploadFile && !remoteContext.offline && shellMode === null,
   );
   const hasPendingUploads = attachments.some(
     (a) => a.uploadStatus === "uploading" || a.uploadStatus === "error",
   );
-
-  const invalidateShellCompletionEpoch = useCallback(() => {
-    shellCompEpochRef.current += 1;
-    shellCompSelectionRef.current = null;
-  }, []);
-
-  const clearShellCompletion = useCallback(() => {
-    invalidateShellCompletionEpoch();
-    setShellCompletion(null);
-  }, [invalidateShellCompletionEpoch]);
-
-  const prevShellCompDepsRef = useRef<{
-    value: string;
-    shellMode: ComposerShellMode | null;
-  }>({ value, shellMode });
-
-  useEffect(() => {
-    if (
-      prevShellCompDepsRef.current.value !== value ||
-      prevShellCompDepsRef.current.shellMode !== shellMode
-    ) {
-      prevShellCompDepsRef.current = { value, shellMode };
-      invalidateShellCompletionEpoch();
-    }
-  }, [invalidateShellCompletionEpoch, shellMode, value]);
-
-  // Exit shell mode cleanly if leaving a C2C remote session
-  useEffect(() => {
-    if (!canUseShell && shellMode !== null) {
-      setShellMode(null);
-      setShellSpans([]);
-      clearShellCompletion();
-    }
-  }, [canUseShell, clearShellCompletion, shellMode]);
 
   const providerMeta =
     PROVIDER_CATALOG.find((p) => p.id === providerId) ?? PROVIDER_CATALOG[0];
@@ -551,40 +535,6 @@ export function Composer({
 
   const hasMentionPopover = activeMention !== null;
   const mentionTotalCount = mentionSessions.length + mentionFiles.length;
-
-  // ── `!` / `!!` Live host-side shell syntax highlighting ────────────────────
-  const onHighlightShell = remoteContext?.onHighlightShell;
-
-  useEffect(() => {
-    if (shellMode === null || !value.trim() || !onHighlightShell) {
-      setShellSpans([]);
-      return;
-    }
-    const epoch = ++shellHighlightEpochRef.current;
-    const timer = window.setTimeout(() => {
-      void onHighlightShell(value)
-        .then((res) => {
-          if (shellHighlightEpochRef.current !== epoch) return;
-          setShellSpans(res.spans ?? []);
-        })
-        .catch(() => {
-          if (shellHighlightEpochRef.current !== epoch) return;
-          setShellSpans([]);
-        });
-    }, 75);
-    return () => {
-      window.clearTimeout(timer);
-    };
-  }, [onHighlightShell, shellMode, value]);
-
-  const shellSegments = useMemo(
-    () => (shellMode !== null ? buildShellHighlightedSegments(value, shellSpans) : []),
-    [shellMode, shellSpans, value],
-  );
-
-  const hasShellCompletion = Boolean(
-    shellMode !== null && shellCompletion && shellCompletion.items.length > 0,
-  );
 
   const [queueCollapsed, setQueueCollapsed] = useState(false);
 
@@ -699,26 +649,6 @@ export function Composer({
     el.style.overflowY = value.length > 0 && el.scrollHeight > maxH ? "auto" : "hidden";
   }, [value, activeRef, heroMode, shellMode]);
 
-  const setValueAndCursor = useCallback(
-    (nextText: string, nextCursor?: number) => {
-      onChange(nextText);
-      const pos = nextCursor ?? nextText.length;
-      setCursorOffset(pos);
-      window.requestAnimationFrame(() => {
-        const el = activeRef.current;
-        if (el) {
-          el.focus();
-          try {
-            el.setSelectionRange(pos, pos);
-          } catch {
-            // ignore in non-selectable inputs
-          }
-        }
-      });
-    },
-    [activeRef, onChange],
-  );
-
   const addAttachment = useCallback((next: ComposerAttachment) => {
     setAttachments((prev) => {
       const dup = prev.some((a) => {
@@ -769,8 +699,6 @@ export function Composer({
     const uploadJobs = uploadJobsRef.current;
     const ownedBlobUrls = ownedBlobUrlsRef.current;
     return () => {
-      shellCompEpochRef.current += 1;
-      shellCompSelectionRef.current = null;
       for (const job of uploadJobs.values()) {
         job.controller.abort();
         onAbortFileTransferRef.current?.(job.transferId);
@@ -974,28 +902,12 @@ export function Composer({
     (nextRaw: string, selectionStart: number) => {
       setDismissedSlashToken(null);
       setDismissedMentionKey(null);
-      clearShellCompletion();
-      setShellHistoryIdx(-1);
+      shell.clearShellCompletion();
+      shell.resetHistoryNavigation();
 
       // 1. `!` / `!!` shell mode entry & escalation (mirrors Desktop composer_bar.dart)
-      if (canUseShell) {
-        if (shellMode === null && nextRaw.startsWith("!")) {
-          if (nextRaw.startsWith("!!")) {
-            setShellMode("localOnly");
-            setWorkflowMode(null);
-            setValueAndCursor(nextRaw.slice(2), Math.max(0, selectionStart - 2));
-            return;
-          }
-          setShellMode("agentAware");
-          setWorkflowMode(null);
-          setValueAndCursor(nextRaw.slice(1), Math.max(0, selectionStart - 1));
-          return;
-        }
-        if (shellMode === "agentAware" && nextRaw.startsWith("!")) {
-          setShellMode("localOnly");
-          setValueAndCursor(nextRaw.slice(1), Math.max(0, selectionStart - 1));
-          return;
-        }
+      if (shell.tryEnterOrEscalateShell(nextRaw, selectionStart, () => setWorkflowMode(null))) {
+        return;
       }
 
       // 2. Auto-promote `/<workflow> <rest>` into a calm WorkflowModePill
@@ -1015,7 +927,7 @@ export function Composer({
       onChange(nextRaw);
       setCursorOffset(selectionStart);
     },
-    [canUseShell, clearShellCompletion, onChange, setValueAndCursor, shellMode, workflowMode],
+    [onChange, setValueAndCursor, shell, shellMode, workflowMode],
   );
 
   const handleCursorSelectionChange = useCallback(
@@ -1023,12 +935,9 @@ export function Composer({
       const start = el.selectionStart ?? value.length;
       const end = el.selectionEnd ?? start;
       setCursorOffset(start);
-      const pendingSel = shellCompSelectionRef.current;
-      if (pendingSel && (start !== pendingSel.start || end !== pendingSel.end)) {
-        clearShellCompletion();
-      }
+      shell.handleSelectionChange(start, end);
     },
-    [clearShellCompletion, value.length],
+    [shell, value.length],
   );
 
   const handleSelectSlashEntry = useCallback(
@@ -1103,82 +1012,10 @@ export function Composer({
     [addAttachment, stripMentionAndAdvance],
   );
 
-  const applyShellCompletionItem = useCallback(
-    (comp: ShellCompletionResult, item: ShellCompletionItem) => {
-      const before = value.slice(0, comp.replaceStart);
-      const after = value.slice(comp.replaceEnd);
-      const suffix = item.appendSpaceOnComplete === false ? "" : " ";
-      const inserted = `${item.value}${suffix}`;
-      const next = `${before}${inserted}${after}`;
-      setShellCompletion(null);
-      setShellCompIdx(0);
-      setValueAndCursor(next, before.length + inserted.length);
-    },
-    [setValueAndCursor, value],
-  );
-
-  const triggerShellTabCompletion = useCallback(async () => {
-    if (!remoteContext?.onCompleteShell) return;
-    const el = activeRef.current;
-    const pos = el?.selectionStart ?? value.length;
-    const end = el?.selectionEnd ?? pos;
-    const epoch = ++shellCompEpochRef.current;
-    shellCompSelectionRef.current = { start: pos, end };
-    let res: ShellCompletionResult | null | undefined;
-    try {
-      res = await remoteContext.onCompleteShell(value, pos);
-    } catch {
-      if (shellCompEpochRef.current === epoch) {
-        shellCompSelectionRef.current = null;
-      }
-      return;
-    }
-    if (shellCompEpochRef.current !== epoch) return;
-    shellCompSelectionRef.current = null;
-    if (!res || res.items.length === 0) {
-      setShellCompletion(null);
-      return;
-    }
-    if (res.items.length === 1) {
-      applyShellCompletionItem(res, res.items[0]);
-      return;
-    }
-    if (res.commonPrefix.length > res.prefix.length) {
-      const before = value.slice(0, res.replaceStart);
-      const after = value.slice(res.replaceEnd);
-      const next = `${before}${res.commonPrefix}${after}`;
-      const nextPos = before.length + res.commonPrefix.length;
-      setValueAndCursor(next, nextPos);
-      setShellCompletion({
-        ...res,
-        replaceEnd: nextPos,
-        prefix: res.commonPrefix,
-      });
-      setShellCompIdx(0);
-      return;
-    }
-    setShellCompletion(res);
-    setShellCompIdx(0);
-  }, [activeRef, applyShellCompletionItem, remoteContext, setValueAndCursor, value]);
-
   const handleDispatchSubmit = useCallback(
     (overrideDispatchMode?: PromptDispatchMode) => {
       if (shellMode !== null) {
-        const cmd = value.trim();
-        if (!cmd || !remoteContext?.onRunShellCommand || remoteContext.offline || remoteContext.runningShell) {
-          return;
-        }
-        const mode = shellMode;
-        shellHistoryRef.current = [
-          { cmd, mode },
-          ...shellHistoryRef.current.filter((h) => h.cmd !== cmd),
-        ].slice(0, 40);
-        setShellHistoryIdx(-1);
-        clearShellCompletion();
-        setShellSpans([]);
-        setShellMode(null);
-        onChange("");
-        void remoteContext.onRunShellCommand(cmd, mode === "agentAware");
+        shell.submitShellCommand();
         return;
       }
 
@@ -1233,7 +1070,7 @@ export function Composer({
         ...(forceInterrupt ? { forceInterrupt: true } : {}),
         ...(activeBroadcast ? { broadcast: activeBroadcast } : {}),
       };
-      invalidateShellCompletionEpoch();
+      shell.invalidateShellCompletionEpoch();
       // Synchronously relinquish ownership of submitted local blob: URLs before onSubmit,
       // so a parent unmount in the same React batch never revokes handed-off previews.
       for (const att of normalizedAttachments) {
@@ -1256,14 +1093,12 @@ export function Composer({
       broadcastSlots,
       busy,
       canDispatchWhileBusy,
-      clearShellCompletion,
       forkContext,
-      invalidateShellCompletionEpoch,
       isDisabledSend,
       isMultiTargetPanelOpen,
-      onChange,
       onSubmit,
       remoteContext,
+      shell,
       shellMode,
       value,
       workflowMode,
@@ -1294,30 +1129,7 @@ export function Composer({
     }
 
     // 1. Active Shell Completion Popover navigation
-    if (hasShellCompletion && shellCompletion) {
-      const total = shellCompletion.items.length;
-      if (e.key === "ArrowDown") {
-        e.preventDefault();
-        setShellCompIdx((i) => (i + 1) % total);
-        return;
-      }
-      if (e.key === "ArrowUp") {
-        e.preventDefault();
-        setShellCompIdx((i) => (i - 1 + total) % total);
-        return;
-      }
-      if (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey)) {
-        e.preventDefault();
-        const item = shellCompletion.items[Math.min(shellCompIdx, total - 1)];
-        if (item) applyShellCompletionItem(shellCompletion, item);
-        return;
-      }
-      if (e.key === "Escape") {
-        e.preventDefault();
-        clearShellCompletion();
-        return;
-      }
-    }
+    if (shell.handleShellPopoverKeyDown(e)) return;
 
     // 2. Active `/` Slash Command Popover navigation
     if (hasSlashPopover) {
@@ -1380,67 +1192,7 @@ export function Composer({
     }
 
     // 4. Shell Mode special keys (Tab autocomplete, Backspace step-down, Esc exit, ↑↓ history)
-    if (shellMode !== null) {
-      if (e.key === "Tab") {
-        e.preventDefault();
-        void triggerShellTabCompletion();
-        return;
-      }
-      if (e.key === "Escape") {
-        e.preventDefault();
-        setShellMode(null);
-        setShellSpans([]);
-        clearShellCompletion();
-        setShellHistoryIdx(-1);
-        return;
-      }
-      if (
-        e.key === "Backspace" &&
-        value.length === 0 &&
-        (activeRef.current?.selectionStart ?? 0) === 0
-      ) {
-        e.preventDefault();
-        clearShellCompletion();
-        if (shellMode === "localOnly") {
-          setShellMode("agentAware");
-        } else {
-          setShellMode(null);
-          setShellSpans([]);
-        }
-        return;
-      }
-      if (e.key === "ArrowUp" && shellHistoryRef.current.length > 0 && !value.includes("\n")) {
-        e.preventDefault();
-        clearShellCompletion();
-        if (shellHistoryIdx === -1) {
-          shellDraftBeforeHistoryRef.current = value;
-        }
-        const nextIdx = Math.min(shellHistoryIdx + 1, shellHistoryRef.current.length - 1);
-        setShellHistoryIdx(nextIdx);
-        const item = shellHistoryRef.current[nextIdx];
-        if (item) {
-          setShellMode(item.mode);
-          setValueAndCursor(item.cmd);
-        }
-        return;
-      }
-      if (e.key === "ArrowDown" && shellHistoryIdx >= 0 && !value.includes("\n")) {
-        e.preventDefault();
-        clearShellCompletion();
-        const nextIdx = shellHistoryIdx - 1;
-        setShellHistoryIdx(nextIdx);
-        if (nextIdx < 0) {
-          setValueAndCursor(shellDraftBeforeHistoryRef.current);
-        } else {
-          const item = shellHistoryRef.current[nextIdx];
-          if (item) {
-            setShellMode(item.mode);
-            setValueAndCursor(item.cmd);
-          }
-        }
-        return;
-      }
-    }
+    if (shell.handleShellModeKeyDown(e)) return;
 
     // 5. Workflow Mode Pill Backspace/Escape step-down on empty draft
     if (workflowMode !== null && value.length === 0 && (e.key === "Backspace" || e.key === "Escape")) {
@@ -1854,11 +1606,7 @@ export function Composer({
             type="button"
             className={`composer-shell-pill ${isRemoteShell ? "remote" : isLocalOnlyShell ? "private" : "shared"}`}
             title={isLocalOnlyShell ? messages.shellToggleToShared : messages.shellToggleToPrivate}
-            onClick={() => {
-              clearShellCompletion();
-              setShellMode((m) => (m === "localOnly" ? "agentAware" : "localOnly"));
-              activeRef.current?.focus();
-            }}
+            onClick={shell.toggleShellPrivacy}
           >
             {isRemoteShell ? (
               <Satellite size={12.5} />
@@ -1877,12 +1625,7 @@ export function Composer({
             className="composer-mode-exit-btn"
             title={messages.shellExitTooltip}
             aria-label={messages.shellExitTooltip}
-            onClick={() => {
-              setShellMode(null);
-              setShellSpans([]);
-              clearShellCompletion();
-              activeRef.current?.focus();
-            }}
+            onClick={shell.exitShellMode}
           >
             <X size={12} />
           </button>
@@ -2039,14 +1782,14 @@ export function Composer({
     </>
   );
 
-  const activePopover = hasShellCompletion && shellCompletion ? (
+  const activePopover = shell.hasShellCompletion && shell.shellCompletion ? (
     <ShellCompletionPopover
-      items={shellCompletion.items}
-      prefix={shellCompletion.prefix}
-      selectedIndex={shellCompIdx}
+      items={shell.shellCompletion.items}
+      prefix={shell.shellCompletion.prefix}
+      selectedIndex={shell.shellCompIdx}
       messages={messages}
-      onHover={setShellCompIdx}
-      onSelect={(item) => applyShellCompletionItem(shellCompletion, item)}
+      onHover={shell.setShellCompIdx}
+      onSelect={(item) => shell.applyShellCompletionItem(shell.shellCompletion!, item)}
     />
   ) : hasSlashPopover ? (
     <SlashCommandPopover
@@ -2072,7 +1815,8 @@ export function Composer({
     />
   ) : null;
 
-  const hasHighlightLayer = shellMode !== null && shellSegments.length > 0 && shellSpans.length > 0;
+  const hasHighlightLayer =
+    shellMode !== null && shell.shellSegments.length > 0 && shell.shellSpans.length > 0;
 
   const textareaElement = (
     <div className={`composer-input-row ${shellMode !== null ? "shell-active" : ""}`}>
@@ -2087,7 +1831,7 @@ export function Composer({
       <div className="composer-input-stack">
         {hasHighlightLayer && (
           <div className={`composer-shell-highlight ${heroMode ? "hero" : "docked"}`} aria-hidden="true">
-            {shellSegments.map((seg, idx) => (
+            {shell.shellSegments.map((seg, idx) => (
               <span
                 key={idx}
                 style={{
