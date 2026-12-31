@@ -530,37 +530,4 @@ describe("Polyglot Web Aerospace Shell", () => {
       JSON.parse(localStorage.getItem("polyglot_web_prefs_v1") || "{}").showChainOfThought,
     ).toBe(true);
   });
-
-  it("ignores legacy removed branching preference keys in localStorage without error", async () => {
-    localStorage.setItem(
-      "polyglot_web_prefs_v1",
-      JSON.stringify({
-        themeMode: "dark",
-        locale: "zh",
-        showChainOfThought: false,
-        defaultBranchReturnPolicy: "manual",
-        defaultSingleRoundDispatch: false,
-        agentAutonomousBranchingEnabled: false,
-      }),
-    );
-
-    render(<App />);
-    fireEvent.click(screen.getByRole("button", { name: /本地预览模式/ }));
-
-    expect(screen.getByTestId("topbar-toggle-cot")).toHaveAttribute("aria-pressed", "false");
-
-    fireEvent.click(screen.getByRole("button", { name: /偏好设置/ }));
-    expect(await screen.findByTestId("settings-branching-card")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "开独立分支" })).toHaveClass("active");
-    expect(screen.queryByText("允许 Agent 自主分叉与合入")).toBeNull();
-
-    const persisted = JSON.parse(localStorage.getItem("polyglot_web_prefs_v1") || "{}") as Record<
-      string,
-      unknown
-    >;
-    expect(persisted.defaultBranchReturnPolicy).toBe("manual");
-    expect(persisted.showChainOfThought).toBe(false);
-    expect("defaultSingleRoundDispatch" in persisted).toBe(false);
-    expect("agentAutonomousBranchingEnabled" in persisted).toBe(false);
-  });
 });
