@@ -37,13 +37,6 @@ import { ProviderGlyph } from "./ProviderGlyph";
 export type ActivePage = "workbench" | "admin" | "settings";
 export type SidebarViewMode = "projects" | "knowledge";
 
-export interface CreateRemoteSessionFormInput {
-  projectId?: string;
-  workspacePath?: string;
-  agentId?: string;
-  title?: string;
-}
-
 export interface SidebarProps {
   open: boolean;
   width: number;

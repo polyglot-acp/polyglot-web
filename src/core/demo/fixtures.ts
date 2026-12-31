@@ -1131,3 +1131,33 @@ export function buildDemoShellComplete(
     items,
   };
 }
+
+export function buildDemoThoughtEntryDetail(
+  sessionId: string,
+  entryId: string,
+  text: string,
+): { detail: SessionEntryDetailResult; byteSize: number } {
+  const byteSize = utf8ByteLength(text);
+  return {
+    byteSize,
+    detail: {
+      sessionId,
+      target: { kind: "entry", entryId, traceEntryId: null },
+      detailTag: `sha256:${entryId}`,
+      notModified: false,
+      resetToStart: false,
+      items: [
+        {
+          kind: "thought",
+          partIndex: 0,
+          partGeneration: `sha256:${entryId}`,
+          replaced: false,
+          text,
+          slice: { offsetBytes: 0, lengthBytes: byteSize, totalBytes: byteSize, isComplete: true },
+        },
+      ],
+      hasMore: false,
+      nextCursor: null,
+    },
+  };
+}

@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 
 import type { RemoteFileReadResult } from "../../api/types";
 import type { Messages } from "../../i18n/messages";
-import type { RemoteImageResolver } from "../../ui/MarkdownView";
+import type { RemoteImageResolver } from "../c2cTypes";
 
 export type PreviewTabMode = "rendered" | "raw" | "diff";
 
