@@ -424,10 +424,12 @@ export function useC2CRemote({
     [],
   );
 
-  // Revoke every created Blob URL on hook unmount.
+  // Abort any in-flight Demo simulated turn and revoke every created Blob URL on hook unmount.
   useEffect(() => {
     const blobCache = blobImageCacheRef.current;
     return () => {
+      demoRemoteAbortRef.current?.abort();
+      demoRemoteAbortRef.current = null;
       blobCache.revokeAll(true);
     };
   }, []);
@@ -641,21 +643,27 @@ export function useC2CRemote({
         const sessionId = snapshot.header?.id;
         if (!sessionId) return;
         const key = remoteSessionKey(nodeId, sessionId);
-        let mergedHeader: RemoteSessionHeader | null = null;
-        let activeApprovalIds = new Set<string>();
-        setRemoteSessionsByKey((prev) => {
-          const nextState = applySessionSnapshot(prev[key], nodeId, snapshot, {
+        const nextState = applySessionSnapshot(
+          remoteSessionsRef.current[key],
+          nodeId,
+          snapshot,
+          { preValidated: true },
+        );
+        remoteSessionsRef.current = {
+          ...remoteSessionsRef.current,
+          [key]: nextState,
+        };
+        const mergedHeader = nextState.header;
+        const activeApprovalIds = new Set<string>(snapshot.pendingApprovalIds);
+        for (const approval of nextState.pendingApprovals) {
+          activeApprovalIds.add(approval.approvalId);
+        }
+        setRemoteSessionsByKey((prev) => ({
+          ...prev,
+          [key]: applySessionSnapshot(prev[key], nodeId, snapshot, {
             preValidated: true,
-          });
-          mergedHeader = nextState.header;
-          activeApprovalIds = new Set(
-            nextState.pendingApprovals.map((a) => a.approvalId),
-          );
-          return {
-            ...prev,
-            [key]: nextState,
-          };
-        });
+          }),
+        }));
         setDecidingApprovalIds((prev) => {
           if (prev.size === 0) return prev;
           let changed = false;
@@ -1045,8 +1053,11 @@ export function useC2CRemote({
     }
     demoRemoteAbortRef.current?.abort();
     demoRemoteAbortRef.current = null;
+    previewReqSeqRef.current += 1;
+    activeRemoteRefCurrent.current = null;
     setActiveRemoteRef(null);
     setPreviewRequest(null);
+    setPreviewLoading(false);
     setPreviewFile(null);
     setPreviewError(null);
     setRemoteShellInfo(null);
@@ -1060,6 +1071,11 @@ export function useC2CRemote({
   const resetRemote = useCallback(() => {
     demoRemoteAbortRef.current?.abort();
     demoRemoteAbortRef.current = null;
+    previewReqSeqRef.current += 1;
+    resyncCooldownRef.current = {};
+    demoResetUndoRef.current.clear();
+    remoteSessionsRef.current = {};
+    activeRemoteRefCurrent.current = null;
     clearConnectionScopedCaches();
     hubSocketRef.current?.close();
     hubSocketRef.current = null;
@@ -1068,9 +1084,12 @@ export function useC2CRemote({
     setActiveRemoteRef(null);
     setRemoteSessionsByKey({});
     setDecidingApprovalIds(new Set());
+    setLandingBranchIds(new Set());
+    setLoadingMoreNodeIds(new Set());
     setUpdatingConfigId(null);
     setSwitchingProvider(false);
     setPreviewRequest(null);
+    setPreviewLoading(false);
     setPreviewFile(null);
     setPreviewError(null);
     setRemoteShellInfo(null);
@@ -1088,6 +1107,7 @@ export function useC2CRemote({
       }
 
       onRemoteSelected();
+      activeRemoteRefCurrent.current = { nodeId, sessionId };
       setActiveRemoteRef({ nodeId, sessionId });
       onErrorRef.current(null);
 
@@ -1097,14 +1117,16 @@ export function useC2CRemote({
         ?.sessions?.find((s) => s.id === sessionId);
 
       if (connection?.demoMode) {
-        setRemoteSessionsByKey((prev) =>
-          prev[key]
-            ? prev
-            : {
-                ...prev,
-                [key]: buildDemoRemoteSessionState(nodeId, sessionId, seedHeader),
-              },
-        );
+        if (!remoteSessionsRef.current[key]) {
+          const demoState = buildDemoRemoteSessionState(nodeId, sessionId, seedHeader);
+          remoteSessionsRef.current = {
+            ...remoteSessionsRef.current,
+            [key]: demoState,
+          };
+          setRemoteSessionsByKey((prev) =>
+            prev[key] ? prev : { ...prev, [key]: demoState },
+          );
+        }
         return;
       }
 
@@ -1260,9 +1282,14 @@ export function useC2CRemote({
           };
           setNodes((prev) => upsertNodeSessionHeader(prev, nodeId, createdHeader));
           const key = remoteSessionKey(nodeId, sessionId);
+          const demoState = buildDemoRemoteSessionState(nodeId, sessionId, createdHeader);
+          remoteSessionsRef.current = {
+            ...remoteSessionsRef.current,
+            [key]: demoState,
+          };
           setRemoteSessionsByKey((prev) => ({
             ...prev,
-            [key]: buildDemoRemoteSessionState(nodeId, sessionId, createdHeader),
+            [key]: demoState,
           }));
           selectRemoteSession(nodeId, sessionId);
           return;
@@ -2356,17 +2383,27 @@ export function useC2CRemote({
 
       const isBypassMode = value === BYPASS_PERMISSIONS_MODE_ID;
       const wireConfigId = isBypassMode ? "mode" : configId;
+      const matchesTargetOption = (opt: RemoteSessionState["configOptions"][number]) =>
+        opt.id === configId || (isBypassMode && opt.id === "mode");
+      const prevOptionValues = new Map<string, string>();
+      for (const opt of prevState.configOptions) {
+        if (matchesTargetOption(opt)) {
+          prevOptionValues.set(opt.id, opt.currentValue);
+        }
+      }
 
       // Optimistically update local configOptions & header summary.
       const optimisticOptions = prevState.configOptions.map((opt) =>
-        opt.id === configId || (isBypassMode && opt.id === "mode")
-          ? { ...opt, currentValue: value }
-          : opt,
+        matchesTargetOption(opt) ? { ...opt, currentValue: value } : opt,
       );
-      const summaryPatch = {
+      const summaryPatch: Partial<RemoteSessionHeader> = {
         ...extractHeaderConfigSummary(optimisticOptions),
         ...(isBypassMode ? { currentModeId: BYPASS_PERMISSIONS_MODE_ID } : {}),
       };
+      const prevSummaryPatch: Partial<RemoteSessionHeader> = {};
+      for (const field of Object.keys(summaryPatch) as Array<keyof RemoteSessionHeader>) {
+        Object.assign(prevSummaryPatch, { [field]: prevState.header[field] });
+      }
       setRemoteSessionsByKey((prev) => {
         const cur = prev[key];
         if (!cur) return prev;
@@ -2374,7 +2411,9 @@ export function useC2CRemote({
           ...prev,
           [key]: {
             ...cur,
-            configOptions: optimisticOptions,
+            configOptions: cur.configOptions.map((opt) =>
+              matchesTargetOption(opt) ? { ...opt, currentValue: value } : opt,
+            ),
             header: { ...cur.header, ...summaryPatch },
           },
         };
@@ -2404,11 +2443,54 @@ export function useC2CRemote({
           value,
         });
       } catch (err) {
-        // Roll back optimistic state on error.
-        setRemoteSessionsByKey((prev) => ({
-          ...prev,
-          [key]: prevState,
-        }));
+        // Targeted rollback: restore only optimistically edited fields and never resurrect cleared sessions.
+        const buildHeaderRollbackPatch = (
+          header: RemoteSessionHeader,
+        ): Partial<RemoteSessionHeader> | null => {
+          const patch: Partial<RemoteSessionHeader> = {};
+          let changed = false;
+          for (const field of Object.keys(summaryPatch) as Array<keyof RemoteSessionHeader>) {
+            if (header[field] === summaryPatch[field]) {
+              Object.assign(patch, { [field]: prevSummaryPatch[field] });
+              changed = true;
+            }
+          }
+          return changed ? patch : null;
+        };
+        setRemoteSessionsByKey((prev) => {
+          const cur = prev[key];
+          if (!cur) return prev;
+          const rolledBackOptions = cur.configOptions.map((opt) => {
+            const prevVal = prevOptionValues.get(opt.id);
+            if (prevVal === undefined || opt.currentValue !== value) return opt;
+            return { ...opt, currentValue: prevVal };
+          });
+          const headerPatch = buildHeaderRollbackPatch(cur.header);
+          return {
+            ...prev,
+            [key]: {
+              ...cur,
+              configOptions: rolledBackOptions,
+              header: headerPatch ? { ...cur.header, ...headerPatch } : cur.header,
+            },
+          };
+        });
+        if (remoteSessionsRef.current[key]) {
+          setNodes((prev) =>
+            prev.map((node) => {
+              if (node.nodeId !== target.nodeId || !node.sessions) return node;
+              let changed = false;
+              const nextSessions = node.sessions.map((sess) => {
+                if (sess.id !== target.sessionId) return sess;
+                const headerPatch = buildHeaderRollbackPatch(sess);
+                if (!headerPatch) return sess;
+                changed = true;
+                return { ...sess, ...headerPatch };
+              });
+              return changed ? { ...node, sessions: nextSessions } : node;
+            }),
+          );
+        }
         onErrorRef.current(
           err instanceof Error ? err.message : "Failed to update remote session config",
         );
@@ -2550,10 +2632,19 @@ export function useC2CRemote({
         });
       } catch (err) {
         if (prevStateSnapshot) {
-          setRemoteSessionsByKey((prev) => ({
-            ...prev,
-            [key]: prevStateSnapshot,
-          }));
+          const prevAgentId = prevStateSnapshot.header.agentId;
+          setRemoteSessionsByKey((prev) => {
+            const cur = prev[key];
+            if (!cur) return prev;
+            if (cur.header.agentId !== targetAgentId) return prev;
+            return {
+              ...prev,
+              [key]: {
+                ...cur,
+                header: { ...cur.header, agentId: prevAgentId },
+              },
+            };
+          });
         }
         onErrorRef.current(
           err instanceof Error ? err.message : "Failed to switch remote agent",
@@ -2592,16 +2683,16 @@ export function useC2CRemote({
           path: req.path,
           workspacePath: req.workspacePath,
         });
-        if (isPreviewableImageFile(file) || !file.exists) {
-          const cacheKey = remoteAssetCacheKey(
-            credentialScopeRef.current.scopeKey,
-            req.nodeId,
-            req.path,
-            req.workspacePath,
-          );
-          assetCacheRef.current.set(cacheKey, toInlineImageResult(file));
-        }
         if (previewReqSeqRef.current === reqId) {
+          if (isPreviewableImageFile(file) || !file.exists) {
+            const cacheKey = remoteAssetCacheKey(
+              credentialScopeRef.current.scopeKey,
+              req.nodeId,
+              req.path,
+              req.workspacePath,
+            );
+            assetCacheRef.current.set(cacheKey, toInlineImageResult(file));
+          }
           setPreviewFile(file);
           setPreviewError(file.error ?? null);
         }
@@ -3418,26 +3509,25 @@ export function useC2CRemote({
       const ref = activeRemoteRefCurrent.current;
       if (!ref) return null;
       const key = remoteSessionKey(ref.nodeId, ref.sessionId);
-      let updatedSnapshot: RemoteSessionState | null = null;
-      setRemoteSessionsByKey((prev) => {
-        const base = prev[key];
-        if (!base) return prev;
-        const next = updater(base);
-        updatedSnapshot = next;
-        return { ...prev, [key]: next };
-      });
-      if (updatedSnapshot) {
-        const snap = updatedSnapshot as RemoteSessionState;
+      const base = remoteSessionsRef.current[key];
+      if (!base) return null;
+      const next = updater(base);
+      if (next !== base) {
+        remoteSessionsRef.current = {
+          ...remoteSessionsRef.current,
+          [key]: next,
+        };
+        setRemoteSessionsByKey((prev) => ({ ...prev, [key]: next }));
         setNodes((prev) =>
           upsertNodeSessionHeader(prev, ref.nodeId, {
             id: ref.sessionId,
             nodeId: ref.nodeId,
-            activeBranchCount: countActiveBranches(snap.sideBranches),
-            mainlineEpoch: snap.mainlineEpoch ?? snap.header.mainlineEpoch ?? 0,
+            activeBranchCount: countActiveBranches(next.sideBranches),
+            mainlineEpoch: next.mainlineEpoch ?? next.header.mainlineEpoch ?? 0,
           }),
         );
       }
-      return updatedSnapshot;
+      return next;
     },
     [setNodes],
   );
@@ -4195,14 +4285,13 @@ export function useC2CRemote({
       if (!ref || !branchId) return null;
 
       if (connection?.demoMode) {
-        let out: BranchLandResult | null = null;
-        updateActiveSessionDemo((session) => {
-          const applied = landBranchDemo(session, branchId, options);
-          if (!applied) return session;
-          out = applied.result;
-          return applied.next;
-        });
-        return out;
+        const sessionKey = remoteSessionKey(ref.nodeId, ref.sessionId);
+        const base = remoteSessionsRef.current[sessionKey];
+        if (!base) return null;
+        const applied = landBranchDemo(base, branchId, options);
+        if (!applied) return null;
+        updateActiveSessionDemo(() => applied.next);
+        return applied.result;
       }
 
       const socket = hubSocketRef.current;
@@ -4284,36 +4373,39 @@ export function useC2CRemote({
       }
 
       if (connection?.demoMode) {
+        const sessionKey = remoteSessionKey(ref.nodeId, ref.sessionId);
+        const base = remoteSessionsRef.current[sessionKey];
+        if (!base) return null;
         const items: BranchLandBatchResult["items"] = [];
-        let finalEpoch = 0;
+        let finalEpoch = base.mainlineEpoch ?? base.header.mainlineEpoch ?? 0;
         const batchGroupId = options?.mergeGroupId || `demo-mg-${Date.now()}`;
-        updateActiveSessionDemo((session) => {
-          let cur = session;
-          deduped.forEach((id, idx) => {
-            const applied = landBranchDemo(cur, id, {
-              switchAdopted: idx === 0 ? Boolean(options?.switchAdopted) : false,
-              summaryText: options?.summaryTexts?.[id],
-              landedBy: options?.landedBy,
-              mergeGroupId: batchGroupId,
-              skipSummarization: options?.skipSummarization,
-            });
-            if (applied) {
-              cur = applied.next;
-              finalEpoch = applied.result.mainlineEpoch ?? cur.mainlineEpoch ?? 0;
-              items.push({
-                branchId: applied.result.branchId,
-                summaryEntryId: applied.result.summaryEntryId,
-                directInserted: applied.result.directInserted,
-                disposedUpstream: applied.result.disposedUpstream,
-                disposalDeferred: applied.result.disposalDeferred,
-                replacedExisting: applied.result.replacedExisting,
-                mergeGroupId: applied.result.mergeGroupId ?? batchGroupId,
-                summarized: applied.result.summarized,
-              });
-            }
+        let cur = base;
+        deduped.forEach((id, idx) => {
+          const applied = landBranchDemo(cur, id, {
+            switchAdopted: idx === 0 ? Boolean(options?.switchAdopted) : false,
+            summaryText: options?.summaryTexts?.[id],
+            landedBy: options?.landedBy,
+            mergeGroupId: batchGroupId,
+            skipSummarization: options?.skipSummarization,
           });
-          return cur;
+          if (applied) {
+            cur = applied.next;
+            finalEpoch = applied.result.mainlineEpoch ?? cur.mainlineEpoch ?? 0;
+            items.push({
+              branchId: applied.result.branchId,
+              summaryEntryId: applied.result.summaryEntryId,
+              directInserted: applied.result.directInserted,
+              disposedUpstream: applied.result.disposedUpstream,
+              disposalDeferred: applied.result.disposalDeferred,
+              replacedExisting: applied.result.replacedExisting,
+              mergeGroupId: applied.result.mergeGroupId ?? batchGroupId,
+              summarized: applied.result.summarized,
+            });
+          }
         });
+        if (cur !== base) {
+          updateActiveSessionDemo(() => cur);
+        }
         return {
           sessionId: ref.sessionId,
           mainlineEpoch: finalEpoch,
@@ -4734,149 +4826,144 @@ export function useC2CRemote({
         typeof reasonOrOptions === "object" && Boolean(reasonOrOptions.includeAnchor);
 
       if (connection?.demoMode) {
-        let out: MainlineResetResult | null = null;
-        let firstTurnRejected = false;
         const sessionKey = remoteSessionKey(ref.nodeId, ref.sessionId);
-        updateActiveSessionDemo((session) => {
-          const prevEpoch = session.mainlineEpoch ?? session.header.mainlineEpoch ?? 0;
-          const anchorIdx = session.entries.findIndex((e) => e.id === anchorEntryId);
-          if (anchorIdx < 0) return session;
+        const session = remoteSessionsRef.current[sessionKey];
+        if (!session) return null;
 
-          // #16: Closed-interval reset must never empty the session (reject U_1)
-          if (includeAnchor) {
-            const hasActiveMainlineBefore = session.entries
-              .slice(0, anchorIdx)
-              .some((e) => !e.branchId && !e.detached);
-            if (!hasActiveMainlineBefore) {
-              firstTurnRejected = true;
-              return session;
-            }
-          }
+        const prevEpoch = session.mainlineEpoch ?? session.header.mainlineEpoch ?? 0;
+        const anchorIdx = session.entries.findIndex((e) => e.id === anchorEntryId);
+        if (anchorIdx < 0) return null;
 
-          const startIdx = includeAnchor ? anchorIdx : anchorIdx + 1;
-          const detachedEntryIds: string[] = [];
-          const detachedBranchIds: string[] = [];
-          const detachedEntrySet = new Set<string>();
-          for (let i = startIdx; i < session.entries.length; i += 1) {
-            const e = session.entries[i];
-            if (!e.detached && !e.branchId) {
-              detachedEntryIds.push(e.id);
-              detachedEntrySet.add(e.id);
-            }
+        // #16: Closed-interval reset must never empty the session (reject U_1)
+        if (includeAnchor) {
+          const hasActiveMainlineBefore = session.entries
+            .slice(0, anchorIdx)
+            .some((e) => !e.branchId && !e.detached);
+          if (!hasActiveMainlineBefore) {
+            onErrorRef.current("cannot_reset_first_turn");
+            return null;
           }
-          const detachedBranchSet = new Set<string>();
-          for (const b of session.sideBranches ?? []) {
-            if (b.status !== "detached" && detachedEntrySet.has(b.anchorEntryId)) {
-              detachedBranchIds.push(b.branchId);
-              detachedBranchSet.add(b.branchId);
-            }
-          }
-          // #14: Any surviving non-detached landed branch whose summaryEntryId was detached reverts to active
-          const unlandedBranches: Array<{
-            branchId: string;
-            summaryEntryId: string | null;
-            mergeGroupId: string | null;
-            landedBy?: BranchLandedBy;
-          }> = [];
-          const unlandedBranchSet = new Set<string>();
-          for (const b of session.sideBranches ?? []) {
-            if (
-              !detachedBranchSet.has(b.branchId) &&
-              b.status === "landed" &&
-              b.summaryEntryId &&
-              detachedEntrySet.has(b.summaryEntryId)
-            ) {
-              unlandedBranchSet.add(b.branchId);
-              unlandedBranches.push({
-                branchId: b.branchId,
-                summaryEntryId: b.summaryEntryId ?? null,
-                mergeGroupId: b.mergeGroupId ?? null,
-                landedBy: b.landedBy,
-              });
-            }
-          }
-          const unlandedBranchIds = unlandedBranches.map((u) => u.branchId);
+        }
 
-          // #15: No-op guard (do not bump epoch or clobber undo snapshot)
+        const startIdx = includeAnchor ? anchorIdx : anchorIdx + 1;
+        const detachedEntryIds: string[] = [];
+        const detachedBranchIds: string[] = [];
+        const detachedEntrySet = new Set<string>();
+        for (let i = startIdx; i < session.entries.length; i += 1) {
+          const e = session.entries[i];
+          if (!e.detached && !e.branchId) {
+            detachedEntryIds.push(e.id);
+            detachedEntrySet.add(e.id);
+          }
+        }
+        const detachedBranchSet = new Set<string>();
+        for (const b of session.sideBranches ?? []) {
+          if (b.status !== "detached" && detachedEntrySet.has(b.anchorEntryId)) {
+            detachedBranchIds.push(b.branchId);
+            detachedBranchSet.add(b.branchId);
+          }
+        }
+        // #14: Any surviving non-detached landed branch whose summaryEntryId was detached reverts to active
+        const unlandedBranches: Array<{
+          branchId: string;
+          summaryEntryId: string | null;
+          mergeGroupId: string | null;
+          landedBy?: BranchLandedBy;
+        }> = [];
+        const unlandedBranchSet = new Set<string>();
+        for (const b of session.sideBranches ?? []) {
           if (
-            detachedEntryIds.length === 0 &&
-            detachedBranchIds.length === 0 &&
-            unlandedBranchIds.length === 0
+            !detachedBranchSet.has(b.branchId) &&
+            b.status === "landed" &&
+            b.summaryEntryId &&
+            detachedEntrySet.has(b.summaryEntryId)
           ) {
-            out = {
-              sessionId: session.sessionId,
-              anchorEntryId,
-              previousEpoch: prevEpoch,
-              mainlineEpoch: prevEpoch,
-              detachedEntryIds: [],
-              detachedBranchIds: [],
-              unlandedBranchIds: [],
-              invalidatedHandleKeys: [],
-              noOp: true,
-            };
-            return session;
+            unlandedBranchSet.add(b.branchId);
+            unlandedBranches.push({
+              branchId: b.branchId,
+              summaryEntryId: b.summaryEntryId ?? null,
+              mergeGroupId: b.mergeGroupId ?? null,
+              landedBy: b.landedBy,
+            });
           }
+        }
+        const unlandedBranchIds = unlandedBranches.map((u) => u.branchId);
 
-          const nextEpoch = prevEpoch + 1;
-          const nextEntries = session.entries.map((e) =>
-            detachedEntrySet.has(e.id) || (e.branchId && detachedBranchSet.has(e.branchId))
-              ? { ...e, detached: true, detachedAtEpoch: nextEpoch }
-              : e,
-          );
-          const nextBranches = (session.sideBranches ?? []).map((b) => {
-            if (detachedBranchSet.has(b.branchId)) {
-              return { ...b, status: "detached" as const, detachedAtEpoch: nextEpoch };
-            }
-            if (unlandedBranchSet.has(b.branchId)) {
-              return {
-                ...b,
-                status: "active" as const,
-                summaryEntryId: null,
-                mergeGroupId: null,
-                landedBy: undefined,
-                hasUnlandedUpdates: false,
-              };
-            }
-            return b;
-          });
-
-          demoResetUndoRef.current.set(sessionKey, {
-            previousEpoch: prevEpoch,
-            nextEpoch,
-            detachedEntryIds,
-            detachedBranchIds,
-            unlandedBranches,
-          });
-
-          out = {
+        // #15: No-op guard (do not bump epoch or clobber undo snapshot)
+        if (
+          detachedEntryIds.length === 0 &&
+          detachedBranchIds.length === 0 &&
+          unlandedBranchIds.length === 0
+        ) {
+          return {
             sessionId: session.sessionId,
             anchorEntryId,
             previousEpoch: prevEpoch,
-            mainlineEpoch: nextEpoch,
-            detachedEntryIds,
-            detachedBranchIds,
-            unlandedBranchIds,
+            mainlineEpoch: prevEpoch,
+            detachedEntryIds: [],
+            detachedBranchIds: [],
+            unlandedBranchIds: [],
             invalidatedHandleKeys: [],
-            noOp: false,
+            noOp: true,
           };
-          return {
-            ...session,
-            seq: session.seq + 1,
-            mainlineEpoch: nextEpoch,
-            entries: nextEntries,
-            sideBranches: nextBranches,
-            header: {
-              ...session.header,
-              mainlineEpoch: nextEpoch,
-              activeBranchCount: countActiveBranches(nextBranches),
-            },
-          };
-        });
-        if (firstTurnRejected) {
-          onErrorRef.current("cannot_reset_first_turn");
-          return null;
         }
-        return out;
+
+        const nextEpoch = prevEpoch + 1;
+        const nextEntries = session.entries.map((e) =>
+          detachedEntrySet.has(e.id) || (e.branchId && detachedBranchSet.has(e.branchId))
+            ? { ...e, detached: true, detachedAtEpoch: nextEpoch }
+            : e,
+        );
+        const nextBranches = (session.sideBranches ?? []).map((b) => {
+          if (detachedBranchSet.has(b.branchId)) {
+            return { ...b, status: "detached" as const, detachedAtEpoch: nextEpoch };
+          }
+          if (unlandedBranchSet.has(b.branchId)) {
+            return {
+              ...b,
+              status: "active" as const,
+              summaryEntryId: null,
+              mergeGroupId: null,
+              landedBy: undefined,
+              hasUnlandedUpdates: false,
+            };
+          }
+          return b;
+        });
+
+        demoResetUndoRef.current.set(sessionKey, {
+          previousEpoch: prevEpoch,
+          nextEpoch,
+          detachedEntryIds,
+          detachedBranchIds,
+          unlandedBranches,
+        });
+
+        const nextState: RemoteSessionState = {
+          ...session,
+          seq: session.seq + 1,
+          mainlineEpoch: nextEpoch,
+          entries: nextEntries,
+          sideBranches: nextBranches,
+          header: {
+            ...session.header,
+            mainlineEpoch: nextEpoch,
+            activeBranchCount: countActiveBranches(nextBranches),
+          },
+        };
+        updateActiveSessionDemo(() => nextState);
+
+        return {
+          sessionId: session.sessionId,
+          anchorEntryId,
+          previousEpoch: prevEpoch,
+          mainlineEpoch: nextEpoch,
+          detachedEntryIds,
+          detachedBranchIds,
+          unlandedBranchIds,
+          invalidatedHandleKeys: [],
+          noOp: false,
+        };
       }
       const socket = hubSocketRef.current;
       if (!socket) {
