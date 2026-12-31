@@ -83,20 +83,14 @@ interface UseC2CMediaCacheOptions {
 }
 
 function buildPendingImageSrc(img: ComposerAttachment): string {
-  if (typeof img.previewUrl === "string" && img.previewUrl.length > 0) {
-    return img.previewUrl;
-  }
-  const b64 = img.bytesBase64 ?? "";
-  return b64.startsWith("data:")
-    ? b64
-    : `data:${img.mimeType || "image/png"};base64,${b64}`;
+  return img.previewUrl ?? "";
 }
 
 function isPreviewableComposerImage(att: ComposerAttachment): boolean {
   return (
     att.kind === "image" &&
-    ((typeof att.bytesBase64 === "string" && att.bytesBase64.length > 0) ||
-      (typeof att.previewUrl === "string" && att.previewUrl.length > 0))
+    typeof att.previewUrl === "string" &&
+    att.previewUrl.length > 0
   );
 }
 

@@ -93,9 +93,7 @@ export interface HeroStageProps {
   draftWorkspacePreset?: HeroDraftWorkspacePreset | null;
   runningRemoteShell?: boolean;
   remoteShellInfo?: { platform?: string; shellName?: string } | null;
-  defaultSingleRoundDispatch?: boolean;
   defaultBranchReturnPolicy?: UiBranchReturnPolicy;
-  agentAutonomousBranchingEnabled?: boolean;
   savedBroadcastTargets?: BroadcastTargetSlot[];
   onChangeSavedBroadcastTargets?: (slots: BroadcastTargetSlot[]) => void;
   broadcastToggleSeq?: number;
@@ -176,9 +174,7 @@ export function HeroStage({
   draftWorkspacePreset = null,
   runningRemoteShell = false,
   remoteShellInfo = null,
-  defaultSingleRoundDispatch = true,
   defaultBranchReturnPolicy = "direct",
-  agentAutonomousBranchingEnabled = true,
   savedBroadcastTargets,
   onChangeSavedBroadcastTargets,
   broadcastToggleSeq = 0,
@@ -845,9 +841,7 @@ export function HeroStage({
                       shellTargetLabel: heroShellTargetLabel,
                       skills: heroSkillsCatalog.skills,
                       commands: heroRemoteCommands,
-                      defaultSingleRoundDispatch,
                       defaultBranchReturnPolicy,
-                      agentAutonomousBranchingEnabled,
                       savedBroadcastTargets,
                       onChangeSavedBroadcastTargets,
                       broadcastToggleSeq,

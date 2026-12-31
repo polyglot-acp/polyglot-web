@@ -1356,16 +1356,17 @@ describe("C2C Desktop WebSocket Remote Workbench", () => {
     fireEvent.click(screen.getByRole("button", { name: /偏好设置/ }));
     expect(await screen.findByTestId("settings-branching-card")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Agent 自主合入" })).toBeNull();
+    expect(screen.queryByText("允许 Agent 自主分叉与合入")).toBeNull();
 
     fireEvent.click(screen.getByRole("button", { name: "开独立分支" }));
-    fireEvent.click(screen.getByRole("button", { name: "关闭" }));
 
     const saved = JSON.parse(localStorage.getItem("polyglot_web_prefs_v1") || "{}") as Record<
       string,
       unknown
     >;
     expect(saved.defaultBranchReturnPolicy).toBe("manual");
-    expect(saved.agentAutonomousBranchingEnabled).toBe(false);
+    expect("agentAutonomousBranchingEnabled" in saved).toBe(false);
+    expect("defaultSingleRoundDispatch" in saved).toBe(false);
     expect(Array.isArray(saved.savedBroadcastTargets)).toBe(true);
     expect((saved.savedBroadcastTargets as unknown[]).length).toBeGreaterThanOrEqual(3);
   });

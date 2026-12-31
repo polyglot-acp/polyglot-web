@@ -882,4 +882,109 @@ describe("Composer ! / @ / / capabilities", () => {
     }
     expect(isFastSpeedEnabled(null)).toBe(false);
   });
+
+  it("ignores pasted images in cloud mode without creating base64 fallback attachments", () => {
+    const readAsDataURLSpy = vi.spyOn(FileReader.prototype, "readAsDataURL");
+    try {
+      render(
+        <ControlledComposer
+          onSubmit={vi.fn()}
+          onStop={vi.fn()}
+          busy={false}
+          providerId="google"
+          model="gemini-4-hydrogen"
+          modePreference="direct"
+          enableGoogleSearch={false}
+          onSelectProvider={vi.fn()}
+          onSelectModel={vi.fn()}
+          onSelectMode={vi.fn()}
+          onToggleGoogleSearch={vi.fn()}
+          messages={MESSAGES.zh}
+        />,
+      );
+
+      const textarea = screen.getByRole("textbox");
+      const pastedImage = new File([new Uint8Array([137, 80, 78, 71])], "clip.png", {
+        type: "image/png",
+      });
+      fireEvent.paste(textarea, {
+        clipboardData: {
+          items: [
+            {
+              kind: "file",
+              type: "image/png",
+              getAsFile: () => pastedImage,
+            },
+          ],
+        },
+      });
+
+      expect(readAsDataURLSpy).not.toHaveBeenCalled();
+      expect(screen.queryByText("clip.png")).toBeNull();
+      expect(screen.getByRole("button", { name: "发送" })).toBeDisabled();
+    } finally {
+      readAsDataURLSpy.mockRestore();
+    }
+  });
+
+  it("uploads pasted images via onUploadFile in remote mode", async () => {
+    const onUploadFile = vi.fn().mockResolvedValue({
+      transferId: "xfer_paste_1",
+      resolvedPath: "/tmp/polyglot-acpd-transfers/node-1/s1/xfer_paste_1/clip.png",
+      displayName: "clip.png",
+      sanitizedFilename: "clip.png",
+      mimeType: "image/png",
+      byteSize: 4,
+      sha256: "aabbcc",
+      isImage: true,
+    });
+
+    render(
+      <ControlledComposer
+        onSubmit={vi.fn()}
+        onStop={vi.fn()}
+        busy={false}
+        providerId="codex"
+        model="gpt-5"
+        modePreference="c2c"
+        enableGoogleSearch={false}
+        onSelectProvider={vi.fn()}
+        onSelectModel={vi.fn()}
+        onSelectMode={vi.fn()}
+        onToggleGoogleSearch={vi.fn()}
+        messages={MESSAGES.zh}
+        remoteContext={{
+          nodeName: "MacBook Pro",
+          agentId: "codex",
+          onUploadFile,
+        }}
+      />,
+    );
+
+    const textarea = screen.getByRole("textbox");
+    const pastedImage = new File([new Uint8Array([137, 80, 78, 71])], "clip.png", {
+      type: "image/png",
+    });
+    fireEvent.paste(textarea, {
+      clipboardData: {
+        items: [
+          {
+            kind: "file",
+            type: "image/png",
+            getAsFile: () => pastedImage,
+          },
+        ],
+      },
+    });
+
+    expect(onUploadFile).toHaveBeenCalledTimes(1);
+    expect(onUploadFile).toHaveBeenCalledWith(
+      pastedImage,
+      expect.objectContaining({
+        onProgress: expect.any(Function),
+        signal: expect.any(AbortSignal),
+      }),
+    );
+    expect(await screen.findByText("clip.png")).toBeInTheDocument();
+  });
 });

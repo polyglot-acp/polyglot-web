@@ -131,9 +131,7 @@ export interface ComposerRemoteContext {
   backgroundTasks?: BackgroundTaskRecord[];
   broadcastSupported?: boolean;
   broadcastToggleSeq?: number;
-  defaultSingleRoundDispatch?: boolean;
   defaultBranchReturnPolicy?: BranchReturnPolicy;
-  agentAutonomousBranchingEnabled?: boolean;
   savedBroadcastTargets?: BroadcastTargetSlot[];
   onChangeSavedBroadcastTargets?: (slots: BroadcastTargetSlot[]) => void;
   forkContext?: ComposerForkContext | null;
@@ -1295,30 +1293,6 @@ export function Composer({
     if (onUploadFile && !remoteContext?.offline && shellMode === null) {
       e.preventDefault();
       enqueueLocalFiles(pastedFiles);
-      return;
-    }
-    for (const file of pastedFiles) {
-      if (file.type.startsWith("image/")) {
-        if (file.size > 4 * 1024 * 1024) continue;
-        e.preventDefault();
-        const reader = new FileReader();
-        reader.onload = () => {
-          const dataUrl = typeof reader.result === "string" ? reader.result : "";
-          const comma = dataUrl.indexOf(",");
-          if (comma < 0) return;
-          attCounterRef.current += 1;
-          addAttachment({
-            id: `att_img_${attCounterRef.current}`,
-            kind: "image",
-            displayName: file.name || `pasted-image-${attCounterRef.current}.png`,
-            mimeType: file.type,
-            byteSize: file.size,
-            bytesBase64: dataUrl.slice(comma + 1),
-          });
-        };
-        reader.readAsDataURL(file);
-        return;
-      }
     }
   }
 

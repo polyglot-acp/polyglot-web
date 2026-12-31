@@ -55,15 +55,6 @@ function AttachmentKindIcon({ attachment }: { attachment: ComposerAttachment }) 
           />
         );
       }
-      if (attachment.bytesBase64 && attachment.mimeType) {
-        return (
-          <img
-            src={`data:${attachment.mimeType};base64,${attachment.bytesBase64}`}
-            alt={attachment.displayName}
-            className="attachment-thumb"
-          />
-        );
-      }
       return <ImageIcon size={13} className="attachment-icon accent" />;
     case "folder":
       return <Folder size={13} className="attachment-icon folder" />;
