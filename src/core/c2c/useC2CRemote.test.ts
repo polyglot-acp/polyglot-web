@@ -3458,4 +3458,55 @@ describe("Suite 5: State updater purity, targeted rollback, and cleanup races", 
 
     expect(setTimeoutSpy.mock.calls.length).toBe(timersScheduledBeforeUnmount);
   });
+
+  it("5.7 cancelRemoteBackgroundTask deduplicates in-flight clicks and treats not_found as benign without flashing error", async () => {
+    const { client } = makeMockClient();
+    const { result, onError } = renderUseC2CRemoteHarness({
+      client,
+      connection: { hubUrl: "https://hub.example.test", token: "pgt_synth", demoMode: false },
+    });
+    const ws = await connectInitialWs();
+
+    act(() => {
+      result.current.selectRemoteSession("node-a", "sess-1");
+    });
+    const initSub = ws.lastSentOfType("session.subscribe");
+    act(() => {
+      ws.simulateMessage({
+        type: "session.snapshot",
+        nodeId: "node-a",
+        correlationId: initSub?.id,
+        payload: makeCatalogSnapshot("node-a", "sess-1", { seq: 1 }),
+      });
+    });
+
+    // Rapid double-click on the same taskId only dispatches one RPC while in-flight
+    let p1!: Promise<boolean>;
+    let p2!: Promise<boolean>;
+    act(() => {
+      p1 = result.current.cancelRemoteBackgroundTask("bg_dup_1");
+      p2 = result.current.cancelRemoteBackgroundTask("bg_dup_1");
+    });
+    const sent = ws.sentOfType("session.background_task.cancel");
+    expect(sent).toHaveLength(1);
+    expect(sent[0].payload).toMatchObject({
+      nodeId: "node-a",
+      sessionId: "sess-1",
+      taskId: "bg_dup_1",
+    });
+
+    // Server returns `not_found` because task completed mid-RTT -> treated as benign no-op
+    act(() => {
+      ws.simulateMessage({
+        type: "error",
+        nodeId: "node-a",
+        correlationId: sent[0].id,
+        payload: { code: "not_found", message: "Background task already finished" },
+      });
+    });
+    const [ok1, ok2] = await Promise.all([p1, p2]);
+    expect(ok1).toBe(true);
+    expect(ok2).toBe(true);
+    expect(onError.mock.calls.filter(([msg]) => msg !== null)).toHaveLength(0);
+  });
 });

@@ -1,7 +1,7 @@
-import { useCallback, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import type { Dispatch, MutableRefObject, SetStateAction } from "react";
 
-import type { HubSocket } from "../api/hubSocket";
+import { HubRpcError, type HubSocket } from "../api/hubSocket";
 import type {
   ApprovalOutcome,
   ComposerAttachment,
@@ -66,6 +66,7 @@ interface UseC2CSessionActionsOptions {
     | "highlightDemoShell"
     | "completeDemoShell"
     | "cancelDemoTurn"
+    | "cancelDemoBackgroundTask"
     | "decideDemoApproval"
     | "switchDemoProvider"
     | "createAndSendDemoPrompt"
@@ -328,6 +329,7 @@ export function useC2CSessionActions({
   const [loadingMoreNodeIds, setLoadingMoreNodeIds] = useState<Set<string>>(() => new Set());
   const [runningRemoteShell, setRunningRemoteShell] = useState(false);
   const [remoteShellInfo, setRemoteShellInfo] = useState<RemoteShellInfo | null>(null);
+  const cancellingBgTasksRef = useRef<Set<string>>(new Set());
 
   const clearShellInfoOnDetach = useCallback(() => {
     setRemoteShellInfo(null);
@@ -338,6 +340,7 @@ export function useC2CSessionActions({
     setUpdatingConfigId(null);
     setSwitchingProvider(false);
     setRemoteShellInfo(null);
+    cancellingBgTasksRef.current.clear();
   }, []);
 
   const loadOlderRemoteEntries = useCallback(async () => {
@@ -666,6 +669,46 @@ export function useC2CSessionActions({
     }
   }, [activeRemoteRef, connection?.demoMode, demoSessionEngine.cancelDemoTurn, hubSocketRef, onErrorRef]);
 
+  const cancelRemoteBackgroundTask = useCallback(
+    async (taskId: string): Promise<boolean> => {
+      const target = activeRemoteRefCurrent.current;
+      const trimmed = taskId.trim();
+      if (!target || !trimmed || !connection) return false;
+      const inflightKey = `${target.nodeId}::${target.sessionId}::${trimmed}`;
+      if (cancellingBgTasksRef.current.has(inflightKey)) return true;
+      onErrorRef.current(null);
+
+      if (connection.demoMode) {
+        demoSessionEngine.cancelDemoBackgroundTask(target, trimmed);
+        return true;
+      }
+      cancellingBgTasksRef.current.add(inflightKey);
+      try {
+        const socket = hubSocketRef.current;
+        if (!socket) throw new Error("Hub WebSocket is not connected.");
+        await socket.cancelBackgroundTask(target.nodeId, target.sessionId, trimmed);
+        return true;
+      } catch (err) {
+        if (err instanceof HubRpcError && err.code === "not_found") {
+          return true;
+        }
+        onErrorRef.current(
+          err instanceof Error ? err.message : "Failed to cancel remote background task",
+        );
+        return false;
+      } finally {
+        cancellingBgTasksRef.current.delete(inflightKey);
+      }
+    },
+    [
+      activeRemoteRefCurrent,
+      connection,
+      demoSessionEngine.cancelDemoBackgroundTask,
+      hubSocketRef,
+      onErrorRef,
+    ],
+  );
+
   const decideApproval = useCallback(
     (approval: RemoteApprovalRequest, outcome: ApprovalOutcome) => {
       const nodeId = approval.nodeId || activeRemoteRef?.nodeId;
@@ -949,6 +992,7 @@ export function useC2CSessionActions({
     searchNodeWorkspaceFiles,
     searchRemoteWorkspaceFiles,
     cancelRemoteTurn,
+    cancelRemoteBackgroundTask,
     decideApproval,
     setRemoteConfig,
     switchRemoteProvider,

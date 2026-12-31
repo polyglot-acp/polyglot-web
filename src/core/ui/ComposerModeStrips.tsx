@@ -256,6 +256,18 @@ export function ComposerBusyStatusStrips({
                 {messages.backgroundTaskRunningLabel}
               </span>
               <span className="composer-bg-task-title">{task.title}</span>
+              {remoteContext?.onCancelBackgroundTask && (
+                <button
+                  type="button"
+                  className="composer-bg-task-cancel-btn"
+                  disabled={offline}
+                  title={messages.backgroundTaskCancelTooltip}
+                  aria-label={`${messages.backgroundTaskCancelTooltip}: ${task.title}`}
+                  onClick={() => remoteContext.onCancelBackgroundTask?.(task.id)}
+                >
+                  <X size={10.5} />
+                </button>
+              )}
             </span>
           ))}
         </div>

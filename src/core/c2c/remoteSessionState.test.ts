@@ -1327,4 +1327,57 @@ describe("remoteSessionState capability caching and pagination preservation", ()
       });
     }
   });
+
+  it("preserves schema-canonical stopped status and tool_call kind in background_tasks_replace without resurrecting stopped tasks as running", () => {
+    const base = applySessionSnapshot(
+      undefined,
+      "node-1",
+      makeSnapshot({
+        header: { id: "sess-bg", status: "idle" },
+        seq: 1,
+        entries: [],
+      }),
+    );
+
+    const updated = applySessionDelta(base, {
+      sessionId: "sess-bg",
+      seq: 2,
+      ops: [
+        {
+          op: "background_tasks_replace",
+          tasks: [
+            {
+              id: "bg_running",
+              kind: "tool_call",
+              title: "gh event listen",
+              status: "running",
+            },
+            {
+              id: "bg_stopped",
+              kind: "terminal",
+              title: "old watcher",
+              status: "stopped",
+            },
+            {
+              id: "bg_unknown_terminal",
+              kind: "other",
+              title: "unknown future terminal",
+              status: "timed_out" as unknown as "stopped",
+            },
+          ],
+        },
+      ],
+    });
+
+    expect(updated.backgroundTasks).toEqual([
+      { id: "bg_running", kind: "tool_call", title: "gh event listen", status: "running" },
+      { id: "bg_stopped", kind: "terminal", title: "old watcher", status: "stopped" },
+      {
+        id: "bg_unknown_terminal",
+        kind: "other",
+        title: "unknown future terminal",
+        status: "stopped",
+      },
+    ]);
+  });
 });

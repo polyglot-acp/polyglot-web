@@ -402,6 +402,25 @@ describe("HubSocket", () => {
     const fileRes = await filePromise;
     expect(fileRes.exists).toBe(true);
     expect(fileRes.text).toBe("export function App() {}");
+
+    // 4. session.background_task.cancel
+    const bgCancelPromise = sock.cancelBackgroundTask("node-a", "sess-1", "bg_42");
+    const bgCancelEnv = ws.parsedSent()[3];
+    expect(bgCancelEnv.type).toBe("session.background_task.cancel");
+    expect(bgCancelEnv.nodeId).toBe("node-a");
+    expect(bgCancelEnv.payload).toMatchObject({
+      nodeId: "node-a",
+      sessionId: "sess-1",
+      taskId: "bg_42",
+    });
+    ws.simulateMessage({
+      type: "ack",
+      nodeId: "node-a",
+      correlationId: bgCancelEnv.id,
+      payload: { ok: true, detail: "background_task_cancelled" },
+    });
+    await bgCancelPromise;
+
     sock.close();
   });
 

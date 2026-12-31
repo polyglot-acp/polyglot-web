@@ -954,6 +954,18 @@ export class HubSocket {
     this.sendEnvelope("prompt.cancel", { nodeId, sessionId }, nodeId);
   }
 
+  async cancelBackgroundTask(
+    nodeId: string,
+    sessionId: string,
+    taskId: string,
+  ): Promise<void> {
+    await this.sendRpc(
+      "session.background_task.cancel",
+      { nodeId, sessionId, taskId },
+      nodeId,
+    );
+  }
+
   decideApproval(input: DecideApprovalInput): void {
     this.sendEnvelope(
       "approval.decide",

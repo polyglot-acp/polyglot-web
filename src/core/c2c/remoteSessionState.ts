@@ -1011,12 +1011,14 @@ function normalizeBackgroundTasks(raw: unknown): BackgroundTaskRecord[] {
     "monitor",
     "subagent",
     "terminal",
+    "tool_call",
     "other",
   ]);
   const validStatuses = new Set<BackgroundTaskStatus>([
     "running",
     "completed",
     "failed",
+    "stopped",
     "cancelled",
   ]);
   const out: BackgroundTaskRecord[] = [];
@@ -1029,10 +1031,12 @@ function normalizeBackgroundTasks(raw: unknown): BackgroundTaskRecord[] {
     const kind: BackgroundTaskKind = validKinds.has(rawKind as BackgroundTaskKind)
       ? (rawKind as BackgroundTaskKind)
       : "other";
-    const rawStatus = typeof obj.status === "string" ? obj.status.trim().toLowerCase() : "running";
-    const status: BackgroundTaskStatus = validStatuses.has(rawStatus as BackgroundTaskStatus)
-      ? (rawStatus as BackgroundTaskStatus)
-      : "running";
+    const rawStatus = typeof obj.status === "string" ? obj.status.trim().toLowerCase() : "";
+    const status: BackgroundTaskStatus = !rawStatus
+      ? "running"
+      : validStatuses.has(rawStatus as BackgroundTaskStatus)
+        ? (rawStatus as BackgroundTaskStatus)
+        : "stopped";
     out.push({
       id,
       kind,

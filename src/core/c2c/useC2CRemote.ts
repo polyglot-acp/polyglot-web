@@ -321,6 +321,7 @@ export function useC2CRemote({
     searchNodeWorkspaceFiles: sessionActions.searchNodeWorkspaceFiles,
     fetchNodeSkills: mediaCache.fetchNodeSkills,
     cancelRemoteTurn: sessionActions.cancelRemoteTurn,
+    cancelRemoteBackgroundTask: sessionActions.cancelRemoteBackgroundTask,
     decideApproval: sessionActions.decideApproval,
     setRemoteConfig: sessionActions.setRemoteConfig,
     switchRemoteProvider: sessionActions.switchRemoteProvider,

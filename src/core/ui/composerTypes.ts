@@ -69,6 +69,7 @@ export interface ComposerRemoteContext {
   steerPhase?: SteerPhase;
   steerBuffer?: QueuedPromptItem[];
   backgroundTasks?: BackgroundTaskRecord[];
+  onCancelBackgroundTask?: (taskId: string) => void;
   broadcastSupported?: boolean;
   broadcastToggleSeq?: number;
   defaultBranchReturnPolicy?: BranchReturnPolicy;

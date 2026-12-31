@@ -1024,19 +1024,54 @@
   color: var(--text-secondary);
   background: color-mix(in srgb, var(--bg-subtle) 82%, transparent);
   border: 1px solid color-mix(in srgb, var(--border-subtle) 70%, transparent);
-  max-width: 240px;
+  max-width: min(240px, 100%);
+}
+
+.composer-bg-task-chip > svg {
+  flex-shrink: 0;
 }
 
 .composer-bg-task-kind {
   color: var(--text-muted);
   font-weight: 500;
   white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .composer-bg-task-title {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.composer-bg-task-cancel-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  margin-left: 2px;
+  margin-right: -3px;
+  flex-shrink: 0;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  transition:
+    background var(--dur-fast) var(--ease-out),
+    color var(--dur-fast) var(--ease-out);
+}
+
+.composer-bg-task-cancel-btn:hover:not(:disabled) {
+  background: var(--status-danger-subtle);
+  color: var(--status-danger);
+}
+
+.composer-bg-task-cancel-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
 }
 
 /* ============================================================================

@@ -103,6 +103,7 @@ export interface Messages {
   steerCancelling: string;
   steerForceInterruptNow: string;
   backgroundTaskRunningLabel: string;
+  backgroundTaskCancelTooltip: string;
   approvalRequired: string;
   approveCancel: string;
   approveDecline: string;
@@ -474,6 +475,7 @@ export const MESSAGES: Record<Locale, Messages> = {
     steerCancelling: "正在发送",
     steerForceInterruptNow: "立即发送",
     backgroundTaskRunningLabel: "后台运行",
+    backgroundTaskCancelTooltip: "停止后台任务",
     approvalRequired: "需要确认审批",
     approveCancel: "取消 / 拒绝",
     approveDecline: "拒绝",
@@ -838,6 +840,7 @@ export const MESSAGES: Record<Locale, Messages> = {
     steerCancelling: "Sending now",
     steerForceInterruptNow: "Send now",
     backgroundTaskRunningLabel: "Background",
+    backgroundTaskCancelTooltip: "Stop background task",
     approvalRequired: "Approval Required",
     approveCancel: "Cancel / Deny",
     approveDecline: "Decline",

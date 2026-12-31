@@ -294,6 +294,7 @@ describe("Composer ! / @ / / capabilities", () => {
     const onStop = vi.fn();
     const onControlQueue = vi.fn();
     const onForceInterruptSteer = vi.fn();
+    const onCancelBackgroundTask = vi.fn();
 
     const { container } = render(
       <ControlledComposer
@@ -341,6 +342,7 @@ describe("Composer ! / @ / / capabilities", () => {
               status: "running",
             },
           ],
+          onCancelBackgroundTask,
           onForceInterruptSteer,
           onControlQueue,
         }}
@@ -350,8 +352,12 @@ describe("Composer ! / @ / / capabilities", () => {
     const textarea = container.querySelector("textarea")!;
     expect(textarea).not.toBeDisabled();
 
-    // Background tasks strip and steer buffer strip render with force-interrupt escalation
+    // Background tasks strip and steer buffer strip render with per-task stop and force-interrupt escalation
     expect(screen.getByTestId("background-tasks-strip")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "停止后台任务: schedule" }));
+    expect(onCancelBackgroundTask).toHaveBeenCalledTimes(1);
+    expect(onCancelBackgroundTask).toHaveBeenCalledWith("bg_1");
+    expect(onStop).not.toHaveBeenCalled();
     expect(screen.getByTestId("steer-buffer-strip")).toBeInTheDocument();
     expect(screen.getByText("当前步骤完成后发送")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "立即发送" }));
