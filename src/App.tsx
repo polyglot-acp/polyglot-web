@@ -97,9 +97,7 @@ interface SavedPrefs {
   atmosphereOptions: Record<string, string>;
   locale: Locale;
   showChainOfThought: boolean;
-  defaultSingleRoundDispatch: boolean;
   defaultBranchReturnPolicy: UiBranchReturnPolicy;
-  agentAutonomousBranchingEnabled: boolean;
   savedBroadcastTargets: BroadcastTargetSlot[];
 }
 
@@ -155,17 +153,9 @@ function loadPrefs(): SavedPrefs {
           typeof parsed.showChainOfThought === "boolean"
             ? parsed.showChainOfThought
             : true,
-        defaultSingleRoundDispatch:
-          typeof parsed.defaultSingleRoundDispatch === "boolean"
-            ? parsed.defaultSingleRoundDispatch
-            : true,
         defaultBranchReturnPolicy: normalizeBranchReturnPolicy(
           parsed.defaultBranchReturnPolicy,
         ),
-        agentAutonomousBranchingEnabled:
-          typeof parsed.agentAutonomousBranchingEnabled === "boolean"
-            ? parsed.agentAutonomousBranchingEnabled
-            : true,
         savedBroadcastTargets: normalizeSavedBroadcastTargets(
           parsed.savedBroadcastTargets,
         ),
@@ -181,9 +171,7 @@ function loadPrefs(): SavedPrefs {
     atmosphereOptions: {},
     locale: "zh",
     showChainOfThought: true,
-    defaultSingleRoundDispatch: true,
     defaultBranchReturnPolicy: "direct",
-    agentAutonomousBranchingEnabled: true,
     savedBroadcastTargets: [],
   };
 }
@@ -225,11 +213,8 @@ export function App() {
   const [showChainOfThought, setShowChainOfThought] = useState<boolean>(
     initialPrefs.showChainOfThought,
   );
-  const defaultSingleRoundDispatch = true;
   const [defaultBranchReturnPolicy, setDefaultBranchReturnPolicy] =
     useState<UiBranchReturnPolicy>(initialPrefs.defaultBranchReturnPolicy);
-  const [agentAutonomousBranchingEnabled, setAgentAutonomousBranchingEnabled] =
-    useState<boolean>(initialPrefs.agentAutonomousBranchingEnabled);
   const [savedBroadcastTargets, setSavedBroadcastTargets] =
     useState<BroadcastTargetSlot[]>(initialPrefs.savedBroadcastTargets);
   const [inspectedBranchId, setInspectedBranchId] = useState<string | null>(null);
@@ -463,9 +448,7 @@ export function App() {
           atmosphereOptions,
           locale,
           showChainOfThought,
-          defaultSingleRoundDispatch,
           defaultBranchReturnPolicy,
-          agentAutonomousBranchingEnabled,
           savedBroadcastTargets,
         } satisfies SavedPrefs),
       );
@@ -479,9 +462,7 @@ export function App() {
     atmosphereOptions,
     locale,
     showChainOfThought,
-    defaultSingleRoundDispatch,
     defaultBranchReturnPolicy,
-    agentAutonomousBranchingEnabled,
     savedBroadcastTargets,
   ]);
 
@@ -1731,9 +1712,7 @@ export function App() {
                       steerPhase: c2c.activeRemoteSession.steerPhase,
                       steerBuffer: c2c.activeRemoteSession.steerBuffer,
                       backgroundTasks: c2c.activeRemoteSession.backgroundTasks,
-                      defaultSingleRoundDispatch,
                       defaultBranchReturnPolicy,
-                      agentAutonomousBranchingEnabled,
                       savedBroadcastTargets,
                       onChangeSavedBroadcastTargets: setSavedBroadcastTargets,
                       forkContext: pendingForkContext,
@@ -1866,9 +1845,7 @@ export function App() {
                 draftWorkspacePreset={heroDraftPreset}
                 runningRemoteShell={c2c.runningRemoteShell}
                 remoteShellInfo={c2c.remoteShellInfo}
-                defaultSingleRoundDispatch={defaultSingleRoundDispatch}
                 defaultBranchReturnPolicy={defaultBranchReturnPolicy}
-                agentAutonomousBranchingEnabled={agentAutonomousBranchingEnabled}
                 savedBroadcastTargets={savedBroadcastTargets}
                 onChangeSavedBroadcastTargets={setSavedBroadcastTargets}
                 broadcastToggleSeq={broadcastToggleSeq}
@@ -1986,7 +1963,6 @@ export function App() {
                   locale={locale}
                   showChainOfThought={showChainOfThought}
                   defaultBranchReturnPolicy={defaultBranchReturnPolicy}
-                  agentAutonomousBranchingEnabled={agentAutonomousBranchingEnabled}
                   connection={connection}
                   health={health}
                   me={me}
@@ -1998,7 +1974,6 @@ export function App() {
                   onChangeLocale={setLocale}
                   onChangeShowChainOfThought={setShowChainOfThought}
                   onChangeDefaultBranchReturnPolicy={setDefaultBranchReturnPolicy}
-                  onChangeAgentAutonomousBranchingEnabled={setAgentAutonomousBranchingEnabled}
                   onDisconnect={handleDisconnect}
                 />
               </Suspense>

@@ -24,7 +24,6 @@ export interface SettingsViewProps {
   locale: Locale;
   showChainOfThought: boolean;
   defaultBranchReturnPolicy: UiBranchReturnPolicy;
-  agentAutonomousBranchingEnabled: boolean;
   connection: ConnectionConfig;
   health: HealthResponse | null;
   me: MeResponse | null;
@@ -36,7 +35,6 @@ export interface SettingsViewProps {
   onChangeLocale: (locale: Locale) => void;
   onChangeShowChainOfThought: (show: boolean) => void;
   onChangeDefaultBranchReturnPolicy: (policy: UiBranchReturnPolicy) => void;
-  onChangeAgentAutonomousBranchingEnabled: (enabled: boolean) => void;
   onDisconnect: () => void;
 }
 
@@ -49,7 +47,6 @@ export function SettingsView({
   locale,
   showChainOfThought,
   defaultBranchReturnPolicy,
-  agentAutonomousBranchingEnabled,
   connection,
   health,
   me,
@@ -61,7 +58,6 @@ export function SettingsView({
   onChangeLocale,
   onChangeShowChainOfThought,
   onChangeDefaultBranchReturnPolicy,
-  onChangeAgentAutonomousBranchingEnabled,
   onDisconnect,
 }: SettingsViewProps) {
   const atmospherePlugins = atmosphereRegistry.list();
@@ -293,29 +289,6 @@ export function SettingsView({
             </div>
             <span style={{ fontSize: 11.5, color: "var(--text-muted)", lineHeight: 1.45 }}>
               {messages.settingsDefaultReturnPolicyHint}
-            </span>
-          </div>
-
-          <div className="field">
-            <label>{messages.settingsAutonomousBranchingLabel}</label>
-            <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-              <button
-                type="button"
-                className={`quiet-toggle ${agentAutonomousBranchingEnabled ? "active" : ""}`}
-                onClick={() => onChangeAgentAutonomousBranchingEnabled(true)}
-              >
-                {messages.settingsEnabled}
-              </button>
-              <button
-                type="button"
-                className={`quiet-toggle ${!agentAutonomousBranchingEnabled ? "active" : ""}`}
-                onClick={() => onChangeAgentAutonomousBranchingEnabled(false)}
-              >
-                {messages.settingsDisabled}
-              </button>
-            </div>
-            <span style={{ fontSize: 11.5, color: "var(--text-muted)", lineHeight: 1.45 }}>
-              {messages.settingsAutonomousBranchingHint}
             </span>
           </div>
         </div>

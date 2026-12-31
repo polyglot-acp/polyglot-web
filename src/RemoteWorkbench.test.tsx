@@ -1358,14 +1358,12 @@ describe("C2C Desktop WebSocket Remote Workbench", () => {
     expect(screen.queryByRole("button", { name: "Agent 自主合入" })).toBeNull();
 
     fireEvent.click(screen.getByRole("button", { name: "开独立分支" }));
-    fireEvent.click(screen.getByRole("button", { name: "关闭" }));
 
     const saved = JSON.parse(localStorage.getItem("polyglot_web_prefs_v1") || "{}") as Record<
       string,
       unknown
     >;
     expect(saved.defaultBranchReturnPolicy).toBe("manual");
-    expect(saved.agentAutonomousBranchingEnabled).toBe(false);
     expect(Array.isArray(saved.savedBroadcastTargets)).toBe(true);
     expect((saved.savedBroadcastTargets as unknown[]).length).toBeGreaterThanOrEqual(3);
   });

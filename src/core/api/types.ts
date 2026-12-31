@@ -1393,7 +1393,6 @@ export interface ComposerAttachment {
   relativePath?: string;
   mimeType?: string;
   byteSize?: number;
-  bytesBase64?: string;
   sourceSessionId?: string;
   sourceEntryId?: string;
   sourceEntryIds?: string[];
